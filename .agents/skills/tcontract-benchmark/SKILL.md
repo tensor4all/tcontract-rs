@@ -124,6 +124,28 @@ Before the first timed run, record this protocol in a work log:
   inspecting the results. A failed validity gate makes the paired comparison
   inconclusive; retain failed observations and rerun the entire pair.
 
+### Layout comparison (`--permute`)
+
+The axis-order knob is a separate regime, not a replacement for the contiguous
+arm: record it under its own `--regime` and never mix it into the contiguous
+comparison. `--permute none|reverse|grouped|canonical|interleaved|all` expands
+each case into the declared families. `canonical` is the aligned reference,
+`reverse` is the classic transpose (and the only non-base order a rank-2
+operand has), `grouped` is the role-grouped `2^3` grid, and `interleaved`
+rotates one operand at a time. The base variant keeps the bare case id; a
+permuted variant is `case@A=...;B=...;C=...`, and a `--family` value carrying
+that tag selects it even without the flag (the campaign recorder never passes
+the flag, so this is how a suite declares layout cells).
+
+Run `verify` on the same grid first. It runs the known-value GEMM, the
+cross-engine checks, and the **layout invariance** of every declared variant:
+the same logical tensor is moved between the layouts and the logical output
+compared, which is what catches a label/stride mismatch that all engines would
+otherwise agree on. A permuted run is author-level until a suite declares its
+families; `--permute none` is the default and its 49-case census is unchanged,
+so adding the knob does not invalidate the existing suite. `--permute all` over
+49 cases is a pilot grid, not a publish grid.
+
 ## Where a campaign result is published
 
 This skill owns the **library-level** protocol and the host preparation that

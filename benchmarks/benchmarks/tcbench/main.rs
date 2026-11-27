@@ -19,6 +19,7 @@ mod blas;
 mod corpus;
 mod engines;
 mod knobs;
+mod layout;
 mod report;
 #[cfg(feature = "tblis")]
 mod tblis;
@@ -92,7 +93,12 @@ fn main() -> ExitCode {
                  \x20 --csv <path>      also write machine-readable results\n\
                  \x20 --census-csv <p>  also write the declared-cell census\n\
                  \x20 --stress <mode>   none|ragged|padded: perturb TCCG extents/layouts\n\
-                 \x20                   so the block-scatter gather path is exercised\n"
+                 \x20                   so the block-scatter gather path is exercised\n\
+                 \x20 --permute <mode>  axis-order families: none|reverse|grouped|\n\
+                 \x20                   canonical|interleaved|all (default none). A\n\
+                 \x20                   --family id carrying @<tag> selects that variant\n\
+                 \x20                   even without the flag, which is how a suite\n\
+                 \x20                   declares its layout cells.\n"
             );
             ExitCode::FAILURE
         }
@@ -126,6 +132,8 @@ pub struct Options {
     pub csv: Option<String>,
     pub census_csv: Option<String>,
     pub stress: corpus::Stress,
+    /// The declared axis-order families this run expands the corpus into.
+    pub permute: corpus::Permute,
 }
 
 impl Options {
@@ -149,6 +157,7 @@ impl Options {
             csv: None,
             census_csv: None,
             stress: corpus::Stress::None,
+            permute: corpus::Permute::None,
         };
         let mut rows: Vec<String> = Vec::new();
         let mut size_arg: Option<f64> = None;
@@ -247,6 +256,16 @@ impl Options {
                     });
                     i += 1;
                 }
+                "--permute" => {
+                    let v = next(i);
+                    o.permute = corpus::Permute::parse(&v).unwrap_or_else(|| {
+                        die(&format!(
+                            "--permute {v:?}: expected none|reverse|grouped|canonical|\
+                             interleaved|all"
+                        ))
+                    });
+                    i += 1;
+                }
                 other => {
                     eprintln!("unknown option {other}");
                     std::process::exit(2);
@@ -296,17 +315,42 @@ impl Options {
     pub fn engine(&self, name: &str) -> bool {
         self.engines.iter().any(|e| e == name)
     }
-    /// Whether `--case`/`--family` select this case id.
-    pub fn case_selected(&self, name: &str) -> bool {
-        if !self.families.is_empty() && !self.families.iter().any(|f| f == name) {
+    /// Whether `--case`/`--family` select this case id. `--family` matches the
+    /// bare case name (all its declared variants) or the exact `case@tag`
+    /// variant; `--case` is a substring of the tagged id, which contains the
+    /// base name.
+    pub fn case_selected(&self, base: &str, id: &str) -> bool {
+        if !self.families.is_empty()
+            && !self
+                .families
+                .iter()
+                .any(|f| f.as_str() == id || f.as_str() == base)
+        {
             return false;
         }
         if let Some(f) = &self.case_filter {
-            if !name.contains(f.as_str()) {
+            if !id.contains(f.as_str()) {
                 return false;
             }
         }
         true
+    }
+
+    /// The families a run expands. A `--family`/`--case` value that names an
+    /// exact `case@tag` variant implies `all` even without `--permute`, because
+    /// the campaign recorder never passes the layout flag: the suite's family
+    /// ids are the declared variants.
+    pub fn effective_permute(&self) -> corpus::Permute {
+        if self.permute != corpus::Permute::None {
+            return self.permute;
+        }
+        let tagged = self.families.iter().any(|f| f.contains('@'))
+            || self.case_filter.as_deref().is_some_and(|f| f.contains('@'));
+        if tagged {
+            corpus::Permute::All
+        } else {
+            corpus::Permute::None
+        }
     }
     /// The engine rows in the order the run executes them: the reported order
     /// rotated by `--rotate-rows`. Names are unchanged; only the schedule moves.

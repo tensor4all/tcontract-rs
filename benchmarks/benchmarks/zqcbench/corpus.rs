@@ -67,6 +67,8 @@
 //! case is the ao^4 exchange kernel `somf.cpscf.exchange_response`
 //! (11.87 / 8.38 / 11.87 GiB).
 
+pub use crate::layout::Permute;
+use crate::layout::{CaseAxes, DeclaredCase, LayoutOrder};
 /// Which orbital-count convention a corpus declares (spec §3).
 ///
 /// The values are complex in both families; the family only decides how `ao`
@@ -202,9 +204,30 @@ pub struct Case {
     pub doms: &'static [(char, Dom)],
 }
 
+impl CaseAxes for Case {
+    fn case_name(&self) -> &'static str {
+        self.name
+    }
+    fn case_group(&self) -> &'static str {
+        self.group
+    }
+    fn axes_c(&self) -> &'static str {
+        self.c
+    }
+    fn axes_a(&self) -> &'static str {
+        self.a
+    }
+    fn axes_b(&self) -> &'static str {
+        self.b
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Sized {
     pub case: Case,
+    /// Always `None`: these fixed-extent corpora declare the base order only.
+    #[allow(dead_code)]
+    pub layout: Option<String>,
     pub labels: Vec<char>,
     pub extents: Vec<i64>,
     pub la: Layout,
@@ -213,9 +236,26 @@ pub struct Sized {
     pub idx_a: Vec<i64>,
     pub idx_b: Vec<i64>,
     pub idx_c: Vec<i64>,
+    #[allow(dead_code)]
+    pub labels_a: String,
+    #[allow(dead_code)]
+    pub labels_b: String,
+    #[allow(dead_code)]
+    pub labels_c: String,
 }
 
 impl Sized {
+    /// The base variant's id is the bare case name; this corpus declares no
+    /// layout variants, so there is no tag to append.
+    pub fn case_id(&self) -> String {
+        self.case.name.to_string()
+    }
+
+    /// The base order's table name.
+    pub fn layout_name(&self) -> &str {
+        self.layout.as_deref().unwrap_or("base")
+    }
+
     #[cfg(test)]
     pub fn extent_of(&self, ch: char) -> i64 {
         self.extents[self.labels.iter().position(|&c| c == ch).unwrap()]
@@ -733,6 +773,7 @@ pub fn size_case_stressed(case: &Case, tensor_bytes: f64, stress: Stress) -> Siz
     let idx = |indices: &str| -> Vec<i64> { indices.chars().map(|ch| ch as i64).collect() };
     Sized {
         case: case.clone(),
+        layout: None,
         labels,
         extents,
         la: Layout::col_major(&shape(case.a)),
@@ -741,7 +782,39 @@ pub fn size_case_stressed(case: &Case, tensor_bytes: f64, stress: Stress) -> Siz
         idx_a: idx(case.a),
         idx_b: idx(case.b),
         idx_c: idx(case.c),
+        labels_a: case.a.to_string(),
+        labels_b: case.b.to_string(),
+        labels_c: case.c.to_string(),
     }
+}
+
+/// One declared cell: these corpora declare the base order only.
+pub type Declared = DeclaredCase<Case>;
+
+/// The base order of every case, in corpus order.
+pub fn declared_cases(_mode: Permute) -> Vec<Declared> {
+    corpus()
+        .into_iter()
+        .map(|case| {
+            let order = LayoutOrder::base(&case);
+            Declared::new(case, order)
+        })
+        .collect()
+}
+
+/// The base order only; the QC benches do not expose the layout knob.
+pub fn variants(case: &Case, _mode: Permute) -> Vec<LayoutOrder> {
+    vec![LayoutOrder::base(case)]
+}
+
+/// The base layout; the QC corpora are fixed-extent and declare no axis-order
+/// families.
+pub fn size_variant(case: &Case, tensor_bytes: f64, stress: Stress, order: &LayoutOrder) -> Sized {
+    assert!(
+        order.is_base(case),
+        "the QC benches declare the base order only"
+    );
+    size_case_stressed(case, tensor_bytes, stress)
 }
 
 #[cfg(test)]

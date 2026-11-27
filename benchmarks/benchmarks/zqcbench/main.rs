@@ -8,6 +8,9 @@ mod corpus;
 mod engines;
 #[path = "../tcbench/knobs.rs"]
 mod knobs;
+#[allow(dead_code)] // the QC benches use only the base order of this shared module
+#[path = "../tcbench/layout.rs"]
+mod layout;
 #[path = "../tcbench/report.rs"]
 mod report;
 #[cfg(feature = "tblis")]
@@ -99,6 +102,9 @@ pub struct Options {
     pub csv: Option<String>,
     pub census_csv: Option<String>,
     pub stress: corpus::Stress,
+    /// These corpora declare the base order only; the shared engine code reads
+    /// the effective mode, which is always `none` here.
+    pub permute: corpus::Permute,
 }
 
 impl Options {
@@ -119,6 +125,7 @@ impl Options {
             csv: None,
             census_csv: None,
             stress: corpus::Stress::None,
+            permute: corpus::Permute::None,
         };
         let mut rows = Vec::new();
         let mut engines_explicit = false;
@@ -248,16 +255,26 @@ impl Options {
         self.engines.iter().any(|e| e == name)
     }
 
-    pub fn case_selected(&self, name: &str) -> bool {
-        if !self.families.is_empty() && !self.families.iter().any(|f| f == name) {
+    pub fn case_selected(&self, base: &str, id: &str) -> bool {
+        if !self.families.is_empty()
+            && !self
+                .families
+                .iter()
+                .any(|f| f.as_str() == id || f.as_str() == base)
+        {
             return false;
         }
         if let Some(f) = &self.case_filter {
-            if !name.contains(f.as_str()) {
+            if !id.contains(f.as_str()) {
                 return false;
             }
         }
         true
+    }
+
+    /// The QC benches declare the base order only.
+    pub fn effective_permute(&self) -> corpus::Permute {
+        self.permute
     }
 
     pub fn exec_order(&self) -> Vec<String> {

@@ -20,17 +20,26 @@ use tcontract_kernel::Element;
 #[cfg(any(feature = "blas", feature = "tblis"))]
 use super::rel_error;
 use super::BenchElem;
-use crate::corpus::{self, Sized};
+use crate::corpus::{self, Declared, Sized};
 use crate::report::Table;
 use crate::Options;
 
 pub fn run(opts: &Options, exec: &mut Exec<'_>) -> ExitCode {
     crate::report::print_environment();
 
-    let cases: Vec<_> = corpus::corpus()
+    let mode = opts.effective_permute();
+    let cases: Vec<Declared> = corpus::declared_cases(mode)
         .into_iter()
-        .filter(|c| opts.case_selected(c.name))
+        .filter(|d| opts.case_selected(d.case.name, &d.id()))
         .collect();
+    if cases.is_empty() && (!opts.families.is_empty() || opts.case_filter.is_some()) {
+        eprintln!(
+            "tcbench: --family/--case selects no declared case under permute={}; name a case \
+             or a case@tag variant this mode expands",
+            mode.name()
+        );
+        return ExitCode::from(2);
+    }
 
     // The census covers `verify` as well as `run`: the same declared grid, in
     // the run's execution order. A cell the check reached is `ok`; a cell it
@@ -51,13 +60,15 @@ pub fn run(opts: &Options, exec: &mut Exec<'_>) -> ExitCode {
     // Small enough that every case is quick, large enough to span several
     // cache blocks in at least one dimension.
     println!(
-        "\nverifying {} cases at {} MiB nominal size\n",
+        "\nverifying {} declared cases at {} MiB nominal size, stress={}, permute={}\n",
         cases.len(),
-        opts.size_mib
+        opts.size_mib,
+        opts.stress.name(),
+        mode.name()
     );
 
     let mut t = Table::new(&[
-        "case", "dtype", "m", "n", "k", "plan", "packed", "vs ttgt", "vs tblis", "status",
+        "case", "layout", "dtype", "m", "n", "k", "plan", "packed", "vs ttgt", "vs tblis", "status",
     ]);
     let mut failures = 0usize;
     // Known-value GEMM: A=B=1 implies every D element is exactly K. Not a corpus
@@ -65,9 +76,15 @@ pub fn run(opts: &Options, exec: &mut Exec<'_>) -> ExitCode {
     let known = corpus::size_case(&corpus::corpus()[0], 256.0);
     failures += check::<f64>(&known, exec, &mut t, true, None, &[]);
     failures += check::<Complex<f64>>(&known, exec, &mut t, true, None, &[]);
+    // Cross-engine agreement alone does not prove a variant is still the same
+    // contraction: a layout/label mismatch is another valid contraction every
+    // engine agrees on. The invariance pass moves the same logical tensor into
+    // the variant's layout and compares the logical output.
+    failures += check_layout_invariance::<f64>(exec);
+    failures += check_layout_invariance::<Complex<f64>>(exec);
 
     for case in &cases {
-        let s = corpus::size_case_stressed(case, opts.tensor_bytes(), opts.stress);
+        let s = corpus::size_variant(&case.case, opts.tensor_bytes(), opts.stress, &case.order);
         if opts.wants("f32") {
             failures += check::<f32>(&s, exec, &mut t, false, census.as_mut(), &opts.engines);
         }
@@ -131,6 +148,138 @@ fn run_plan<T: BenchElem>(plan: &Plan<T>, exec: &mut Exec<'_>, a: &[T], b: &[T],
     .expect("a validated plan runs");
 }
 
+/// Which operand a [`relayout`] copy is moving.
+#[derive(Clone, Copy)]
+enum Tensor {
+    A,
+    B,
+    D,
+}
+
+fn tensor(s: &Sized, which: Tensor) -> (&corpus::Layout, &[i64], usize) {
+    match which {
+        Tensor::A => (&s.la, &s.idx_a, s.elems_a()),
+        Tensor::B => (&s.lb, &s.idx_b, s.elems_b()),
+        Tensor::D => (&s.lc, &s.idx_c, s.elems_c()),
+    }
+}
+
+/// Copy the logical tensor `src` from `from`'s layout into `to`'s layout.
+/// Both describe the same case with the same extents; only the axis order (and
+/// so the stride vector and the label order) differs. This is the bridge the
+/// invariance check needs: it moves a value between two layouts of one
+/// logical tensor without assuming the axis orders agree.
+fn relayout<T: BenchElem>(src: &[T], from: &Sized, to: &Sized, which: Tensor) -> Vec<T> {
+    let (lf, idf, nf) = tensor(from, which);
+    let (lt, idt, nt) = tensor(to, which);
+    assert_eq!(src.len(), nf, "the source slice is the declared storage");
+    let mut dst = vec![<T as Element>::zero(); nt];
+    let extents = lf.extents();
+    let n = extents.len();
+    assert_eq!(n, idf.len(), "one label per axis");
+    assert_eq!(n, lt.extents().len(), "the variant has the same rank");
+    // The layout axis for each label, in the order `from` visits them.
+    let pos: Vec<usize> = idf
+        .iter()
+        .map(|&label| {
+            idt.iter()
+                .position(|&l| l == label)
+                .expect("the variant declares the same labels")
+        })
+        .collect();
+    let total: i64 = extents.iter().product();
+    let mut counter = vec![0i64; n];
+    for _ in 0..total {
+        let mut off_from = 0i64;
+        let mut off_to = 0i64;
+        for axis in 0..n {
+            let i = counter[axis];
+            off_from += i * lf.strides()[axis];
+            off_to += i * lt.strides()[pos[axis]];
+        }
+        dst[off_to as usize] = src[off_from as usize];
+        // Mixed-radix odometer, `from`'s extents fastest axis first.
+        for axis in 0..n {
+            counter[axis] += 1;
+            if counter[axis] < extents[axis] {
+                break;
+            }
+            counter[axis] = 0;
+        }
+    }
+    dst
+}
+
+/// The case the invariance check uses: rank 4 on every operand, so the
+/// grouped and interleaved families are non-empty (a rank-2 operand has only
+/// its transpose, which the reverse family already covers).
+const LAYOUT_INVARIANCE_CASE: &str = "ijkl-imjn-lnkm";
+
+/// Prove that every declared layout variant is the **same contraction** as the
+/// base, not merely a contraction every engine agrees on.
+///
+/// Cross-engine agreement cannot see a layout/label mismatch: permuting an
+/// operand's strides without permuting its labels is another valid
+/// contraction, and the planner, the packed driver, TTGT and TBLIS would all
+/// compute it consistently. So the check moves the *same logical tensor* from
+/// the base layout into each variant's layout, runs the same plan config on
+/// both, and compares the logical output. A failure is a harness bug, not a
+/// library result.
+fn check_layout_invariance<T: BenchElem>(exec: &mut Exec<'_>) -> usize {
+    let Some(case) = corpus::corpus()
+        .into_iter()
+        .find(|c| c.name == LAYOUT_INVARIANCE_CASE)
+    else {
+        return 0;
+    };
+    let base = corpus::size_case(&case, 256.0);
+    let config = crate::knobs::get().config();
+    let mut rng = ChaCha8Rng::seed_from_u64(0x1A_A0_u64);
+    let a: Vec<T> = (0..base.elems_a()).map(|_| T::sample(&mut rng)).collect();
+    let b: Vec<T> = (0..base.elems_b()).map(|_| T::sample(&mut rng)).collect();
+    let plan = Plan::<T>::new(
+        &super::problem_of::<T>(&base).expect("the invariance case describes"),
+        &config,
+    )
+    .expect("the invariance case plans");
+    let mut d = vec![<T as Element>::zero(); base.elems_c()];
+    run_plan(&plan, exec, &a, &b, &mut d);
+
+    let mut t = Table::new(&["case", "dtype", "layout", "rel err", "status"]);
+    let mut failures = 0usize;
+    for order in corpus::variants(&case, corpus::Permute::All) {
+        if order.is_base(&case) {
+            continue;
+        }
+        let variant = corpus::size_variant(&case, 256.0, corpus::Stress::None, &order);
+        let av = relayout(&a, &base, &variant, Tensor::A);
+        let bv = relayout(&b, &base, &variant, Tensor::B);
+        let plan_v = Plan::<T>::new(
+            &super::problem_of::<T>(&variant).expect("the variant describes"),
+            &config,
+        )
+        .expect("the variant plans");
+        let mut dv = vec![<T as Element>::zero(); variant.elems_c()];
+        run_plan(&plan_v, exec, &av, &bv, &mut dv);
+        let back = relayout(&dv, &variant, &base, Tensor::D);
+        let err = super::rel_error(&back, &d);
+        let ok = err.is_finite() && err <= tol::<T>();
+        if !ok {
+            failures += 1;
+        }
+        t.row(vec![
+            case.name.into(),
+            T::NAME.into(),
+            variant.layout_name().into(),
+            format!("{err:.1e}"),
+            if ok { "ok".into() } else { "FAIL".into() },
+        ]);
+    }
+    println!();
+    t.print();
+    failures
+}
+
 fn check<T>(
     s: &Sized,
     exec: &mut Exec<'_>,
@@ -152,13 +301,13 @@ where
         (Err(e), _) | (_, Err(e)) => {
             if let Some(c) = census.as_deref_mut() {
                 for row in rows {
-                    c.mark_skipped(s.case.name, T::NAME, row, "planning failed");
+                    c.mark_skipped(&s.case_id(), T::NAME, row, "planning failed");
                 }
             }
             t.row(vec![
-                s.case.name.into(),
+                s.case_id(),
+                s.layout_name().into(),
                 T::NAME.into(),
-                "-".into(),
                 "-".into(),
                 "-".into(),
                 "-".into(),
@@ -226,9 +375,9 @@ where
         #[cfg(feature = "tblis")]
         {
             use crate::tblis as tb;
-            let mut oa = tb::Operand::new(s.la.extents(), s.la.strides(), s.case.a);
-            let mut ob = tb::Operand::new(s.lb.extents(), s.lb.strides(), s.case.b);
-            let mut oc = tb::Operand::new(s.lc.extents(), s.lc.strides(), s.case.c);
+            let mut oa = tb::Operand::new(s.la.extents(), s.la.strides(), &s.labels_a);
+            let mut ob = tb::Operand::new(s.lb.extents(), s.lb.strides(), &s.labels_b);
+            let mut oc = tb::Operand::new(s.lc.extents(), s.lc.strides(), &s.labels_c);
             let mut dt: Vec<T> = vec![<T as Element>::zero(); s.elems_c()];
             let ta = oa.tensor(
                 T::TBLIS_TYPE,
@@ -276,7 +425,8 @@ where
     }
     let bad = fails != 0;
     t.row(vec![
-        s.case.name.into(),
+        s.case_id(),
+        s.layout_name().into(),
         T::NAME.into(),
         m.to_string(),
         n.to_string(),
@@ -291,7 +441,7 @@ where
     // cell (a FAIL is still measured; the exit status carries the verdict).
     if let Some(c) = census {
         for row in rows {
-            c.mark_ok(s.case.name, T::NAME, row);
+            c.mark_ok(&s.case_id(), T::NAME, row);
         }
     }
     fails

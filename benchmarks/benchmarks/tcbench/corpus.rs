@@ -110,10 +110,47 @@ pub struct Case {
     pub b: &'static str,
 }
 
+impl crate::layout::CaseAxes for Case {
+    fn case_name(&self) -> &'static str {
+        self.name
+    }
+    fn case_group(&self) -> &'static str {
+        self.group
+    }
+    fn axes_c(&self) -> &'static str {
+        self.c
+    }
+    fn axes_a(&self) -> &'static str {
+        self.a
+    }
+    fn axes_b(&self) -> &'static str {
+        self.b
+    }
+}
+
+pub use crate::layout::{variants, DeclaredCase, LayoutOrder, Permute};
+
+/// One declared cell of a run: a corpus case at one axis order.
+pub type Declared = DeclaredCase<Case>;
+
+/// Every case at every declared order in `mode`, in corpus order.
+pub fn declared_cases(mode: Permute) -> Vec<Declared> {
+    let mut out = Vec::new();
+    for case in corpus() {
+        for order in variants(&case, mode) {
+            out.push(Declared::new(case.clone(), order));
+        }
+    }
+    out
+}
+
 /// Concrete shapes for a case.
 #[derive(Clone, Debug)]
 pub struct Sized {
     pub case: Case,
+    /// The permuted axis order this variant used, `None` for the case's own
+    /// column-major layout.
+    pub layout: Option<String>,
     pub labels: Vec<char>,
     pub extents: Vec<i64>,
     pub la: Layout,
@@ -122,12 +159,38 @@ pub struct Sized {
     pub idx_a: Vec<i64>,
     pub idx_b: Vec<i64>,
     pub idx_c: Vec<i64>,
+    /// Label order of each operand in the layout it was built with, in the
+    /// order the strides give them. TBLIS receives exactly these strings: its
+    /// labels and its extents/strides must be in the same order. Read only by
+    /// the `tblis` row, so a build without the baseline feature does not use
+    /// them.
+    #[allow(dead_code)]
+    pub labels_a: String,
+    #[allow(dead_code)]
+    pub labels_b: String,
+    #[allow(dead_code)]
+    pub labels_c: String,
 }
 
 impl Sized {
     #[allow(dead_code)]
     pub fn extent_of(&self, ch: char) -> i64 {
         self.extents[self.labels.iter().position(|&c| c == ch).unwrap()]
+    }
+
+    /// The identity this variant is recorded under. The base variant keeps the
+    /// bare case id so the unchanged corpus census stays byte-identical; a
+    /// permuted variant appends its tag, `case@A=...;B=...;C=...`.
+    pub fn case_id(&self) -> String {
+        match &self.layout {
+            None => self.case.name.to_string(),
+            Some(tag) => format!("{}@{tag}", self.case.name),
+        }
+    }
+
+    /// The human/table name of the layout: `base` for the unpermuted variant.
+    pub fn layout_name(&self) -> &str {
+        self.layout.as_deref().unwrap_or("base")
     }
 
     /// Multiply-accumulate count = product of all distinct index extents.
@@ -405,6 +468,23 @@ pub fn size_case(case: &Case, tensor_bytes: f64) -> Sized {
 
 /// Apply the TCCG sizing rule, then the requested [`Stress`] perturbation.
 pub fn size_case_stressed(case: &Case, tensor_bytes: f64, stress: Stress) -> Sized {
+    size_variant(case, tensor_bytes, stress, &LayoutOrder::base(case))
+}
+
+/// Apply the TCCG sizing rule, then the requested [`Stress`] perturbation and
+/// the declared axis order.
+///
+/// The extents are always solved from the **base** case: TCCG's rule rounds an
+/// index that is stride-1 in any operand up to 24 and every other index to 4,
+/// so solving from the permuted order would change the shape and turn a layout
+/// comparison into a shape comparison. The order only reorders each operand's
+/// extents, labels and strides. `Stress::Ragged` keeps the shapes equal across
+/// variants for the same reason it keeps them equal across the corpus.
+pub fn size_variant(case: &Case, tensor_bytes: f64, stress: Stress, order: &LayoutOrder) -> Sized {
+    assert!(
+        order.is_valid(case),
+        "layout order is not a permutation of the case's axes"
+    );
     let max_ndim = case.a.len().max(case.b.len()).max(case.c.len());
     // Sizing always uses 8 bytes/element so shapes are precision-independent.
     let avg = (tensor_bytes / 8.0).powf(1.0 / max_ndim as f64);
@@ -417,6 +497,8 @@ pub fn size_case_stressed(case: &Case, tensor_bytes: f64, stress: Stress) -> Siz
             }
         }
     }
+    // The base case's stride-1 labels, because the extents are solved once and
+    // must not move with the layout under test.
     let stride1: Vec<char> = [case.c, case.a, case.b]
         .iter()
         .filter_map(|s| s.chars().next())
@@ -444,11 +526,21 @@ pub fn size_case_stressed(case: &Case, tensor_bytes: f64, stress: Stress) -> Siz
         _ => extents,
     };
 
+    let permuted = |s: &'static str, order: &[usize]| -> Vec<char> {
+        order
+            .iter()
+            .map(|&axis| s.as_bytes()[axis] as char)
+            .collect()
+    };
+    let labels_a = permuted(case.a, &order.a);
+    let labels_b = permuted(case.b, &order.b);
+    let labels_c = permuted(case.c, &order.c);
+
     let ext_of = |ch: char| extents[labels.iter().position(|&c| c == ch).unwrap()];
-    let shape = |s: &str| -> Vec<i64> { s.chars().map(ext_of).collect() };
-    let idx = |s: &str| -> Vec<i64> { s.chars().map(|c| c as i64).collect() };
-    let lay = |s: &str| -> Layout {
-        let sh = shape(s);
+    let shape = |chars: &[char]| -> Vec<i64> { chars.iter().map(|&ch| ext_of(ch)).collect() };
+    let idx = |chars: &[char]| -> Vec<i64> { chars.iter().map(|&ch| ch as i64).collect() };
+    let lay = |chars: &[char]| -> Layout {
+        let sh = shape(chars);
         match stress {
             // Pad the leading dimension so the tensor is a non-contiguous
             // strided view, as a slice of a bigger array would be.
@@ -466,14 +558,18 @@ pub fn size_case_stressed(case: &Case, tensor_bytes: f64, stress: Stress) -> Siz
     };
 
     Sized {
+        layout: (!order.is_base(case)).then(|| order.tag(case)),
         labels: labels.clone(),
         extents: extents.clone(),
-        la: lay(case.a),
-        lb: lay(case.b),
-        lc: lay(case.c),
-        idx_a: idx(case.a),
-        idx_b: idx(case.b),
-        idx_c: idx(case.c),
+        la: lay(&labels_a),
+        lb: lay(&labels_b),
+        lc: lay(&labels_c),
+        idx_a: idx(&labels_a),
+        idx_b: idx(&labels_b),
+        idx_c: idx(&labels_c),
+        labels_a: labels_a.iter().collect(),
+        labels_b: labels_b.iter().collect(),
+        labels_c: labels_c.iter().collect(),
         case: case.clone(),
     }
 }
@@ -520,5 +616,142 @@ mod tests {
             let (m, n, k) = s.mnk();
             assert_eq!(m * n * k, s.macs(), "case {}", c.name);
         }
+    }
+
+    #[test]
+    fn permute_mode_parses_its_spellings() {
+        assert_eq!(Permute::parse("none"), Some(Permute::None));
+        assert_eq!(Permute::parse("rev"), Some(Permute::Reverse));
+        assert_eq!(Permute::parse("REVERSE"), Some(Permute::Reverse));
+        assert_eq!(Permute::parse("grouped"), Some(Permute::Grouped));
+        assert_eq!(Permute::parse("aligned"), Some(Permute::Canonical));
+        assert_eq!(Permute::parse("rotate"), Some(Permute::Interleaved));
+        assert_eq!(Permute::parse("all"), Some(Permute::All));
+        assert_eq!(Permute::parse("random"), None);
+    }
+
+    #[test]
+    fn default_permute_is_the_base_only() {
+        for c in corpus() {
+            let v = variants(&c, Permute::None);
+            assert_eq!(v.len(), 1, "{}", c.name);
+            assert!(v[0].is_base(&c));
+            let s = size_case(&c, 8.0 * 1024.0 * 1024.0);
+            assert_eq!(s.case_id(), c.name, "the base id stays the case name");
+            assert_eq!(s.layout_name(), "base");
+        }
+    }
+
+    #[test]
+    fn every_variant_keeps_the_shape_and_the_logical_labels() {
+        for c in corpus() {
+            let bytes = 8.0 * 1024.0 * 1024.0;
+            let base = size_case(&c, bytes);
+            let permuted = |s: &str, order: &[usize]| -> String {
+                order
+                    .iter()
+                    .map(|&axis| s.as_bytes()[axis] as char)
+                    .collect()
+            };
+            for order in variants(&c, Permute::All) {
+                assert!(order.is_valid(&c), "{}", c.name);
+                let s = size_variant(&c, bytes, Stress::None, &order);
+                // The sizing is solved once from the base case, so every
+                // variant of a case has the same extents, macs and mnk.
+                assert_eq!(s.labels, base.labels, "{}", c.name);
+                assert_eq!(s.extents, base.extents, "{}", c.name);
+                assert_eq!(s.macs(), base.macs(), "{}", c.name);
+                assert_eq!(s.mnk(), base.mnk(), "{}", c.name);
+                assert_eq!(s.elems_a(), base.elems_a(), "{}", c.name);
+                assert_eq!(s.elems_b(), base.elems_b(), "{}", c.name);
+                assert_eq!(s.elems_c(), base.elems_c(), "{}", c.name);
+                // The labels move with the strides; TBLIS receives this order.
+                assert_eq!(s.labels_a, permuted(c.a, &order.a), "{} A", c.name);
+                assert_eq!(s.labels_b, permuted(c.b, &order.b), "{} B", c.name);
+                assert_eq!(s.labels_c, permuted(c.c, &order.c), "{} C", c.name);
+                assert_eq!(
+                    s.idx_a,
+                    s.labels_a.bytes().map(|b| b as i64).collect::<Vec<_>>(),
+                    "{} A labels and idx",
+                    c.name
+                );
+                // Only a non-base order is tagged; the base id is the case.
+                assert_eq!(s.case_id() == c.name, order.is_base(&c), "{}", c.name);
+            }
+        }
+    }
+
+    #[test]
+    fn reverse_is_the_operands_own_reversal() {
+        let c = corpus().into_iter().find(|c| c.name == "ij-ik-kj").unwrap();
+        let vs = variants(&c, Permute::Reverse);
+        assert_eq!(vs.len(), 2, "the base and the full reversal");
+        assert!(vs[0].is_base(&c));
+        let s = size_variant(&c, 8.0 * 1024.0 * 1024.0, Stress::None, &vs[1]);
+        assert_eq!(s.labels_a, "ki");
+        assert_eq!(s.labels_b, "jk");
+        assert_eq!(s.labels_c, "ji");
+        assert!(s.case_id().starts_with("ij-ik-kj@"));
+    }
+
+    #[test]
+    fn grouped_orders_all_group_first_combinations() {
+        // A rank-2 case has one base grouped order and seven others.
+        let c = corpus().into_iter().find(|c| c.name == "ij-ik-kj").unwrap();
+        let vs = variants(&c, Permute::Grouped);
+        assert_eq!(vs.len(), 8, "the base plus seven grouped combinations");
+        // A rank-4 case whose base is not grouped has all eight in addition.
+        let c = corpus()
+            .into_iter()
+            .find(|c| c.name == "ijkl-imjn-lnkm")
+            .unwrap();
+        assert_eq!(variants(&c, Permute::Grouped).len(), 9);
+        // The canonical order is the A=m,k; B=k,n; C=m,n one.
+        let canonical = variants(&c, Permute::Canonical);
+        let s = size_variant(&c, 8.0 * 1024.0 * 1024.0, Stress::None, &canonical[1]);
+        assert_eq!(s.labels_a, "ijmn");
+        assert_eq!(s.labels_b, "nmlk");
+        assert_eq!(s.labels_c, "ijkl");
+    }
+
+    #[test]
+    fn interleaved_isolates_one_operand_on_a_rank_two_case() {
+        // For rank-2 operands the rotation is the transpose, so the family is
+        // the "which operand is transposed" dimension the reverse family
+        // cannot isolate: A-only, B-only, C-only and all three.
+        let c = corpus().into_iter().find(|c| c.name == "ij-ik-kj").unwrap();
+        let vs = variants(&c, Permute::Interleaved);
+        assert_eq!(vs.len(), 5, "the base plus four rotations");
+        let tags: Vec<String> = vs.iter().map(|o| o.tag(&c)).collect();
+        assert!(tags.contains(&"A=ik;B=kj;C=ji".to_string()), "{tags:?}");
+        assert!(tags.contains(&"A=ik;B=jk;C=ij".to_string()), "{tags:?}");
+        assert!(tags.contains(&"A=ki;B=kj;C=ij".to_string()), "{tags:?}");
+        assert!(tags.contains(&"A=ki;B=jk;C=ji".to_string()), "{tags:?}");
+    }
+
+    #[test]
+    fn layout_tags_are_single_cli_values() {
+        // `--family` is a comma-separated list; a tag that carried a comma
+        // would be split into three ids and could never name a variant.
+        for c in corpus() {
+            for order in variants(&c, Permute::All) {
+                let tag = order.tag(&c);
+                assert!(!tag.contains(','), "{} {tag}", c.name);
+                assert!(!tag.contains(' '), "{} {tag}", c.name);
+            }
+        }
+    }
+
+    #[test]
+    fn padded_pads_the_variants_first_axis() {
+        let c = corpus()
+            .into_iter()
+            .find(|c| c.name == "ijkl-imjn-lnkm")
+            .unwrap();
+        let orders = variants(&c, Permute::Reverse);
+        let s = size_variant(&c, 8.0 * 1024.0 * 1024.0, Stress::Padded, &orders[1]);
+        // Column-major over the permuted extents, leading axis padded by one.
+        assert_eq!(s.lc.strides()[0], 1);
+        assert_eq!(s.lc.strides()[1], s.lc.extents()[0] + 1);
     }
 }

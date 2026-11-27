@@ -101,3 +101,59 @@ identity columns name the declared grid; without `--n` those identity columns ke
 extents they carried before the census existed. None of it changes the harness's behaviour when the
 flags are absent. The samples are serial observations
 within one process, not replicates.
+
+## Layout knob (`--permute`)
+
+`--permute` expands each case into declared **axis orders** before the layouts
+are built. It is a separate regime from the contiguous corpus, and the default
+`--permute none` is the pre-knob grid: a default run's census is still the 49
+case ids and no suite/page changes. A layout variant keeps the case's extents
+(the TCCG sizing is solved once from the base case), so the comparison changes
+the axis order and nothing else.
+
+| mode | what it adds |
+| --- | --- |
+| `none` | the case's own column-major order (default) |
+| `reverse` | every operand fully reversed; the classic transpose, and the only non-base order a rank-2 operand has |
+| `grouped` | role-grouped orders (A: m\|k, B: k\|n, C: m\|n), up to `2³` combinations |
+| `canonical` | the aligned reference: A = m,k; B = k,n; C = m,n |
+| `interleaved` | one operand at a time rotated, then all three: for rank 2 that is "which operand is transposed" |
+| `all` | the pilot grid: every family above, de-duplicated |
+
+The base variant keeps the bare case id. A permuted variant is recorded as
+`case@A=...;B=...;C=...` (semicolons, because `--family` is comma-separated),
+and a `--family` value carrying that tag selects the variant even without the
+flag. That is the form a campaign suite declares, so the recorder needs no new
+argument. The timed CSV appends `layout,base_case`; `case`/`family` carry the
+tagged id.
+
+Every `verify` runs a **layout invariance** check beside the known-value GEMM:
+it moves the same logical tensor from the base layout into each variant's
+layout, runs both, and compares the logical output. Cross-engine agreement
+alone cannot catch a layout/label mismatch (the mismatch is another valid
+contraction all four engines would agree on).
+
+Author-level pilot (not the fixed protocol in `run.sh`; no suite is needed):
+
+```sh
+# `blas` links the system OpenBLAS or a BLAS_ROOT prefix; `tblis` needs a prefix.
+export TBLIS_ROOT=/path/to/tblis
+export LD_LIBRARY_PATH="$TBLIS_ROOT/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+RUSTFLAGS="-C target-cpu=native" cargo build --release -p tcontract-bench \
+  --bin tcbench --features blas,tblis
+python3 benchmarks/scripts/idle_cpus.py pick 4
+benchmarks/scripts/pinned.sh 4 -- target/release/tcbench verify \
+  --size 16 --dtype f64,c64 --threads 1 \
+  --permute grouped --rows plan,packed,ttgt,tblis \
+  --regime pilot-layout --csv out/pilot/verify.csv
+benchmarks/scripts/pinned.sh 4 -- target/release/tcbench run \
+  --size 16 --dtype f64,c64 --threads 1 \
+  --permute grouped --rows plan,packed,ttgt,tblis \
+  --reps 5 --prime-ms 1500 --regime pilot-layout --csv out/pilot/run.csv
+```
+
+`--permute all` over 49 cases is an author grid, not a publish grid; the
+publication route is a separate suite (`tcbench-layout`) whose families are the
+tagged ids, generated from this harness's census. Keep the raw CSV and the
+manifest (commit, binary hash, `TBLIS_ROOT` PROVENANCE, `lscpu`, exact argv)
+with the pilot; it is not published evidence.
