@@ -1020,7 +1020,7 @@ dependencies = [
 
 [[package]]
 name = "tcontract"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "colmat",
  "num-complex",
@@ -1074,7 +1074,7 @@ dependencies = [
 
 [[package]]
 name = "tcontract-exec"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "colmat",
  "t4a-cost",
@@ -1084,7 +1084,7 @@ dependencies = [
 
 [[package]]
 name = "tcontract-kernel"
-version = "0.3.1"
+version = "0.14.0"
 dependencies = [
  "libc",
  "num-complex",
