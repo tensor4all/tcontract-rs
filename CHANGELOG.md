@@ -10,18 +10,7 @@ from. Releases before 0.13.0 are recorded in their annotated tags
 
 ## [Unreleased]
 
-### Changed — `tcontract`: fixed-size `2x2` / `3x3` batched products (tenferro-rs#2745)
-
-- A faer-route batch whose fused `m = n = k` is 2 or 3 now runs a fixed-size
-  kernel instead of one general GEMM per item. It reads both operands through
-  the fused strides, so conjugation, a transposed operand and a batch-first
-  layout need no copy; it allocates and packs nothing, and covers overwrite,
-  `alpha`, and accumulation in D for the four storage types. The route report
-  is unchanged (`Algorithm::Faer`); no API change. Other sizes keep the general
-  route. Serial, one core, i9-13900HX, c64 `[N, N, 32769]`: 2x2 67.2 -> 11.3
-  ns per product, 3x3 76.6 -> 47.9 ns.
-
-### Changed — `tcontract`: the tiny square kernels run across the batch (tenferro-rs#2745)
+### Changed — `tcontract`: the tiny square kernels run across the batch (tenferro-rs#2745, #225)
 
 - The fixed-size kernels now run several items of a batch per SIMD register
   for `f64` and `c64` (`2x2`, `3x3`), and for `f64` also `4x4` and `5x5`
@@ -30,21 +19,47 @@ from. Releases before 0.13.0 are recorded in their annotated tags
   `pulp` at run time (256-bit level on x86-64, `Arch::new()` elsewhere), never
   the build target. The result is bit-identical to the scalar fixed-size
   kernel on every dispatch level: separate multiply and add (no FMA), the same
-  operation order per item. No API change.
+  operation order per item. No API change. Merged after the 0.14.0 tag, so it
+  is not in 0.14.0.
 
-### Added — `tcontract`: the fused grouped-GEMM route (#208)
+## [0.14.0] - 2026-11-29
 
-- `FusedGemmPlan<T>`: prepares a `t4a_desc::gemm::GemmBatch` once (one
-  forced-packed serial resolution per distinct geometry, kept for those that
-  take work items, and one LPT-ordered work list) and runs every job's `(job, MC band, NC panel)` items in one
-  barrier-free traversal claimed from one counter. Each job's result is bitwise
-  the job alone through the packed driver on one thread, at every width.
-  Entries: `execute_into`, `execute_into_accum`, `execute_uninit`,
-  `execution_route`, `workspace_req`, `work_items`, `batch`.
-- `ExecutionRoute::FusedTiles { width }` and `Error::Gemm(GemmError)` (both
-  enums are `#[non_exhaustive]`).
-- `tcontract` now depends on `t4a-desc`, so `t4a-desc` 0.1.0 has to be
-  published with or before the next `tcontract` release.
+Released together: `t4a-desc` 0.1.0 (first release, published first), `tcontract-kernel` 0.14.0 (was 0.3.1; versions realigned with
+the other crates), `tcontract-exec` 0.14.0 and `tcontract` 0.14.0. Not released
+here: `t4a-cost` (no change since 0.1.0). This is **not a memory fix alone**: it
+carries three independent changes merged since 0.13.0 (#222, #216, #223), listed
+below. `tcontract` 0.14.0 depends on `t4a-desc` 0.1.0, so `t4a-desc` is published
+before it. `tenferro` reaches all of it by moving its
+`tcontract-exec = "0.13.0"` requirement to `"0.14.0"`.
+
+### Added — `t4a-desc` 0.1.0 (new crate)
+
+- Device-neutral kernel descriptors with no dependency: `ScalarKind` and the
+  validated grouped-GEMM job list `gemm::GemmBatch` (`gemm::GemmJob`,
+  `gemm::Trans`, `gemm::GemmOps`) in NVIDIA's grouped-GEMM model, with its cuBLAS
+  groups and strided runs computed once (#209). `tcontract` consumes it through
+  `FusedGemmPlan`.
+
+### Changed — `tcontract`, `tcontract-kernel`: carry-delta `ScatterMap` (#222, tenferro-rs#2742)
+
+- A plan used to keep one `i64` for every element of every scatter role, so a
+  plan with large free groups retained 0.4-7 GiB; it now keeps a carry-delta
+  `ScatterMap` instead, a table that no longer grows with the element count. The
+  CPU plan cache that held 21.89 GiB at a 24 GiB bound in tenferro-rs#2742 held
+  0.81 GiB at a 1 GiB bound.
+
+### Added — `tcontract`, `tcontract-exec`: fused grouped-GEMM route (#216, #208)
+
+- `FusedGemmPlan<T>` prepares a grouped-GEMM batch once and runs all its jobs in
+  one barrier-free traversal, with `ExecutionRoute::FusedTiles` and
+  `Error::Gemm` (both enums `#[non_exhaustive]`); `tcontract-exec` only gains a
+  doc-comment note that this route refuses `item_threads > 1`.
+
+### Changed — `tcontract`: fixed-size 2x2/3x3 batched products (#223, tenferro-rs#2745)
+
+- A faer-route batch whose fused `m = n = k` is 2 or 3 now runs an allocation-free
+  fixed-size kernel (c64, one core: 2x2 67.2 -> 11.3 ns, 3x3 76.6 -> 47.9 ns per
+  product); the route report and API are unchanged.
 
 ## [0.13.0] - 2026-11-20
 
