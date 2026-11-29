@@ -7,6 +7,9 @@ rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 authors = ["Lukas Devos <ldevos@flatironinstitute.org>"]
 publish = true
+repository = "https://github.com/tensor4all/tcontract-rs"
+homepage = "https://github.com/tensor4all/tcontract-rs"
+documentation = "https://docs.rs/tcontract-kernel"
 
 [dependencies]
 num-complex.workspace = true

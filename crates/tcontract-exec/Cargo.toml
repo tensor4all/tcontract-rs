@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 publish = true
+repository = "https://github.com/tensor4all/tcontract-rs"
+homepage = "https://github.com/tensor4all/tcontract-rs"
+documentation = "https://docs.rs/tcontract-exec"
 description = "Execution resources for the tcontract stack: the per-call Exec bundle (threadteam token, workspace, batch policy) and the Pool wrapper with its scratch arena"
 readme = "README.md"
 

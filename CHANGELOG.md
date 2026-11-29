@@ -10,15 +10,23 @@ from. Releases before 0.13.0 are recorded in their annotated tags
 
 ## [Unreleased]
 
-## [0.14.0] - unreleased
+## [0.14.0] - 2026-11-29
 
-Released together: `tcontract-kernel` 0.14.0 (was 0.3.1; versions realigned with
+Released together: `t4a-desc` 0.1.0 (first release, published first), `tcontract-kernel` 0.14.0 (was 0.3.1; versions realigned with
 the other crates), `tcontract-exec` 0.14.0 and `tcontract` 0.14.0. Not released
 here: `t4a-cost` (no change since 0.1.0). This is **not a memory fix alone**: it
 carries three independent changes merged since 0.13.0 (#222, #216, #223), listed
-below. `tcontract` 0.14.0 depends on `t4a-desc` 0.1.0, which has to be published
-with or before it. `tenferro` reaches all of it by moving its
+below. `tcontract` 0.14.0 depends on `t4a-desc` 0.1.0, so `t4a-desc` is published
+before it. `tenferro` reaches all of it by moving its
 `tcontract-exec = "0.13.0"` requirement to `"0.14.0"`.
+
+### Added — `t4a-desc` 0.1.0 (new crate)
+
+- Device-neutral kernel descriptors with no dependency: `ScalarKind` and the
+  validated grouped-GEMM job list `gemm::GemmBatch` (`gemm::GemmJob`,
+  `gemm::Trans`, `gemm::GemmOps`) in NVIDIA's grouped-GEMM model, with its cuBLAS
+  groups and strided runs computed once (#209). `tcontract` consumes it through
+  `FusedGemmPlan`.
 
 ### Changed — `tcontract`, `tcontract-kernel`: carry-delta `ScatterMap` (#222, tenferro-rs#2742)
 
