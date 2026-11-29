@@ -10,6 +10,18 @@ from. Releases before 0.13.0 are recorded in their annotated tags
 
 ## [Unreleased]
 
+### Changed — `tcontract`: the tiny square kernels run across the batch (tenferro-rs#2745, #225)
+
+- The fixed-size kernels now run several items of a batch per SIMD register
+  for `f64` and `c64` (`2x2`, `3x3`), and for `f64` also `4x4` and `5x5`
+  (previously the general route). Back-to-back matrices are read and written
+  through register transposes; other layouts gather lane by lane. Dispatch is
+  `pulp` at run time (256-bit level on x86-64, `Arch::new()` elsewhere), never
+  the build target. The result is bit-identical to the scalar fixed-size
+  kernel on every dispatch level: separate multiply and add (no FMA), the same
+  operation order per item. No API change. Merged after the 0.14.0 tag, so it
+  is not in 0.14.0.
+
 ## [0.14.0] - 2026-11-29
 
 Released together: `t4a-desc` 0.1.0 (first release, published first), `tcontract-kernel` 0.14.0 (was 0.3.1; versions realigned with
