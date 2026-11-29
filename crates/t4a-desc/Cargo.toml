@@ -7,6 +7,11 @@ license = "MIT OR Apache-2.0"
 publish = true
 description = "Device-neutral kernel descriptors for the tensor4all stack: a validated grouped-GEMM job list in NVIDIA's grouped-GEMM model (per-problem m, n, k, lda, ldb, ldc; ops N/T/C), with its groups and strided runs"
 readme = "README.md"
+repository = "https://github.com/tensor4all/tcontract-rs"
+homepage = "https://github.com/tensor4all/tcontract-rs"
+documentation = "https://docs.rs/t4a-desc"
+keywords = ["tensor", "gemm", "grouped-gemm", "descriptor", "gpu"]
+categories = ["mathematics", "science"]
 
 # Like t4a-cost (#205): no dependency at all, so CPU and GPU backends in
 # different libraries can share the descriptor without depending on each other
