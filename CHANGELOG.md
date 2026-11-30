@@ -10,6 +10,27 @@ from. Releases before 0.13.0 are recorded in their annotated tags
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-11-30
+
+Released: `tcontract` 0.15.0 only. It also carries #225 (merged after the 0.14.0 tag, below). `t4a-desc` 0.1.0, `tcontract-kernel` 0.14.0 and
+`tcontract-exec` 0.14.0 do not depend on strided-rs and are unchanged, so they are
+not re-released; `tcontract` 0.15.0 keeps depending on them at `0.14.0`.
+
+### Changed — `tcontract`: strided-rs 0.17.0 (#229)
+
+- `strided-basic` and `strided-view` move from 0.15 / 0.8 to `0.17.0`
+  (`strided-perm` and `strided-kernel` in the workspace table likewise). The
+  strided-rs train is one version per crate, so a consumer shares one
+  `StridedView` type; `tcontract` 0.14.0 pinned 0.15 and would have forced two
+  trains next to tenferro. `strided 0.17.0` carries the stride-0 inner-loop fix
+  (strided-rs#533): measured in tenferro-rs#2792, a rank-0 broadcast into
+  `[1048576]` goes 1278.5 -> 86.6 us and a `select` with a stride-0 operand
+  44.7 -> 12.1 us.
+- No behavioural change in this repository: the full test suite (940 tests in the
+  workspace, 389 in the `tcontract` release run) passes unchanged, no golden value moved, on
+  strided 0.17. The version is a minor bump because strided types are in
+  `tcontract`'s public API.
+
 ### Changed — `tcontract`: the tiny square kernels run across the batch (tenferro-rs#2745, #225)
 
 - The fixed-size kernels now run several items of a batch per SIMD register
@@ -19,8 +40,8 @@ from. Releases before 0.13.0 are recorded in their annotated tags
   `pulp` at run time (256-bit level on x86-64, `Arch::new()` elsewhere), never
   the build target. The result is bit-identical to the scalar fixed-size
   kernel on every dispatch level: separate multiply and add (no FMA), the same
-  operation order per item. No API change. Merged after the 0.14.0 tag, so it
-  is not in 0.14.0.
+  operation order per item. No API change. Merged after the 0.14.0 tag; first released
+  in 0.15.0.
 
 ## [0.14.0] - 2026-11-29
 
