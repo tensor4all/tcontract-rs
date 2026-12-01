@@ -178,16 +178,31 @@ impl<T: Bits> Case<T> {
     }
 
     fn execute(&mut self, plan: &Plan<T>, alpha: T, beta: T) -> tcontract::Result<()> {
+        self.execute_on(&mut Exec::serial(), plan, alpha, beta)
+    }
+
+    fn execute_on(
+        &mut self,
+        exec: &mut Exec<'_>,
+        plan: &Plan<T>,
+        alpha: T,
+        beta: T,
+    ) -> tcontract::Result<()> {
         let av = StridedView::new(&self.a, &self.a_dims, &self.a_strides, self.a_off).unwrap();
         let mut cv =
             StridedViewMut::new(&mut self.c, &[self.n, self.n], &self.c_strides, self.c_off)
                 .unwrap();
-        plan.execute_rank_k(&mut Exec::serial(), alpha, &av, beta, &mut cv)
+        plan.execute_rank_k(exec, alpha, &av, beta, &mut cv)
     }
 
     /// Run and check: the requested triangle against the oracle, a real
     /// Hermitian diagonal, and every other storage element bit for bit.
-    fn check(mut self, alpha: T, beta: T) {
+    fn check(self, alpha: T, beta: T) {
+        self.check_with(alpha, beta, &PlanConfig::default());
+    }
+
+    /// [`Case::check`] on a plan built with `config`.
+    fn check_with(mut self, alpha: T, beta: T, config: &PlanConfig) {
         if beta == T::zero() {
             // `beta == 0` reads no `C`: the requested triangle may be garbage
             // too, and a kernel that read it would carry a NaN into the result.
@@ -224,7 +239,7 @@ impl<T: Bits> Case<T> {
             &dense,
         )
         .unwrap();
-        let plan = Plan::<T>::new_rank_k(&self.problem(), &PlanConfig::default()).unwrap();
+        let plan = Plan::<T>::new_rank_k(&self.problem(), config).unwrap();
         self.execute(&plan, alpha, beta).unwrap();
         let label = format!(
             "{} n={} k={} {:?} {:?} alpha={alpha:?} beta={beta:?}",
@@ -521,15 +536,14 @@ fn construction_errors() {
         Err(Error::Alias(AliasError::OutputNotInjective))
     ));
     let ok = new(l(&[4, 2], &[1, 4]), RankKOp::NoTrans, l(&[4, 4], &[1, 4])).unwrap();
-    // The plan's dtype must match, and the packed driver cannot be forced.
+    // The plan's dtype must match; a forced packed driver is honoured (step 2).
     assert!(matches!(
         Plan::<f64>::new_rank_k(&ok, &PlanConfig::default()),
         Err(Error::Config(_))
     ));
-    assert!(matches!(
-        Plan::<Complex64>::new_rank_k(&ok, &PlanConfig::packed()),
-        Err(Error::Unsupported(Unsupported::Reason(_)))
-    ));
+    let forced = Plan::<Complex64>::new_rank_k(&ok, &PlanConfig::packed()).unwrap();
+    assert_eq!(forced.report().algorithm, Algorithm::RankKPacked);
+    assert_eq!(forced.report().reason, Reason::Forced);
     // A view whose layout differs from the plan's is refused before writing.
     let plan = Plan::<Complex64>::new_rank_k(&ok, &PlanConfig::default()).unwrap();
     let a = vec![Complex64::new(1.0, 0.0); 8];
@@ -577,6 +591,162 @@ fn zero_alpha_reads_no_a() {
             } else {
                 assert_eq!(got.bits(), old.bits(), "element {p}");
             }
+        }
+    }
+}
+
+// ---- step 2: the packed family ------------------------------------------
+
+/// Shapes that cross every boundary of the packed driver: a single partial
+/// micro-tile, tiles that straddle the diagonal at every offset, `n` past one
+/// `MC`/`NC` block of the default blocking, and `k` past one `KC` slab (256).
+const PACKED_SHAPES: [(usize, usize); 9] = [
+    (1, 1),
+    (3, 5),
+    (7, 2),
+    (17, 33),
+    (33, 8),
+    (64, 40),
+    (70, 20),
+    (40, 300),
+    (90, 9),
+];
+
+fn packed_sweep<T: Bits>(config: &PlanConfig) {
+    let mut seed = 500;
+    for (n, k) in PACKED_SHAPES {
+        for op in [RankKOp::NoTrans, RankKOp::Trans] {
+            for triangle in [Triangle::Lower, Triangle::Upper] {
+                for hermitian in [true, false] {
+                    let kind = RankK {
+                        triangle,
+                        hermitian,
+                    };
+                    let im = if hermitian { 0.0 } else { 1.0 };
+                    for (alpha, beta) in [
+                        (scalar::<T>(1.0, 0.0), T::zero()),
+                        (scalar::<T>(-0.75, 0.5 * im), scalar::<T>(1.25, -0.5 * im)),
+                    ] {
+                        seed += 1;
+                        Case::<T>::new(n, k, op, kind, seed).check_with(alpha, beta, config);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The packed family against the oracle for all four dtypes, both triangles,
+/// both forms and both operand orientations. `check_with` also asserts that every
+/// storage element outside the triangle — the sentinel pattern `Case::new`
+/// writes (NaN payloads, infinities, extremes, subnormals), the padding and the
+/// offset — is bit-identical afterwards, and that the Hermitian diagonal is real.
+#[test]
+fn packed_family_matches_the_oracle_and_leaves_the_other_triangle_bitwise() {
+    let cfg = PlanConfig::packed();
+    packed_sweep::<f64>(&cfg);
+    packed_sweep::<f32>(&cfg);
+    packed_sweep::<Complex64>(&cfg);
+    packed_sweep::<Complex32>(&cfg);
+}
+
+/// The same sweep on a tuned blocking small enough that `n` spans many `MC`,
+/// `NC` and `KC` blocks, and on the dynamic-tile schedule, so the diagonal
+/// handling is exercised across block and job boundaries.
+#[test]
+fn packed_family_is_right_across_blocks_and_schedules() {
+    use tcontract::{Partition, PlanConfig as Cfg};
+    let mut cfg = Cfg::packed();
+    cfg.blocking = tcontract_kernel::BlockingOverride {
+        mc: Some(16),
+        kc: Some(8),
+        nc: Some(24),
+        ..Default::default()
+    };
+    packed_sweep::<f64>(&cfg);
+    packed_sweep::<Complex64>(&cfg);
+    let mut cfg = Cfg::packed();
+    cfg.partition = Some(Partition::DynamicTiles {
+        job_m: 48,
+        job_n: 16,
+    });
+    packed_sweep::<f64>(&cfg);
+}
+
+/// An unforced plan takes the packed family above the size threshold, reports
+/// it, and a `k == 0` or `alpha == 0` call still takes the reference kernel
+/// (which scales only the requested triangle).
+#[test]
+fn route_and_report_follow_the_packed_family() {
+    let kind = RankK {
+        triangle: Triangle::Lower,
+        hermitian: true,
+    };
+    let case = Case::<f64>::new(256, 32, RankKOp::NoTrans, kind, 3);
+    let plan = Plan::<f64>::new_rank_k(&case.problem(), &PlanConfig::default()).unwrap();
+    assert_eq!(plan.report().algorithm, Algorithm::RankKPacked);
+    assert_eq!(plan.report().reason, Reason::RankK);
+    assert!(plan.report().packed.is_some());
+    let exec = Exec::serial();
+    assert!(matches!(
+        plan.execution_route(&exec, 1.0, OutputContract::Initialized)
+            .unwrap(),
+        ExecutionRoute::Packed { .. }
+    ));
+    assert_eq!(
+        plan.execution_route(&exec, 0.0, OutputContract::Initialized)
+            .unwrap(),
+        ExecutionRoute::RankKReference
+    );
+    // Half the product plus the diagonal, not the general `n^2 k`.
+    assert_eq!(plan.muladds(), (256 * 257 / 2 * 32) as f64);
+    // alpha == 0 and k == 0 on a packed plan: the triangle is scaled, the rest untouched.
+    Case::<f64>::new(256, 32, RankKOp::NoTrans, kind, 4).check_with(
+        0.0,
+        2.0,
+        &PlanConfig::default(),
+    );
+    Case::<f64>::new(70, 0, RankKOp::NoTrans, kind, 5).check_with(1.0, 2.0, &PlanConfig::packed());
+}
+
+/// The packed family is bitwise the same at every width and on both schedules:
+/// the output is partitioned, never the contraction, so each element is summed
+/// by one worker in the serial order — the triangle skip changes which tiles
+/// exist, not that.
+#[test]
+fn packed_family_is_bitwise_identical_at_every_width() {
+    use tcontract::Partition;
+    let tp = threadteam::Pool::builder().threads(4).build().unwrap();
+    let pool = tcontract_exec::Pool::borrow(&tp);
+    let schedules = [
+        PlanConfig::packed(),
+        PlanConfig {
+            partition: Some(Partition::DynamicTiles {
+                job_m: 96,
+                job_n: 24,
+            }),
+            ..PlanConfig::default()
+        },
+    ];
+    for cfg in &schedules {
+        for triangle in [Triangle::Lower, Triangle::Upper] {
+            let kind = RankK {
+                triangle,
+                hermitian: true,
+            };
+            let serial = Case::<Complex64>::new(150, 40, RankKOp::Trans, kind, 21);
+            let plan = Plan::<Complex64>::new_rank_k(&serial.problem(), cfg).unwrap();
+            let (alpha, beta) = (scalar(0.5, 0.0), scalar(-1.0, 0.0));
+            let mut want = serial;
+            want.execute(&plan, alpha, beta).unwrap();
+            let mut got = Case::<Complex64>::new(150, 40, RankKOp::Trans, kind, 21);
+            let mut exec = Exec::new(&pool, pool.size()).unwrap();
+            got.execute_on(&mut exec, &plan, alpha, beta).unwrap();
+            let (g, w): (Vec<_>, Vec<_>) = (
+                got.c.iter().map(|x| x.bits()).collect(),
+                want.c.iter().map(|x| x.bits()).collect(),
+            );
+            assert_eq!(g, w, "{cfg:?} {triangle:?}");
         }
     }
 }

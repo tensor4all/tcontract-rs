@@ -344,6 +344,10 @@ struct Ctx<'a, T: Element> {
     grid_elems: usize,
     conj_a: bool,
     conj_b: bool,
+    /// The rank-k triangle in the driver's own `(row, column)` coordinates,
+    /// which are the problem's `(i, j)` exchanged when the call is oriented
+    /// transposed; `None` for a general product.
+    tri: Option<tile::TileTri>,
     alpha: T,
     beta: T,
     a: Shared<T>,
@@ -916,6 +920,7 @@ where
         grid_elems,
         conj_a,
         conj_b,
+        tri: tile::TileTri::of(plan, swap),
         alpha,
         beta,
         a: Shared(ptr_a as *mut T),
@@ -1275,7 +1280,10 @@ fn call_shape<T: Element>(
     //   that no kernel touched. `direct_tile` also tests `collect` now, which is the
     //   invariant itself; this filter keeps such a call off the path entirely.
     .filter(|_| pm == 1 && pn == 1)
-    .filter(|_| !matches!(fam.kernel, UkrFn::Direct(_)));
+    .filter(|_| !matches!(fam.kernel, UkrFn::Direct(_)))
+    // A rank-k triangle is enforced per micro-tile in `compute_block`; the
+    // blocked path emits whole grids of tiles and has no such mask.
+    .filter(|_| plan.tri.is_none());
     // Two whole grids when it applies: the block's own row order and the output's.
     // The block is the span axis whole times a line's worth along the operand's fastest
     // axis; every other axis contributes one value, exactly as `block::rows` builds it. It

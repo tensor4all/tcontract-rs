@@ -194,9 +194,24 @@ pub struct PackedPlan {
     pub(crate) row_block_mode: RowBlock,
     /// Forced L3 domain count (see [`CacheModel::l3_domains`](super::CacheModel)).
     pub(crate) l3_domains: Option<usize>,
+    /// The triangle of `D` a rank-k update owns (tcontract-rs#175), in the
+    /// problem's own `(i, j)` coordinates; `None` for a general product. The
+    /// driver skips every micro-tile wholly outside it and masks the diagonal
+    /// ones (`driver/tile.rs`).
+    pub(crate) tri: Option<Tri>,
     /// The matrix shape and folded axes this plan reduced to: the answer to
     /// "what did the index analysis actually decide".
     pub stats: PlanStats,
+}
+
+/// The requested triangle of a rank-k update, in the lowered problem's `(i, j)`
+/// coordinates (`i` is the `A`-side row, `j` the `B`-side one).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Tri {
+    /// Elements with `i >= j` (otherwise `i <= j`).
+    pub(crate) lower: bool,
+    /// The diagonal is stored real (the Hermitian update).
+    pub(crate) real_diag: bool,
 }
 
 fn axis_of(r: &RoleAxis) -> Axis {
@@ -242,6 +257,7 @@ impl PackedPlan {
             orient: _,
             row_block_mode: _,
             l3_domains: _,
+            tri: _,
             stats,
         } = self;
         [a_m, a_k, b_k, b_n, c_m, c_n, d_m, d_n, h_a, h_b, h_c, h_d]
@@ -329,6 +345,7 @@ impl PackedPlan {
         let d_m_run = d_m.run_structure().unwrap_or((d_m.len(), 0));
         let d_n_run = d_n.run_structure().unwrap_or((d_n.len(), 0));
         Ok(PackedPlan {
+            tri: None,
             a_m,
             a_k,
             b_k,

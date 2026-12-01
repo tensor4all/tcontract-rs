@@ -7,6 +7,72 @@ use tcontract_kernel::scatter::IRREGULAR;
 use tcontract_kernel::{Element, Real, UkrAux, UkrFn};
 
 use super::Ctx;
+use crate::plan::Tri;
+use tcontract_kernel::writeback::{writeback_masked, TileMask};
+
+/// A rank-k triangle in the driver's `(row, column)` coordinates.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct TileTri {
+    /// Keep elements with `row >= column` (otherwise `row <= column`).
+    lower: bool,
+    real_diag: bool,
+}
+
+impl TileTri {
+    /// The plan's triangle as the driver sees it: an oriented-transposed call
+    /// computes `D^T`, so its rows are the problem's columns and the triangle
+    /// flips.
+    pub(super) fn of(plan: &crate::plan::PackedPlan, swap: bool) -> Option<Self> {
+        plan.tri.map(|Tri { lower, real_diag }| Self {
+            lower: lower != swap,
+            real_diag,
+        })
+    }
+
+    /// Whether the rows `[r0, r1)` and columns `[c0, c1)` (absolute, half-open,
+    /// nonempty) contain any element of the triangle.
+    #[inline]
+    fn touches(self, r0: usize, r1: usize, c0: usize, c1: usize) -> bool {
+        if self.lower {
+            r1 > c0 // the last row reaches the first column
+        } else {
+            c1 > r0
+        }
+    }
+
+    /// Whether the block holds an element of the diagonal (`row == column`).
+    #[inline]
+    fn on_diagonal(self, r0: usize, r1: usize, c0: usize, c1: usize) -> bool {
+        r0 < c1 && c0 < r1
+    }
+
+    /// Whether every element of the block is in the triangle.
+    #[inline]
+    fn covers(self, r0: usize, r1: usize, c0: usize, c1: usize) -> bool {
+        if self.lower {
+            r0 + 1 >= c1 // the first row is at or past the last column
+        } else {
+            c0 + 1 >= r1 // the first column is at or past the last row
+        }
+    }
+}
+
+/// Whether a block of `ic_len` rows from absolute row `ic` against the
+/// absolute columns `[c0, c1)` holds any element of the rank-k triangle; a
+/// block that holds none needs neither packing nor micro-tiles.
+#[inline]
+pub(super) fn block_live<T: Element>(
+    cx: &Ctx<'_, T>,
+    ic: usize,
+    ic_len: usize,
+    c0: usize,
+    c1: usize,
+) -> bool {
+    match cx.tri {
+        None => true,
+        Some(t) => c0 >= c1 || t.touches(ic, ic + ic_len, c0, c1),
+    }
+}
 
 // Common write-back call for the first-K and accumulation paths. Numerical
 // loops stay in the kernel layer; foreign types retain the legacy entry.
@@ -298,6 +364,7 @@ pub(super) unsafe fn compute_block<T>(
     c_m_bs: &[i64],
     d_m_bs: &[i64],
     live: usize,
+    row0: usize,
     jr_lo: usize,
     jr_hi: usize,
 ) where
@@ -366,8 +433,25 @@ pub(super) unsafe fn compute_block<T>(
         };
 
         // ---- loop 1: MR -----------------------------------
-        let mut ir = 0;
-        while ir < live {
+        // A rank-k call walks only the micro-tiles the triangle touches: the
+        // ones wholly outside it are never visited, so their multiply-adds are
+        // never done (not computed and discarded). The row tiles are whole
+        // `MR` panels from `row0`, which is a multiple of `MR`.
+        let (mut ir, ir_end) = match cx.tri {
+            None => (0, live),
+            Some(t) => {
+                let (c0, c1) = (j0, j0 + nrem);
+                // Lower: tile row `r` reaches column `c0` once `row0 + ir + mrem > c0`,
+                // so the first live tile starts at the one holding row `c0`.
+                // Upper: the last live tile holds row `c1 - 1`.
+                if t.lower {
+                    ((c0.saturating_sub(row0) / mr) * mr, live)
+                } else {
+                    (0, (c1.saturating_sub(row0).div_ceil(mr) * mr).min(live))
+                }
+            }
+        };
+        while ir < ir_end {
             let mrem = mr.min(live - ir);
             let apan = ap_ptr.add((ir / mr) * a_sliver);
             // Collecting: this micro-tile's home is its slot in the block's grid.
@@ -383,7 +467,27 @@ pub(super) unsafe fn compute_block<T>(
             // once for the call, and both scatters must be regular.
             // Collecting: the kernel must write the *tile*, never `D` itself, or the
             // emission below would read a grid slot that no kernel touched.
+            // A tile the rank-k diagonal cuts is computed whole into the scratch tile
+            // and written through the mask below, so it must never be written in
+            // place: that would store the half outside the triangle.
+            let mask = match cx.tri {
+                // A tile wholly inside the triangle is written plainly, except that a
+                // Hermitian one holding a diagonal element stores it real.
+                Some(t)
+                    if !t.covers(row0 + ir, row0 + ir + mrem, j0, j0 + nrem)
+                        || (t.real_diag
+                            && t.on_diagonal(row0 + ir, row0 + ir + mrem, j0, j0 + nrem)) =>
+                {
+                    Some(TileMask {
+                        lower: t.lower,
+                        diag: (row0 + ir) as isize - j0 as isize,
+                        real_diag: t.real_diag,
+                    })
+                }
+                _ => None,
+            };
             let direct_tile = !collect
+                && mask.is_none()
                 && matches!(fam.kernel, UkrFn::Direct(_))
                 && cx.call.direct_c_allowed
                 && d_rs != IRREGULAR
@@ -503,7 +607,51 @@ pub(super) unsafe fn compute_block<T>(
                 ir += mr;
                 continue;
             }
-            if first_k_block {
+            if let Some(mask) = mask {
+                // The diagonal tile: the same arithmetic per kept element as
+                // `emit_tile`, restricted to the triangle (first slab reads `C`,
+                // later slabs accumulate into `D`).
+                let (src, src_r, src_c, src_beta, src_conj) = if first_k_block {
+                    (
+                        ch,
+                        &cm_rows[ir..ir + mrem],
+                        ep.cn_cols(j0, j0 + nrem),
+                        beta,
+                        plan.conj_c,
+                    )
+                } else {
+                    (
+                        dh as *const T,
+                        &dm_rows[ir..ir + mrem],
+                        ep.dn_cols(j0, j0 + nrem),
+                        one,
+                        plan.conj_d,
+                    )
+                };
+                // SAFETY: the same live tile and scatters `emit_tile` is given;
+                // the mask only removes elements.
+                unsafe {
+                    writeback_masked::<T>(
+                        tile_ptr,
+                        fam.tile_fmt,
+                        mr,
+                        nr,
+                        mrem,
+                        nrem,
+                        alpha,
+                        src_beta,
+                        src,
+                        src_r,
+                        src_c,
+                        src_conj,
+                        dh,
+                        &dm_rows[ir..ir + mrem],
+                        ep.dn_cols(j0, j0 + nrem),
+                        plan.conj_d,
+                        mask,
+                    )
+                };
+            } else if first_k_block {
                 let c_rs = c_m_bs.get(ir / mr).copied().unwrap_or(IRREGULAR);
                 emit_tile::<T>(
                     cx,
@@ -626,8 +774,10 @@ pub(super) unsafe fn run_block<T>(
     };
     let c_m_bs = &c_bs_buf[..n];
     pack_a_rows::<T>(cx, ep, a_m, a_m_bs, live, bufs.ap);
+    // INVARIANT: the blocked path never runs a rank-k call (`call_shape`), so the
+    // block's row origin, which only a triangle reads, is unused here.
     compute_block::<T>(
-        cx, ep, bufs, cm_rows, dm_rows, c_m_bs, d_m_bs, live, jr_lo, jr_hi,
+        cx, ep, bufs, cm_rows, dm_rows, c_m_bs, d_m_bs, live, 0, jr_lo, jr_hi,
     );
 
     // Whole rows into the output's order, then emit from the permuted grid. The permutation

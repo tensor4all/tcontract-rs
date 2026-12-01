@@ -34,6 +34,14 @@ pub(crate) struct RankKPlan {
 }
 
 impl RankKPlan {
+    /// The update size, in multiply-adds, from which an unforced plan takes the
+    /// packed family. The packed family measured faster than the reference
+    /// kernel at every size tried down to `n = 24, k = 16` (1.6x; 2.2x at 32),
+    /// so this is a conservative floor that keeps tiny updates off the
+    /// workspace and plan setup, not a measured crossover
+    /// (`docs/worklogs/2026-12-01-rank-k-packed.md`).
+    pub(crate) const PACKED_MIN_MACS: u128 = 1 << 14;
+
     /// The values the contract excludes, checked before any write: a complex
     /// `alpha` or `beta` for the Hermitian form, and — when `beta != 0` makes
     /// the update read `C` — a diagonal element of `C` with an imaginary part.
@@ -124,3 +132,7 @@ impl RankKPlan {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "rank_k_tests.rs"]
+mod tests;

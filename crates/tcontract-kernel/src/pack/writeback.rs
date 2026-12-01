@@ -483,6 +483,94 @@ unsafe fn writeback_rows<T: Element, CR, DR, const MODE: u8>(
     }
 }
 
+/// Which elements of a tile a [`writeback_masked`] call may write: the
+/// triangle of the output matrix that a rank-k update owns, seen from one
+/// micro-tile.
+///
+/// Tile element `(i, j)` has global row `i + diag` against its column `j`
+/// (`diag` is the tile's first row minus its first column). It is written when
+/// `i + diag >= j` for [`TileMask::lower`] and `i + diag <= j` otherwise; every
+/// other element of the tile is neither read nor written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TileMask {
+    /// Keep the elements on or below the diagonal (`row >= column`).
+    pub lower: bool,
+    /// First tile row minus first tile column, in elements.
+    pub diag: isize,
+    /// Store the element on the diagonal (`i + diag == j`) with a zero
+    /// imaginary part: the Hermitian update's diagonal is real.
+    pub real_diag: bool,
+}
+
+/// [`writeback`] restricted to one triangle of the tile (tcontract-rs#175).
+///
+/// The same arithmetic per written element as [`writeback`] — `alpha * AB`,
+/// plus `beta * op_C(C)` when `beta != 0`, then `op_D` — but elements outside
+/// `mask` are skipped, `C` included. It is the diagonal-tile case of a packed
+/// rank-k update: a tile the diagonal cuts is computed whole by the
+/// micro-kernel, and this keeps the half that lies outside the requested
+/// triangle untouched. It is a scalar loop with no block-scatter fast path,
+/// used for the `O(n / mr)` diagonal tiles only.
+///
+/// # Safety
+/// As [`writeback`], for the elements `mask` keeps.
+#[allow(clippy::too_many_arguments)]
+#[doc(hidden)]
+pub unsafe fn writeback_masked<T: Element>(
+    ab: *const T::Real,
+    fmt: TileFormat,
+    mr: usize,
+    nr: usize,
+    mrem: usize,
+    nrem: usize,
+    alpha: T,
+    beta: T,
+    c_base: *const T,
+    c_r: &[i64],
+    c_c: &[i64],
+    conj_c: bool,
+    d_base: *mut T,
+    d_r: &[i64],
+    d_c: &[i64],
+    conj_d: bool,
+    mask: TileMask,
+) {
+    let beta_is_zero = beta == T::zero();
+    let conj_d = conj_d && T::IS_COMPLEX;
+    let conj_c = conj_c && T::IS_COMPLEX;
+    for j in 0..nrem {
+        for i in 0..mrem {
+            let row = i as isize + mask.diag;
+            let keep = if mask.lower {
+                row >= j as isize
+            } else {
+                row <= j as isize
+            };
+            if !keep {
+                continue;
+            }
+            let (re, im) = tile_value::<T::Real>(ab, fmt, mr, nr, i, j);
+            let mut v = T::from_parts(re, im);
+            if beta_is_zero {
+                if alpha != T::one() || conj_d {
+                    v = v.mul(alpha);
+                }
+            } else {
+                let cv = *c_base.offset((*c_r.get_unchecked(i) + *c_c.get_unchecked(j)) as isize);
+                let cv = if conj_c { cv.conj() } else { cv };
+                v = v.mul(alpha).add(cv.mul(beta));
+            }
+            if conj_d {
+                v = v.conj();
+            }
+            if mask.real_diag && row == j as isize {
+                v = T::from_parts(v.re(), <T::Real as Real>::ZERO);
+            }
+            *d_base.offset((*d_r.get_unchecked(i) + *d_c.get_unchecked(j)) as isize) = v;
+        }
+    }
+}
+
 /// `D = op_D(beta * op_C(C))` over a whole (batched) matrix view.
 ///
 /// Used when the contraction extent is zero, and as the `beta` pre-pass is not

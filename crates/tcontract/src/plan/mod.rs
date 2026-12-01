@@ -27,8 +27,9 @@
 //!
 //! A rank-k update (BLAS `herk`/`syrk`, #175) is not a general product and
 //! takes none of these rules: [`Plan::new_rank_k`] builds it as its own kind,
-//! run by [`Plan::execute_rank_k`] on the serial reference kernel, the only
-//! rank-k implementation so far.
+//! run by [`Plan::execute_rank_k`] on the packed driver restricted to the
+//! requested triangle ([`Algorithm::RankKPacked`]) or, for a small update, on
+//! a serial reference kernel ([`Algorithm::RankKReference`]).
 //!
 //! Runtime pointers, `alpha` and `beta` may pick the packed driver's existing
 //! direct-B and direct-C applicability fallbacks, never another family.
@@ -59,8 +60,8 @@ use strided_view::{StridedView, StridedViewMut};
 use tcontract_exec::Exec;
 use tcontract_kernel::{Element, KernelCatalog, ResolvedGemm, SelectError, TuningClass};
 
-pub(crate) use analysis::PackedPlan;
 pub use analysis::{Axis, PlanStats};
+pub(crate) use analysis::{PackedPlan, Tri};
 pub use config::{CacheModel, FaerLimit, Partition, PlanConfig, Writeback};
 pub use execution::{
     execute_uninit_with, ExecutionRoute, OutputContract, PackedRoute, SliceAccumulationSource,
@@ -109,7 +110,10 @@ enum Strategy<T: Scalar> {
     Elementwise,
     InnerProduct(InnerProductPlan),
     /// The rank-k update (#175): its own kind, not a general product.
-    RankK(Box<RankKPlan>),
+    /// A rank-k update (#175): the update itself, and the packed family's plan
+    /// of the lowered product when one was chosen. Without it the serial
+    /// reference kernel runs.
+    RankK(Box<RankKPlan>, Option<Box<Packed<T>>>),
 }
 
 /// A prepared contraction for fixed layouts, reusable across executions.
@@ -248,13 +252,16 @@ impl<T: Scalar> Plan<T> {
 
     /// Plan a Hermitian/symmetric rank-k update (BLAS `herk`/`syrk`, #175).
     ///
-    /// The plan is its own kind ([`Algorithm::RankKReference`],
-    /// [`Reason::RankK`]): it runs through [`Plan::execute_rank_k`] only, and
-    /// every general-product entry refuses it. Its only implementation today is
-    /// the serial reference kernel — no packing, blocking or workspace — so a
-    /// configuration that asks for the packed driver (an explicit kernel,
-    /// partition, complex method, blocking, cache model or write-back) is
-    /// refused rather than silently ignored.
+    /// The plan is its own kind ([`Algorithm::RankKPacked`] or
+    /// [`Algorithm::RankKReference`], [`Reason::RankK`]): it runs through
+    /// [`Plan::execute_rank_k`] only, and every general-product entry refuses it.
+    /// A configuration that asks for the packed driver (an explicit kernel,
+    /// partition, complex method, blocking, cache model or write-back) gets the
+    /// packed family ([`Reason::Forced`]), as does an unforced update of at least
+    /// 2^14 multiply-adds. The packed family walks only the micro-tiles the
+    /// triangle touches — it never computes the mirrored half — and masks the
+    /// diagonal tiles at write-back. Smaller updates run the serial reference
+    /// kernel, as do `k == 0` and `alpha == 0` calls on any rank-k plan.
     ///
     /// [`Plan::problem`] is the general product whose requested triangle the
     /// update computes (`B` laid out as `A`, `C` taken from `D`), for its
@@ -264,7 +271,7 @@ impl<T: Scalar> Plan<T> {
     /// # Errors
     ///
     /// [`ConfigError::DtypeMismatch`] when `T` is not the problem's dtype, any
-    /// [`PlanConfig::validate`] error, and [`Unsupported::Reason`] for a
+    /// [`PlanConfig::validate`] error, and the packed plan's errors for a
     /// configuration that requires the packed driver.
     ///
     /// # Examples
@@ -294,26 +301,61 @@ impl<T: Scalar> Plan<T> {
             .into());
         }
         config.validate()?;
-        if config.requires_packed() {
-            return Err(Unsupported::Reason(
-                "a rank-k plan has only the reference kernel; no packed-driver request applies",
-            )
-            .into());
-        }
+        // The packed family when the configuration asks for the packed driver, or
+        // when the update is large enough for packing to pay; the reference
+        // kernel otherwise (see `RankKPlan::PACKED_MIN_MACS`).
+        let forced = config.requires_packed();
+        let packed = if forced || problem.macs() >= RankKPlan::PACKED_MIN_MACS {
+            let general = problem.general();
+            let mut plan = PackedPlan::from_problem(general, config);
+            if let Ok(pp) = plan.as_mut() {
+                pp.tri = Some(Tri {
+                    lower: problem.kind().triangle == crate::api::Triangle::Lower,
+                    real_diag: problem.kind().hermitian,
+                });
+            }
+            match plan.and_then(|plan| {
+                let rg = resolve::resolve::<T>(&plan, config, None)?;
+                Ok(Packed { plan, rg })
+            }) {
+                Ok(pk) => Some(Box::new(pk)),
+                // A configuration that requires the packed driver is honoured or
+                // refused, never replaced by the reference kernel.
+                Err(e) if forced => return Err(e),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        let (algorithm, reason, packed_rep) = match &packed {
+            Some(pk) => (
+                Algorithm::RankKPacked,
+                if forced {
+                    Reason::Forced
+                } else {
+                    Reason::RankK
+                },
+                Some(packed_report(pk)),
+            ),
+            None => (Algorithm::RankKReference, Reason::RankK, None),
+        };
         let general = problem.general().clone();
         let mut plan = Self {
             output: ElementPlan::output(&general),
             report: PlanReport {
-                algorithm: Algorithm::RankKReference,
-                reason: Reason::RankK,
+                algorithm,
+                reason,
                 materialized: [false; 3],
-                packed: None,
+                packed: packed_rep,
             },
-            diagnostics: Diagnostics::new("tcontract", Algorithm::RankKReference.name()),
+            diagnostics: Diagnostics::new("tcontract", algorithm.name()),
             problem: general,
-            strategy: Strategy::RankK(Box::new(RankKPlan {
-                problem: problem.clone(),
-            })),
+            strategy: Strategy::RankK(
+                Box::new(RankKPlan {
+                    problem: problem.clone(),
+                }),
+                packed,
+            ),
             retained: 0,
             _t: PhantomData,
         };
@@ -325,7 +367,7 @@ impl<T: Scalar> Plan<T> {
     /// `None` for a general-product plan.
     pub fn rank_k(&self) -> Option<&RankKProblem> {
         match &self.strategy {
-            Strategy::RankK(r) => Some(&r.problem),
+            Strategy::RankK(r, _) => Some(&r.problem),
             _ => None,
         }
     }
@@ -341,7 +383,7 @@ impl<T: Scalar> Plan<T> {
     /// Refuse a general-product entry on a rank-k plan, before anything is
     /// read or written: the general entries would write both triangles.
     fn general_only(&self) -> Result<()> {
-        if matches!(self.strategy, Strategy::RankK(_)) {
+        if matches!(self.strategy, Strategy::RankK(..)) {
             return Err(Unsupported::Reason(
                 "a rank-k plan runs through Plan::execute_rank_k, not a general-product entry",
             )
@@ -429,7 +471,7 @@ impl<T: Scalar> Plan<T> {
         beta: T,
         c: &mut StridedViewMut<'_, T>,
     ) -> Result<()> {
-        let Strategy::RankK(r) = &self.strategy else {
+        let Strategy::RankK(r, packed) = &self.strategy else {
             return Err(Unsupported::Reason(
                 "Plan::execute_rank_k needs a plan built by Plan::new_rank_k",
             )
@@ -438,12 +480,35 @@ impl<T: Scalar> Plan<T> {
         self.check_layout(OperandId::A, a.dims(), a.strides())?;
         self.check_layout(OperandId::D, c.dims(), c.strides())?;
         r.validate(alpha, beta, c)?;
-        // INVARIANT: the reference kernel is serial by design (#175 step 1);
-        // the executor is part of the entry so a parallel family can take it
-        // without changing the signature, and `execution_route` reports the
-        // serial route.
-        let _ = exec;
-        r.run(alpha, a, beta, c);
+        // `k == 0` and `alpha == 0` read no `A` and only scale the triangle: the
+        // reference kernel does that, where the packed driver's scale-only pass
+        // would write both triangles. `execution_route` reports the same split.
+        let zero = <T as Element>::zero();
+        match packed {
+            Some(pk) if r.problem.k() != 0 && alpha != zero => {
+                let mut exec = self.batch_context(exec);
+                // SAFETY: both layouts were checked against the plan's above, so
+                // every offset the packed plan generates lies inside the views;
+                // `c` is exclusive and distinct from `a` (a view's storage borrow);
+                // `beta == 0` never reads `C`, otherwise `C` is `D` itself
+                // (`CSpec::Output`); `pk.rg` was resolved for this plan.
+                unsafe {
+                    driver::execute_packed(
+                        &pk.plan,
+                        &pk.rg,
+                        &mut exec,
+                        None,
+                        alpha,
+                        a.ptr(),
+                        a.ptr(),
+                        beta,
+                        c.as_mut_ptr().cast_const(),
+                        c.as_mut_ptr(),
+                    )?
+                };
+            }
+            _ => r.run(alpha, a, beta, c),
+        }
         Ok(())
     }
 
@@ -510,7 +575,7 @@ impl<T: Scalar> Plan<T> {
             Strategy::Faer(_) => (Algorithm::Faer, None),
             Strategy::Elementwise => (Algorithm::Elementwise, None),
             Strategy::InnerProduct(_) => (Algorithm::InnerProduct, None),
-            Strategy::RankK(_) => unreachable!("rank-k plans are built by new_rank_k"),
+            Strategy::RankK(..) => unreachable!("rank-k plans are built by new_rank_k"),
         };
         let mut plan = Self {
             output: ElementPlan::output(problem),
@@ -547,7 +612,7 @@ impl<T: Scalar> Plan<T> {
             Strategy::Faer(_) => 0,
             Strategy::Elementwise => 0,
             Strategy::InnerProduct(_) => 0,
-            Strategy::RankK(r) => {
+            Strategy::RankK(r, _) => {
                 core::mem::size_of::<RankKPlan>() + r.problem.general().heap_bytes()
             }
         };
@@ -655,7 +720,7 @@ impl<T: Scalar> Plan<T> {
     pub fn muladds(&self) -> f64 {
         let macs = match &self.strategy {
             // The requested triangle only: `n (n + 1) / 2 * k`.
-            Strategy::RankK(r) => r.problem.macs(),
+            Strategy::RankK(r, _) => r.problem.macs(),
             _ => self.problem.macs(),
         };
         macs as f64 * if T::IS_COMPLEX { 4.0 } else { 1.0 }
@@ -739,8 +804,9 @@ impl<T: Scalar> Plan<T> {
         }
         let width = match self.strategy {
             // The reference rank-k kernel is serial: a wider estimate would
-            // promise a speed-up no implementation delivers.
-            Strategy::RankK(_) => 1,
+            // promise a speed-up no implementation delivers. The packed family
+            // runs on the packed driver's own schedule.
+            Strategy::RankK(_, None) => 1,
             _ => width.clamp(1, exec.budget()),
         };
         let share = ns_duration(self.muladds() / muladds_per_ns / width as f64);
@@ -1460,7 +1526,7 @@ impl<T: Scalar> Plan<T> {
             }
             Strategy::Faer(_) => unreachable!("served above"),
             Strategy::InnerProduct(_) => unreachable!("served above"),
-            Strategy::RankK(_) => unreachable!("refused by general_only"),
+            Strategy::RankK(..) => unreachable!("refused by general_only"),
             Strategy::Elementwise => {
                 // SAFETY: the caller's contract. `output` carries A's and B's
                 // strides for an all-batch problem, the only one that reaches

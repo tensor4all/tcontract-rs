@@ -183,9 +183,10 @@ pub enum ExecutionRoute {
     /// contracted element, or one reduction per batch item.
     InnerProduct,
     /// The reference rank-k kernel (#175): serial on the calling thread, one
-    /// participant, no workspace. Reported for every nonempty rank-k call,
-    /// including `alpha == 0`, because that kernel itself scales the requested
-    /// triangle. No faster rank-k family exists yet.
+    /// participant, no workspace. Reported for a rank-k plan that has no packed
+    /// family (below the size threshold), and for `k == 0` or `alpha == 0` on
+    /// any rank-k plan, because that kernel itself scales the requested
+    /// triangle. A packed rank-k call reports [`ExecutionRoute::Packed`].
     RankKReference,
     /// Prepared packed contraction and its exact scheduling width.
     Packed {
@@ -391,8 +392,15 @@ impl<T: Scalar> Plan<T> {
         }
         // Before the output-only shortcut: that pass writes the whole output,
         // and the rank-k kernel applies `beta` to the requested triangle itself.
-        if matches!(self.strategy, Strategy::RankK(_)) {
-            return Ok(ExecutionRoute::RankKReference);
+        // `k == 0` and `alpha == 0` take the reference kernel even when a packed
+        // family was planned (`Plan::execute_rank_k`).
+        if let Strategy::RankK(_, packed) = &self.strategy {
+            return match packed {
+                Some(pk) if !self.problem.k_empty() && alpha != <T as Element>::zero() => {
+                    self.packed_route(pk, exec, budget)
+                }
+                _ => Ok(ExecutionRoute::RankKReference),
+            };
         }
         if self.problem.k_empty() || alpha == <T as Element>::zero() {
             return Ok(ExecutionRoute::OutputOnly);
@@ -404,8 +412,18 @@ impl<T: Scalar> Plan<T> {
             (Strategy::Faer(_), _) => return Ok(ExecutionRoute::Faer),
             (Strategy::InnerProduct(_), _) => return Ok(ExecutionRoute::InnerProduct),
             (Strategy::Elementwise, _) => return Ok(ExecutionRoute::Elementwise),
-            (Strategy::RankK(_), _) => return Ok(ExecutionRoute::RankKReference),
+            (Strategy::RankK(..), _) => unreachable!("served above"),
         };
+        self.packed_route(pk, exec, budget)
+    }
+
+    /// The packed driver's route for `pk` at `budget` slots of `exec`.
+    fn packed_route(
+        &self,
+        pk: &super::Packed<T>,
+        exec: &Exec<'_>,
+        budget: usize,
+    ) -> Result<ExecutionRoute> {
         let budget = self.batch_budget(exec, budget);
         let mut geometry = crate::driver::execution_geometry::<T>(
             &pk.plan,

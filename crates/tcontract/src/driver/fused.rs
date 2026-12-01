@@ -257,6 +257,7 @@ pub(crate) unsafe fn run_item<T: Element>(
         grid_elems: g.grid_elems,
         conj_a: o.conj_a,
         conj_b: o.conj_b,
+        tri: super::tile::TileTri::of(plan, g.swap),
         alpha,
         beta,
         a: Shared(ptr_a as *mut T),
