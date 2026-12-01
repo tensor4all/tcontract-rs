@@ -1,0 +1,51 @@
+diff --git a/crates/tcontract/src/plan/mod.rs b/crates/tcontract/src/plan/mod.rs
+index 6ba9629..8bbc6c7 100644
+--- a/crates/tcontract/src/plan/mod.rs
++++ b/crates/tcontract/src/plan/mod.rs
+@@ -98,6 +98,36 @@ fn ns_duration(ns: f64) -> Duration {
+ struct Packed<T: Scalar> {
+     plan: PackedPlan,
+     rg: ResolvedGemm<<T as Scalar>::Re>,
++    _probe: Probe,
++}
++
++static PROBE_ID: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
++#[derive(Debug)]
++struct Probe(usize);
++impl Drop for Probe {
++    fn drop(&mut self) {
++        eprintln!("PROBE DROP {}", self.0);
++    }
++}
++fn probe_new(p: &PackedPlan) -> Probe {
++    let id = PROBE_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
++    let rest = format!(
++        "{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}",
++        p.a_k, p.b_k, p.b_n, p.c_n, p.d_n, p.h_a, p.h_b, p.h_c, p.h_d
++    );
++    let mut h = std::collections::hash_map::DefaultHasher::new();
++    core::hash::Hash::hash(&rest, &mut h);
++    eprintln!(
++        "PROBE NEW {id} @ {:?} @ {:?} @ {:?} @ {:x} @ {} @ {} @ {}",
++        p.a_m,
++        p.c_m,
++        p.d_m,
++        core::hash::Hasher::finish(&h),
++        p.a_m.len(),
++        p.c_m.len(),
++        p.d_m.len()
++    );
++    Probe(id)
+ }
+ 
+ #[derive(Debug)]
+@@ -572,7 +602,8 @@ impl<T: Scalar> Plan<T> {
+             None => None,
+         };
+         let rg = resolve::resolve::<T>(&plan, config, handle.as_ref())?;
+-        Ok(Packed { plan, rg })
++        let _probe = probe_new(&plan);
++        Ok(Packed { plan, rg, _probe })
+     }
+ 
+     /// What this plan decided: the algorithm and, for the packed strategy, the

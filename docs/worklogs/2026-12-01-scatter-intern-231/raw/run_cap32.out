@@ -1,0 +1,10 @@
+224 operands, 388 labels, 1000 bitstrings; artensor tree: tc 10^11.68, sc 2^30.0
+plan: 0.004 s; 223 steps {"Dense": 160, "FullProduct": 23, "OneSided": 34, "Pairs (max chunks 1)": 3, "Pairs (max chunks 212)": 1, "Pairs (max chunks 27)": 1, "Pairs (max chunks 4)": 1}; max rows 1000; multiply-adds 10^11.67; planned peak 24.00 GiB (c64)
+artensor timing recorded at export: {"contraction":72.59285497665405,"plan":0.3864119052886963,"threads":16}
+T2742 run 1 seconds 79.387 highwater_over_base_gib 24.071 held_over_base_gib 0.179 entries 31 retained_gib 0.0002 evictions 0 hits 302 misses 143 limit 25769803776 cap 32
+tenferro CPU (16 threads, c64) run 1: 79.39 s; measured peak 24.00 GiB of live temporaries
+time by operation: concatenate 0.72 s, einsum 34.17 s, free 17.64 s, index_select 26.11 s, reshape 0.75 s
+vs reference amplitudes: fidelity 0.999999999778, max |diff| / max |ref| = 1.28e-5
+vs artensor (c64):       fidelity 0.999999999998, max |diff| / max |ref| = 1.23e-6
+{"by_operation":{"concatenate":0.718232667,"einsum":34.16698037500005,"free":17.63860350600002,"index_select":26.107375265000005,"reshape":0.7545959430000001},"device":"CPU","dtype":"c64","fidelity":0.9999999997784893,"max_rel_diff":0.000012792522144881088,"peak_live_gib":24.000002652406693,"run":1,"seconds":79.387445966,"threads":16,"tool":"tenferro","upload_seconds":null}
+	Maximum resident set size (kbytes): 25192908
