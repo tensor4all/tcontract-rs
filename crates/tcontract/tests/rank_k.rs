@@ -612,6 +612,34 @@ const PACKED_SHAPES: [(usize, usize); 9] = [
     (90, 9),
 ];
 
+/// `DynamicTiles` extents valid for the family `T` resolves to: the request's
+/// job extents must be positive multiples of the family's logical `MR`/`NR`,
+/// and those differ per ISA (AVX2 on x86 and NEON on aarch64 pick different
+/// register tiles), so a hard-coded pair is not portable. `m_tiles` and
+/// `n_tiles` are counted in register tiles.
+fn dynamic_tiles<T: Bits>(m_tiles: usize, n_tiles: usize) -> tcontract::Partition {
+    let probe = Case::<T>::new(
+        64,
+        8,
+        RankKOp::NoTrans,
+        RankK {
+            triangle: Triangle::Lower,
+            hermitian: true,
+        },
+        1,
+    );
+    let plan = Plan::<T>::new_rank_k(&probe.problem(), &PlanConfig::default()).unwrap();
+    let packed = plan
+        .report()
+        .packed
+        .as_ref()
+        .expect("a rank-k plan resolves the packed family");
+    tcontract::Partition::DynamicTiles {
+        job_m: packed.mr * m_tiles,
+        job_n: packed.nr * n_tiles,
+    }
+}
+
 fn packed_sweep<T: Bits>(config: &PlanConfig) {
     let mut seed = 500;
     for (n, k) in PACKED_SHAPES {
@@ -655,7 +683,7 @@ fn packed_family_matches_the_oracle_and_leaves_the_other_triangle_bitwise() {
 /// handling is exercised across block and job boundaries.
 #[test]
 fn packed_family_is_right_across_blocks_and_schedules() {
-    use tcontract::{Partition, PlanConfig as Cfg};
+    use tcontract::PlanConfig as Cfg;
     let mut cfg = Cfg::packed();
     cfg.blocking = tcontract_kernel::BlockingOverride {
         mc: Some(16),
@@ -666,10 +694,7 @@ fn packed_family_is_right_across_blocks_and_schedules() {
     packed_sweep::<f64>(&cfg);
     packed_sweep::<Complex64>(&cfg);
     let mut cfg = Cfg::packed();
-    cfg.partition = Some(Partition::DynamicTiles {
-        job_m: 48,
-        job_n: 16,
-    });
+    cfg.partition = Some(dynamic_tiles::<f64>(6, 3));
     packed_sweep::<f64>(&cfg);
 }
 
@@ -715,16 +740,12 @@ fn route_and_report_follow_the_packed_family() {
 /// exist, not that.
 #[test]
 fn packed_family_is_bitwise_identical_at_every_width() {
-    use tcontract::Partition;
     let tp = threadteam::Pool::builder().threads(4).build().unwrap();
     let pool = tcontract_exec::Pool::borrow(&tp);
     let schedules = [
         PlanConfig::packed(),
         PlanConfig {
-            partition: Some(Partition::DynamicTiles {
-                job_m: 96,
-                job_n: 24,
-            }),
+            partition: Some(dynamic_tiles::<Complex64>(24, 4)),
             ..PlanConfig::default()
         },
     ];
