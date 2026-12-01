@@ -8,7 +8,9 @@ use std::sync::Barrier;
 use tcontract_kernel::Element;
 
 use super::block;
-use super::tile::{compute_block, pack_a_rows, pack_b_slivers, run_block, Bufs, Epoch, Windows};
+use super::tile::{
+    block_live, compute_block, pack_a_rows, pack_b_slivers, run_block, Bufs, Epoch, Windows,
+};
 use super::Ctx;
 
 /// Where one thread sits in the `pm x pn` partition, as far as loop 5 and the
@@ -272,10 +274,14 @@ pub(super) unsafe fn run_strip<T>(
                         } else {
                             &c_m_bs[b0..b1]
                         };
-                        pack_a_rows::<T>(cx, &ep, a_m, a_m_bs, ic_len, ap_ptr);
-                        compute_block::<T>(
-                            cx, &ep, bufs, c_m, d_m, c_m_bs, d_m_bs, ic_len, jr_lo, jr_hi,
-                        );
+                        // A rank-k block wholly outside the triangle is neither
+                        // packed nor computed.
+                        if block_live(cx, ic, ic_len, jc + jr_lo, jc + jr_hi.min(jc_len)) {
+                            pack_a_rows::<T>(cx, &ep, a_m, a_m_bs, ic_len, ap_ptr);
+                            compute_block::<T>(
+                                cx, &ep, bufs, c_m, d_m, c_m_bs, d_m_bs, ic_len, ic, jr_lo, jr_hi,
+                            );
+                        }
                         ic += mc;
                     }
                 }

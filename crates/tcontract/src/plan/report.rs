@@ -20,8 +20,12 @@ pub enum Algorithm {
     /// the step is a fused pass over the batch axis or one reduction per item.
     InnerProduct,
     /// The serial reference rank-k kernel (`herk`/`syrk`, #175): no packing,
-    /// no blocking, no workspace. The only rank-k implementation so far.
+    /// no blocking, no workspace. Chosen below the size where packing pays.
     RankKReference,
+    /// The packed rank-k family (#175): the packed driver restricted to the
+    /// requested triangle, so the mirrored half's multiply-adds are never
+    /// done. See [`PackedReport`] for its family and blocking.
+    RankKPacked,
 }
 
 impl Algorithm {
@@ -33,6 +37,7 @@ impl Algorithm {
             Algorithm::Elementwise => "elementwise",
             Algorithm::InnerProduct => "inner_product",
             Algorithm::RankKReference => "rank_k_reference",
+            Algorithm::RankKPacked => "rank_k_packed",
         }
     }
 }

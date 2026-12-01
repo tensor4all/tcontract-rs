@@ -19,8 +19,10 @@
 //!
 //! A Hermitian/symmetric rank-k update (`herk`/`syrk`), which writes one
 //! triangle, is a plan kind of its own: [`api::RankKProblem`],
-//! [`Plan::new_rank_k`] and [`Plan::execute_rank_k`]. Only a serial reference
-//! kernel implements it so far.
+//! [`Plan::new_rank_k`] and [`Plan::execute_rank_k`]. Updates above a size
+//! threshold, and any plan that forces the packed driver, run on the packed
+//! driver restricted to the requested triangle (half the multiply-adds); the
+//! rest run a serial reference kernel.
 //!
 //! [`contract_batched`] runs many independent items of one plan with the batch
 //! as the parallel axis, the regime where per-contraction threading loses.

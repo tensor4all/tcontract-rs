@@ -29,6 +29,7 @@
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::Barrier;
 
+use super::tile::block_live;
 use super::{compute_block, pack_a_rows, pack_b_slivers, Bufs, Ctx, Epoch};
 use tcontract_kernel::Element;
 
@@ -407,11 +408,14 @@ pub(super) unsafe fn run_dynamic<T>(
                         } else {
                             &c_m_bs[b0..b1]
                         };
-                        unsafe {
-                            pack_a_rows::<T>(cx, &ep, a_m, a_m_bs, ic_len, bufs.ap);
-                            compute_block::<T>(
-                                cx, &ep, bufs, c_m, d_m, c_m_bs, d_m_bs, ic_len, jr_lo, jr_hi,
-                            );
+                        if block_live(cx, ic, ic_len, jc + jr_lo, jc + jr_hi) {
+                            unsafe {
+                                pack_a_rows::<T>(cx, &ep, a_m, a_m_bs, ic_len, bufs.ap);
+                                compute_block::<T>(
+                                    cx, &ep, bufs, c_m, d_m, c_m_bs, d_m_bs, ic_len, ic, jr_lo,
+                                    jr_hi,
+                                );
+                            }
                         }
                         if let Some(st) = stats {
                             st.a_elems.fetch_add(ic_len * pc_len, Relaxed);
