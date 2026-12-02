@@ -48,7 +48,7 @@
 //! What a call allocates on the product path is faer's, not this crate's, and
 //! it depends on which kernel the target gets (tcontract-rs#162):
 //!
-//! * **x86_64 with AVX2 or AVX-512, the four storage types**: t4a-faer's
+//! * **x86_64 with AVX2 or AVX-512, the four storage types**: colmat's
 //!   native kernels (`t4a-private-gemm-x86`) pack into a per-thread slab reused
 //!   across calls, so a warm execute allocates nothing.
 //!   `tests/faer_alloc_upper_bound.rs` pins that with a counting allocator.

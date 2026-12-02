@@ -81,7 +81,7 @@ fn faer_execute_stays_within_the_pinned_allocation_bound() {
     // The bound above is the fallback's residual. Where the native kernels run
     // there is no packing scratch at all, and a warm execute allocates nothing
     // (#162): that is the contract this test exists to keep from regressing.
-    // The same feature test t4a-faer itself makes before it takes the native
+    // The same feature test colmat itself makes before it takes the native
     // kernels (`src/linalg/matmul/mod.rs`, AVX-512 or AVX2 + FMA).
     #[cfg(target_arch = "x86_64")]
     if std::is_x86_feature_detected!("avx512f")
