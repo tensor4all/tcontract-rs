@@ -10,6 +10,8 @@ from. Releases before 0.13.0 are recorded in their annotated tags
 
 ## [Unreleased]
 
+- `tcontract` 0.16.0 (version bump only; publishes #233-#235 on top of 0.15.0). Other crates are unchanged.
+
 ## [0.15.0] - 2026-11-30
 
 Released: `tcontract` 0.15.0 only. It also carries #225 (merged after the 0.14.0 tag, below). `t4a-desc` 0.1.0, `tcontract-kernel` 0.14.0 and
