@@ -11,6 +11,7 @@ from. Releases before 0.13.0 are recorded in their annotated tags
 ## [Unreleased]
 
 - `tcontract` 0.16.0 (version bump only; publishes #233-#235 on top of 0.15.0). Other crates are unchanged.
+- `tcontract-kernel` 0.15.0 (version bump only; publishes `writeback_masked` / `TileMask` from #233, which `tcontract` 0.16.0 needs). `tcontract-exec` 0.14.0 is byte-identical in `src/` and is not re-released.
 
 ## [0.15.0] - 2026-11-30
 

@@ -30,7 +30,7 @@ threadteam = { version = "0.6" }
 strided-view = { version = "0.17.0" }
 strided-perm = { version = "0.17.0" }
 strided-kernel = { version = "0.17.0" }
-tcontract-kernel = { version = "0.14.0", path = "crates/tcontract-kernel", default-features = false }
+tcontract-kernel = { version = "0.15.0", path = "crates/tcontract-kernel", default-features = false }
 t4a-cost = { version = "0.1.0", path = "crates/t4a-cost" }
 t4a-desc = { version = "0.1.0", path = "crates/t4a-desc" }
 tcontract-exec = { version = "0.14.0", path = "crates/tcontract-exec" }
