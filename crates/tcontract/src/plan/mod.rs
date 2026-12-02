@@ -1434,7 +1434,7 @@ impl<T: Scalar> Plan<T> {
             // with a nonzero `beta` initializes it through the output pass, and
             // every other write-only form (no C, or any C at `beta == 0`) is
             // handed to faer's overwrite-only entry
-            // (`matmul_with_conj_uninit`, t4a-faer 0.27), which never reads D's
+            // (`matmul_with_conj_uninit`, colmat), which never reads D's
             // old value and never forms a reference to it before writing. That
             // entry skips its own initialization pass on x86_64 with AVX2 or
             // AVX-512, so a fresh call no longer pays the serial output-sized
