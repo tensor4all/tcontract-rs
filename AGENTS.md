@@ -55,7 +55,10 @@ This is a research repository, not a production tensor-algebra library. Read `RE
   build on the MSRV (`cargo +1.89.0 build --workspace --all-targets`). Build
   `cargo build -p tcontract-capi` before the workspace tests (the C ABI test links
   the built `libtcontract_capi.so`). CI uses stable clippy, which may be newer than a
-  local toolchain.
+  local toolchain. The `isa-gate` CI job (issue #224) also runs
+  `bash scripts/check-nostd-isa-refusal.sh` and `bash scripts/check-isa-gate.sh`;
+  run them locally when touching kernel dispatch, target features or the `std`
+  feature of `tcontract-kernel`.
 - Before a PR, also check README and `docs/` against the implementation
   (REPOSITORY_RULES.md, Public Surface Drift): diagrams and dependency tables
   against `cargo tree`, names, features, commands and status against the code.

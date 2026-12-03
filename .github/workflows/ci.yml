@@ -216,6 +216,42 @@ jobs:
       - run: cargo test --profile ci -p tcontract-kernel --lib --no-default-features --features dtype-f64,dtype-c64
       - run: cargo test --profile ci -p tcontract-kernel --lib --no-default-features --features dtype-c32
 
+  # The runtime-dispatch rule (issue #224; shared rules rust/performance.md,
+  # "SIMD Dispatch"): a published binary picks its SIMD path at run time, so a
+  # build flag must not be able to bake the build host's ISA into it. Two
+  # guards on tcontract-kernel, plus a proof that the second is not vacuous.
+  # Ubuntu-only: the property and the tooling (objdump) are x86-64/Linux.
+  isa-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.event_name == 'push' || github.event_name == 'schedule' }}
+      # Without `std` there is no run time detection; a no-std build with
+      # avx2/fma/avx512f target features must be refused unless the build-host
+      # opt-in feature is set.
+      - run: bash scripts/check-nostd-isa-refusal.sh
+      # A baseline release build (RUSTFLAGS unset inside the script) must have
+      # no zmm/EVEX in its AVX2-tier symbols.
+      - run: bash scripts/check-isa-gate.sh
+      # The gate must reject a build widened by -C target-cpu; a guard that
+      # cannot fail is a comment.
+      - name: The gate rejects a widened build
+        run: |
+          target=$(rustc -vV | sed -n 's/^host: //p')
+          RUSTFLAGS="-C target-cpu=x86-64-v4" CARGO_PROFILE_RELEASE_STRIP=none \
+            CARGO_TARGET_DIR=target/isa-gate-widened \
+            cargo build --profile release -p tcontract-kernel \
+            --example isa_gate_probe --target "$target"
+          if bash scripts/check-isa-gate.sh \
+              "target/isa-gate-widened/$target/release/examples/isa_gate_probe"; then
+            echo "the ISA gate accepted a widened build"
+            exit 1
+          fi
+          echo "ok: the ISA gate rejected the widened build"
+
   msrv:
     runs-on: ubuntu-latest
     steps:
