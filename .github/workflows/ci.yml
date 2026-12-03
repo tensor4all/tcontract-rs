@@ -219,7 +219,9 @@ jobs:
   # The runtime-dispatch rule (issue #224; shared rules rust/performance.md,
   # "SIMD Dispatch"): a published binary picks its SIMD path at run time, so a
   # build flag must not be able to bake the build host's ISA into it. Two
-  # guards on tcontract-kernel, plus a proof that the second is not vacuous.
+  # guards — the no-std refusal in tcontract-kernel, and the per-symbol ISA
+  # gate over two probes (tcontract-kernel's kernels and tcontract's
+  # small-GEMM tier) — plus a proof that the gate is not vacuous.
   # Ubuntu-only: the property and the tooling (objdump) are x86-64/Linux.
   isa-gate:
     runs-on: ubuntu-latest

@@ -19,7 +19,7 @@ Usage:
 PROFILE `kernel` — crates/tcontract-kernel/examples/isa_gate_probe:
   avx2-menus  tcontract_kernel::kernels::x86::avx2*   the tensorcontract AVX2
       menus, trampolines, edge variants, config builders and the native
-      interleaved-complex tiles (avx2_complex); 74 names observed
+      interleaved-complex tiles (avx2_complex); 98 observed
   pack-avx2   pack_fmt_avx2        the AVX2-compiled packing variants; 20
   emit-avx2   emit_fmt_avx2        the AVX2-compiled write-back variants; 20
   tripwire: the AVX-512 kernel bodies (avx512_f64/f32, minus the scalar
