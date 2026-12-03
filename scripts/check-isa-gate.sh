@@ -6,8 +6,10 @@
 #
 # Two probes: tcontract-kernel's (menus, native complex tiles, AVX2 pack and
 # write-back variants) and tcontract's (the pulp-V3 small-GEMM bodies). With
-# two arguments, checks those binaries instead of building (the CI negative
-# control passes a widened build this way).
+# two arguments, checks those binaries instead of building — a local
+# convenience for pointing the wrapper at an already-built (e.g. widened)
+# pair; the CI negative control calls `python3 -I scripts/isa_gate.py`
+# directly and does not use this mode.
 #
 # The probes are built with the `release` profile: it is the shipping
 # configuration, and at opt-level 0 LLVM emits no EVEX even for a widened

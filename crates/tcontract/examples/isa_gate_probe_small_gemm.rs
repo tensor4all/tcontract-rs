@@ -11,6 +11,7 @@
 //! Not a benchmark; not part of the public API.
 
 use num_complex::Complex64;
+use std::hint::black_box;
 use strided_view::{StridedView, StridedViewMut};
 use tcontract::api::{DotGeneral, LayoutSpec, OperandSpec, Problem, Scalar};
 use tcontract::{Plan, PlanConfig, Result};
@@ -37,12 +38,20 @@ fn small<D: Scalar>(a: &[D], b: &[D], d: &mut [D], one: D) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    // `black_box` keeps the inputs, the plan and the result opaque to LLVM:
+    // with fully constant data the whole run could in principle be folded
+    // away at compile time, taking the very symbols the gate scans with it.
+    let a64 = black_box([1.0, 2.0, 3.0, 4.0]);
+    let b64 = black_box([0.0, 1.0, 1.0, 0.0]);
     let mut d64 = [0.0; 4];
-    small(&[1.0, 2.0, 3.0, 4.0], &[0.0, 1.0, 1.0, 0.0], &mut d64, 1.0)?;
-    assert_eq!(d64, [3.0, 4.0, 1.0, 2.0]);
-    let one = Complex64::new(1.0, 0.0);
+    small(&a64, &b64, &mut d64, black_box(1.0))?;
+    assert_eq!(black_box(d64), [3.0, 4.0, 1.0, 2.0]);
+    let one = black_box(Complex64::new(1.0, 0.0));
     let mut dc64 = [Complex64::new(0.0, 0.0); 4];
     small(&[one; 4], &[one; 4], &mut dc64, one)?;
-    println!("small-gemm probe ran: f64 {d64:?}, c64 {dc64:?}");
+    println!(
+        "small-gemm probe ran: f64 {d64:?}, c64 {:?}",
+        black_box(dc64)
+    );
     Ok(())
 }

@@ -58,7 +58,10 @@ This is a research repository, not a production tensor-algebra library. Read `RE
   local toolchain. The `isa-gate` CI job (issue #224) also runs
   `bash scripts/check-nostd-isa-refusal.sh` and `bash scripts/check-isa-gate.sh`;
   run them locally when touching kernel dispatch, target features or the `std`
-  feature of `tcontract-kernel`.
+  feature of `tcontract-kernel`. Both scripts are x86-64 Linux-only (they pass
+  `-C target-cpu`/`-C target-feature` flags and disassemble with `objdump`),
+  matching the Ubuntu-only CI job; on macOS ARM there is no unchanged local
+  equivalent — rely on CI for this gate.
 - Before a PR, also check README and `docs/` against the implementation
   (REPOSITORY_RULES.md, Public Surface Drift): diagrams and dependency tables
   against `cargo tree`, names, features, commands and status against the code.

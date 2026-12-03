@@ -21,20 +21,31 @@ PROFILE `kernel` — crates/tcontract-kernel/examples/isa_gate_probe:
       menus, trampolines, edge variants, config builders and the native
       interleaved-complex tiles (avx2_complex); 98 observed
   pack-avx2   pack_fmt_avx2        the AVX2-compiled packing variants; 20
-  emit-avx2   emit_fmt_avx2        the AVX2-compiled write-back variants; 20
+  emit-avx2   emit_fmt_avx2        the AVX2-compiled write-back variants, both
+      the format-specialized loop and the gather loop bound through
+      `Tuning::writeback_gather`; 40 (20 per gather setting)
   tripwire: the AVX-512 kernel bodies (avx512_f64/f32, minus the scalar
       `tramp_*` wrappers) must contain zmm/EVEX — proof the scan sees AVX-512;
       39 observed.
 
 PROFILE `small-gemm` — crates/tcontract/examples/isa_gate_probe_small_gemm:
-  pulp-v3        pulp::x86::v3::V3   the V3 (AVX2+FMA) dispatch bodies,
-      including the small-GEMM `Impl<RealBatch/ComplexBatch>` instantiations
-      inlined into them; 15 observed
+  v3-small-gemm  both pulp::x86::v3::V3 and tcontract::strategy::small_gemm
+      in the same symbol: the small-GEMM `Impl<RealBatch/ComplexBatch>`
+      instantiations inlined into the V3 dispatch bodies. This is the
+      small-GEMM guard — the broad pulp-v3 family below also matches colmat's
+      V3 bodies, so it alone cannot prove the small-GEMM tier is present;
+      8 observed.
+  pulp-v3        pulp::x86::v3::V3   every V3 (AVX2+FMA) dispatch body:
+      the small-GEMM instantiations above, colmat's matvec/rank-update
+      bodies and the detection helpers; 15 code symbols (nm also lists a
+      16th, the `__static_available::AVAILABLE` data static, which objdump
+      does not disassemble).
   small-gemm-ops ^tcontract::strategy::small_gemm   the standalone fixed-size
       kernel bodies (the `matmul` closures); 2 observed. Anchored, and
       excluding any `pulp::x86::v4` mention, so the *V4* instantiations of the
       same ops — intentional AVX-512, part of the tripwire tier — are not
-      misclassified as AVX2-tier.
+      misclassified as AVX2-tier. Minimum 1: presence backstop only, the
+      v3-small-gemm family above is the vectorized-body guard.
   tripwire: pulp::x86::v4 (the AVX-512 tier `Arch::dispatch` instantiates)
       must contain zmm/EVEX; 14 of 15 observed wide.
 
@@ -61,7 +72,7 @@ PROFILES = {
         "families": {
             "avx2-menus": (re.compile(r"tcontract_kernel::kernels::x86::avx2"), None, 40),
             "pack-avx2": (re.compile(r"pack_fmt_avx2"), None, 10),
-            "emit-avx2": (re.compile(r"emit_fmt_avx2"), None, 10),
+            "emit-avx2": (re.compile(r"emit_fmt_avx2"), None, 20),
         },
         "tripwire": (
             re.compile(r"tcontract_kernel::kernels::x86::avx512::avx512_f"),
@@ -71,11 +82,18 @@ PROFILES = {
     },
     "small-gemm": {
         "families": {
+            "v3-small-gemm": (
+                re.compile(
+                    r"(?=.*pulp::x86::v3::V3)(?=.*tcontract::strategy::small_gemm)"
+                ),
+                None,
+                4,
+            ),
             "pulp-v3": (re.compile(r"pulp::x86::v3::V3"), None, 8),
             "small-gemm-ops": (
                 re.compile(r"^tcontract::strategy::small_gemm"),
                 re.compile(r"pulp::x86::v4"),
-                2,
+                1,
             ),
         },
         "tripwire": (re.compile(r"^<?pulp::x86::v4"), None, 5),
@@ -163,6 +181,10 @@ def selftest():
         ("kernel", "avx2-menus"): "tcontract_kernel::kernels::x86::avx2::avx2_f64::real",
         ("kernel", "pack-avx2"): "tcontract_kernel::pack::pack::pack_fmt_avx2",
         ("kernel", "emit-avx2"): "tcontract_kernel::pack::writeback::emit_fmt_avx2",
+        ("small-gemm", "v3-small-gemm"): (
+            "<pulp::x86::v3::V3>::vectorize::imp::<<pulp::x86::v3::V3 as pulp::Simd>"
+            "::vectorize::Impl<tcontract::strategy::small_gemm::RealBatch"
+        ),
         ("small-gemm", "pulp-v3"): "pulp::x86::v3::V3::vectorize",
         ("small-gemm", "small-gemm-ops"): "tcontract::strategy::small_gemm::matmul",
         ("kernel", None): "tcontract_kernel::kernels::x86::avx512::avx512_f64::real",

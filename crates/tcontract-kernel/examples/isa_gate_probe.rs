@@ -15,13 +15,7 @@
 mod probe {
     use std::hint::black_box;
     use tcontract_kernel::kernels::x86::{isa_configs_f32, isa_configs_f64, Isa};
-    use tcontract_kernel::{ComplexMethod, KernelChoice, ResolvedGemm, C32, C64};
-
-    const METHODS: [ComplexMethod; 3] = [
-        ComplexMethod::Planar,
-        ComplexMethod::OneM,
-        ComplexMethod::ThreeM,
-    ];
+    use tcontract_kernel::{ComplexMethod, KernelChoice, ResolvedGemm, Tuning, C32, C64};
 
     pub fn run() {
         // The tensorcontract menus, every row block and every edge variant, per
@@ -33,7 +27,7 @@ mod probe {
         for isa in [Isa::Avx2, Isa::Avx512] {
             let f64s = isa_configs_f64(isa);
             black_box((f64s.real)());
-            for method in METHODS {
+            for method in ComplexMethod::ALL {
                 black_box((f64s.cplx)(method));
                 for (i, _) in (f64s.row_blocks)(true, method).iter().enumerate() {
                     black_box((f64s.config_at)(true, method, i));
@@ -49,7 +43,7 @@ mod probe {
             }
             let f32s = isa_configs_f32(isa);
             black_box((f32s.real)());
-            for method in METHODS {
+            for method in ComplexMethod::ALL {
                 black_box((f32s.cplx)(method));
                 for (i, _) in (f32s.row_blocks)(true, method).iter().enumerate() {
                     black_box((f32s.config_at)(true, method, i));
@@ -74,7 +68,10 @@ mod probe {
         // `emit_fn` reference every format monomorphisation for the storage
         // type, so one binding per (real, storage) pair retains them all.
         // Resolving `Auto` succeeds on any CPU; the bound pointers are never
-        // called.
+        // called. The write-back has a second variant per format, the general
+        // scatter loop chosen by `Tuning::writeback_gather`; it is bound
+        // through the same public API (`with_tuning`), so both the gather and
+        // the non-gather `emit_fmt_avx2` bodies land in the binary.
         let rg64 = ResolvedGemm::<f64>::resolve::<f64>(&KernelChoice::Auto, 1)
             .expect("Auto resolves on every host");
         black_box(rg64.packers::<f64>());
@@ -85,6 +82,20 @@ mod probe {
             .expect("Auto resolves on every host");
         black_box(rg32.packers::<f32>());
         black_box(rg32.packers::<C32>());
+        black_box(rg32.emitter::<f32>());
+        black_box(rg32.emitter::<C32>());
+        let gather = Tuning {
+            writeback_gather: true,
+            ..Tuning::default()
+        };
+        let rg64 = rg64
+            .with_tuning(&gather)
+            .expect("tuning keeps the resolution");
+        black_box(rg64.emitter::<f64>());
+        black_box(rg64.emitter::<C64>());
+        let rg32 = rg32
+            .with_tuning(&gather)
+            .expect("tuning keeps the resolution");
         black_box(rg32.emitter::<f32>());
         black_box(rg32.emitter::<C32>());
     }
