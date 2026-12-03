@@ -3,9 +3,10 @@
 //! and fails on any AVX-512 instruction in it.
 //!
 //! Nothing here executes a kernel: building a `KernelConfig` only takes the
-//! kernels' addresses, so the probe runs on any x86-64 CPU, AVX-512 or not.
-//! `black_box` keeps the function pointers opaque so LLVM cannot fold the
-//! references away. Not a benchmark; not part of the public API.
+//! kernels' addresses, and the packer/write-back binding only returns function
+//! pointers, so the probe runs on any x86-64 CPU, AVX-512 or not. `black_box`
+//! keeps the function pointers opaque so LLVM cannot fold the references away.
+//! Not a benchmark; not part of the public API.
 //!
 //! The gate is x86-only; on any other target this example is an empty `main`
 //! so `--all-targets` builds stay green.
@@ -14,7 +15,7 @@
 mod probe {
     use std::hint::black_box;
     use tcontract_kernel::kernels::x86::{isa_configs_f32, isa_configs_f64, Isa};
-    use tcontract_kernel::ComplexMethod;
+    use tcontract_kernel::{ComplexMethod, KernelChoice, ResolvedGemm, C32, C64};
 
     const METHODS: [ComplexMethod; 3] = [
         ComplexMethod::Planar,
@@ -25,33 +26,42 @@ mod probe {
     pub fn run() {
         // The tensorcontract menus, every row block and every edge variant, per
         // element type per ISA: the full set of kernel monomorphisations
-        // dispatch can reach.
+        // dispatch can reach. `config_at`/`edge_at` take the menu POSITION
+        // (`configs!` in kernels/macros.rs), not an MR; `edge_at` is `None`
+        // past the end and for a method without edge kernels, which black_box
+        // preserves without unwrapping.
         for isa in [Isa::Avx2, Isa::Avx512] {
             let f64s = isa_configs_f64(isa);
             black_box((f64s.real)());
             for method in METHODS {
                 black_box((f64s.cplx)(method));
-                for &(mr, _) in (f64s.row_blocks)(true, method) {
-                    black_box((f64s.config_at)(true, method, mr));
-                    black_box((f64s.edge_at)(true, method, mr));
+                for (i, _) in (f64s.row_blocks)(true, method).iter().enumerate() {
+                    black_box((f64s.config_at)(true, method, i));
+                    black_box((f64s.edge_at)(true, method, i));
                 }
             }
-            for &(mr, _) in (f64s.row_blocks)(false, ComplexMethod::Planar) {
-                black_box((f64s.config_at)(false, ComplexMethod::Planar, mr));
-                black_box((f64s.edge_at)(false, ComplexMethod::Planar, mr));
+            for (i, _) in (f64s.row_blocks)(false, ComplexMethod::Planar)
+                .iter()
+                .enumerate()
+            {
+                black_box((f64s.config_at)(false, ComplexMethod::Planar, i));
+                black_box((f64s.edge_at)(false, ComplexMethod::Planar, i));
             }
             let f32s = isa_configs_f32(isa);
             black_box((f32s.real)());
             for method in METHODS {
                 black_box((f32s.cplx)(method));
-                for &(mr, _) in (f32s.row_blocks)(true, method) {
-                    black_box((f32s.config_at)(true, method, mr));
-                    black_box((f32s.edge_at)(true, method, mr));
+                for (i, _) in (f32s.row_blocks)(true, method).iter().enumerate() {
+                    black_box((f32s.config_at)(true, method, i));
+                    black_box((f32s.edge_at)(true, method, i));
                 }
             }
-            for &(mr, _) in (f32s.row_blocks)(false, ComplexMethod::Planar) {
-                black_box((f32s.config_at)(false, ComplexMethod::Planar, mr));
-                black_box((f32s.edge_at)(false, ComplexMethod::Planar, mr));
+            for (i, _) in (f32s.row_blocks)(false, ComplexMethod::Planar)
+                .iter()
+                .enumerate()
+            {
+                black_box((f32s.config_at)(false, ComplexMethod::Planar, i));
+                black_box((f32s.edge_at)(false, ComplexMethod::Planar, i));
             }
         }
         // The native interleaved-complex AVX2 tiles hang off the registry's
@@ -59,6 +69,24 @@ mod probe {
         // their addresses.
         black_box(tcontract_kernel::list_kernels::<f64>());
         black_box(tcontract_kernel::list_kernels::<f32>());
+        // The AVX2-compiled pack and write-back variants (`pack_fmt_avx2`,
+        // `emit_fmt_avx2`) are bound by the public resolution API: `pack_fn` /
+        // `emit_fn` reference every format monomorphisation for the storage
+        // type, so one binding per (real, storage) pair retains them all.
+        // Resolving `Auto` succeeds on any CPU; the bound pointers are never
+        // called.
+        let rg64 = ResolvedGemm::<f64>::resolve::<f64>(&KernelChoice::Auto, 1)
+            .expect("Auto resolves on every host");
+        black_box(rg64.packers::<f64>());
+        black_box(rg64.packers::<C64>());
+        black_box(rg64.emitter::<f64>());
+        black_box(rg64.emitter::<C64>());
+        let rg32 = ResolvedGemm::<f32>::resolve::<f32>(&KernelChoice::Auto, 1)
+            .expect("Auto resolves on every host");
+        black_box(rg32.packers::<f32>());
+        black_box(rg32.packers::<C32>());
+        black_box(rg32.emitter::<f32>());
+        black_box(rg32.emitter::<C32>());
     }
 }
 

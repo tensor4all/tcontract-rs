@@ -1,103 +1,238 @@
 #!/usr/bin/env python3
-"""ISA gate (tcontract-rs#224): the AVX2-tier kernels must not contain AVX-512
+"""ISA gate (tcontract-rs#224): AVX2-tier symbols must not contain AVX-512
 instructions.
 
 The tensor4all runtime-dispatch rule (shared `rules/rust/performance.md`, "SIMD
 Dispatch") says a published binary picks its SIMD path at run time. A whole-
-binary grep for `zmm` cannot check that: the AVX-512 tier is *supposed* to be
-in the binary, entered only after a run time `avx512f` detection. The property
-is about the symbols an `avx2`-and-not-`avx512f` detection can reach, so only
-those are inspected. Shape follows colmat-rs#321's `scripts/isa_gate.py`.
+binary grep for `zmm` cannot check that: the AVX-512 tiers are *supposed* to be
+in the binary, entered only after a run time `avx512f`/`v4` detection. The
+property is about the symbols an `avx2`-and-not-`avx512f` detection can reach,
+so only those are inspected. Shape follows colmat-rs#321's `scripts/isa_gate.py`.
 
-Usage: isa_gate.py BINARY   (a non-stripped executable built at the baseline
-target with an optimized profile; at opt-level 0 LLVM emits no EVEX even for a
-widened target-cpu, so an unoptimized binary proves nothing)
+Usage:
+  isa_gate.py BINARY PROFILE   scan BINARY (non-stripped, optimized, built at
+                               the baseline target) against PROFILE
+  isa_gate.py --selftest       run the parser over embedded fixtures and check
+                               that EVEX inside EVERY family below is
+                               classified as an AVX2-tier violation
 
-AVX2-tier symbols (the module path carries the tier, no guessing by address):
-  tcontract_kernel::kernels::x86::avx2::*          (the tensorcontract AVX2
-      menus, their trampolines and config builders, f64 and f32)
-  tcontract_kernel::kernels::x86::avx2_complex::*  (the native interleaved
-      complex tiles)
+PROFILE `kernel` — crates/tcontract-kernel/examples/isa_gate_probe:
+  avx2-menus  tcontract_kernel::kernels::x86::avx2*   the tensorcontract AVX2
+      menus, trampolines, edge variants, config builders and the native
+      interleaved-complex tiles (avx2_complex); 74 names observed
+  pack-avx2   pack_fmt_avx2        the AVX2-compiled packing variants; 20
+  emit-avx2   emit_fmt_avx2        the AVX2-compiled write-back variants; 20
+  tripwire: the AVX-512 kernel bodies (avx512_f64/f32, minus the scalar
+      `tramp_*` wrappers) must contain zmm/EVEX — proof the scan sees AVX-512;
+      39 observed.
 
-Fails on, inside those symbols: any %zmm register, %xmm/%ymm16..31, any %k0-7
+PROFILE `small-gemm` — crates/tcontract/examples/isa_gate_probe_small_gemm:
+  pulp-v3        pulp::x86::v3::V3   the V3 (AVX2+FMA) dispatch bodies,
+      including the small-GEMM `Impl<RealBatch/ComplexBatch>` instantiations
+      inlined into them; 15 observed
+  small-gemm-ops ^tcontract::strategy::small_gemm   the standalone fixed-size
+      kernel bodies (the `matmul` closures); 2 observed. Anchored, and
+      excluding any `pulp::x86::v4` mention, so the *V4* instantiations of the
+      same ops — intentional AVX-512, part of the tripwire tier — are not
+      misclassified as AVX2-tier.
+  tripwire: pulp::x86::v4 (the AVX-512 tier `Arch::dispatch` instantiates)
+      must contain zmm/EVEX; 14 of 15 observed wide.
+
+Fails on, inside a family symbol: any %zmm register, %xmm/%ymm16..31, any %k0-7
 mask register, or an EVEX-encoded instruction (first opcode byte 0x62, always
 EVEX in 64-bit mode). At the baseline target none of these can appear; they
-appear when a build flag (-C target-cpu / -C target-feature, leaked RUSTFLAGS)
-widens the whole crate, which is exactly the build this gate exists to reject.
-
-Tripwires so the check cannot pass vacuously: the AVX2 tier must match >= MIN
-symbols, and the AVX-512 kernel bodies (avx512_f64 / avx512_f32, minus the
-scalar `tramp_*` wrappers) must contain zmm/EVEX in >= MIN_WIDE symbols —
-proof that the scan does see AVX-512 when it is there.
+appear when a build flag (-C target-cpu / -C target-feature, leaked RUSTFLAGS /
+CARGO_BUILD_RUSTFLAGS) widens the whole crate — exactly the build this gate
+exists to reject. Every family also has a minimum symbol count (roughly half
+the observed counts above) so the check cannot pass vacuously.
 """
 import re
 import subprocess
 import sys
 
-AVX2_TIER = re.compile(r"tcontract_kernel::kernels::x86::avx2")
-AVX512_TIER = re.compile(r"tcontract_kernel::kernels::x86::avx512::avx512_f")
-TRAMP = re.compile(r"::tramp_")
-MIN_AVX2_SYMBOLS = 40  # 78 on the reference build (rustc 1.9x, release, thin LTO)
-MIN_WIDE_AVX512 = 20  # 39 kernel bodies on the reference build
 WIDE = re.compile(r"%zmm|%[xy]mm(1[6-9]|2[0-9]|3[01])\b|%k[0-7]\b")
 HDR = re.compile(r"^[0-9a-f]+ <(.*)>:$")
 INS = re.compile(r"^\s*[0-9a-f]+:\s+((?:[0-9a-f]{2} )+)\s*(.*)$")
 
+# Families: name -> (include regex, exclude regex or None, minimum symbols).
+# Tripwire: (tier regex, exclusion regex or None, minimum WIDE symbols).
+PROFILES = {
+    "kernel": {
+        "families": {
+            "avx2-menus": (re.compile(r"tcontract_kernel::kernels::x86::avx2"), None, 40),
+            "pack-avx2": (re.compile(r"pack_fmt_avx2"), None, 10),
+            "emit-avx2": (re.compile(r"emit_fmt_avx2"), None, 10),
+        },
+        "tripwire": (
+            re.compile(r"tcontract_kernel::kernels::x86::avx512::avx512_f"),
+            re.compile(r"::tramp_"),
+            20,
+        ),
+    },
+    "small-gemm": {
+        "families": {
+            "pulp-v3": (re.compile(r"pulp::x86::v3::V3"), None, 8),
+            "small-gemm-ops": (
+                re.compile(r"^tcontract::strategy::small_gemm"),
+                re.compile(r"pulp::x86::v4"),
+                2,
+            ),
+        },
+        "tripwire": (re.compile(r"^<?pulp::x86::v4"), None, 5),
+    },
+}
 
-def main(path):
-    out = subprocess.run(
-        ["objdump", "-d", "-C", "-w", path], capture_output=True, text=True, check=True
-    ).stdout
+
+def scan(text, profile):
+    """Scan objdump -d -C -w output. Returns (ok, report, bad) where bad maps
+    symbol -> offending instruction lines."""
+    fam = PROFILES[profile]["families"]
+    tier_re, excl_re, trip_min = PROFILES[profile]["tripwire"]
     sym = None
-    avx2_syms = set()
-    bad = {}  # symbol -> list of offending lines
-    a512_syms = set()
-    a512_wide = set()
-    for line in out.splitlines():
+    sym_fams = ()
+    seen = {k: set() for k in fam}
+    bad = {}
+    trip_syms = set()
+    trip_wide = set()
+    for line in text.splitlines():
         m = HDR.match(line)
         if m:
-            # The address keeps same-named instances apart.
+            # The address keeps same-named instances apart; family and tier
+            # membership are decided here, on the bare name (selectors may be
+            # anchored).
             sym = line.split(" ", 1)[0] + " " + m.group(1)
             name = m.group(1)
-            if AVX2_TIER.search(name):
-                avx2_syms.add(sym)
-            if AVX512_TIER.search(name):
-                a512_syms.add(sym)
+            sym_fams = tuple(
+                k
+                for k, (inc, exc, _) in fam.items()
+                if inc.search(name) and not (exc and exc.search(name))
+            )
+            for k in sym_fams:
+                seen[k].add(sym)
+            if tier_re.search(name) and not (excl_re and excl_re.search(name)):
+                trip_syms.add(sym)
             continue
         m = INS.match(line)
         if not m or sym is None:
             continue
-        raw, text = m.group(1).split(), m.group(2)
-        wide = raw[0] == "62" or bool(WIDE.search(text))
+        raw, body = m.group(1).split(), m.group(2)
+        wide = raw[0] == "62" or bool(WIDE.search(body))
         if not wide:
             continue
-        if AVX2_TIER.search(sym):
-            bad.setdefault(sym, []).append(("EVEX " if raw[0] == "62" else "") + text.strip())
-        if AVX512_TIER.search(sym):
-            a512_wide.add(sym)
+        for k in sym_fams:
+            bad.setdefault(sym, []).append(("EVEX " if raw[0] == "62" else "") + body.strip())
+        if sym in trip_syms:
+            trip_wide.add(sym)
 
-    print("ISA gate: AVX2-tier symbols inspected")
+    report = [f"ISA gate ({profile}): AVX2-tier symbols inspected"]
     ok = True
-    print(f"  avx2 tier    {len(avx2_syms):5d} symbols (min {MIN_AVX2_SYMBOLS})")
-    if len(avx2_syms) < MIN_AVX2_SYMBOLS:
-        print("  FAIL: the AVX2 tier matched too few symbols; the gate would be vacuous")
-        ok = False
-    bodies_wide = {s for s in a512_wide if not TRAMP.search(s)}
-    print(
-        f"  avx512 tier  {len(a512_syms):5d} symbols, {len(bodies_wide)} kernel bodies"
-        f" with zmm/EVEX (min {MIN_WIDE_AVX512})"
+    for k, (_, _, mn) in fam.items():
+        report.append(f"  {k:16s} {len(seen[k]):5d} symbols (min {mn})")
+        if len(seen[k]) < mn:
+            report.append(f"  FAIL: family {k} matched too few symbols; the gate would be vacuous")
+            ok = False
+    report.append(
+        f"  tripwire         {len(trip_syms):5d} tier symbols,"
+        f" {len(trip_wide)} with zmm/EVEX (min {trip_min})"
     )
-    if len(bodies_wide) < MIN_WIDE_AVX512:
-        print("  FAIL: no AVX-512 kernel body with zmm found; the scan is not seeing AVX-512")
+    if len(trip_wide) < trip_min:
+        report.append("  FAIL: the AVX-512 tier shows no zmm; the scan is not seeing AVX-512")
         ok = False
     if bad:
         ok = False
-        print(f"FAIL: {len(bad)} AVX2-tier symbols contain AVX-512 instructions:")
+        report.append(f"FAIL: {len(bad)} AVX2-tier symbols contain AVX-512 instructions:")
         for s, lines in sorted(bad.items())[:20]:
-            print(f"  {s[:110]}  ({len(lines)} insns, e.g. {lines[0]})")
-    print("PASS" if ok else "FAIL")
+            report.append(f"  {s[:110]}  ({len(lines)} insns, e.g. {lines[0]})")
+    report.append("PASS" if ok else "FAIL")
+    return ok, report, bad
+
+
+def selftest():
+    """Feed the parser fixtures: one clean VEX line per family symbol plus one
+    EVEX line in each family in turn, so every family must be flagged; a fully
+    clean fixture must pass (including a V4-led symbol that *mentions* a
+    family type in its generic arguments — the false positive the small-gemm
+    selector's anchor exists to prevent); a fixture missing a family must fail
+    its presence check."""
+    vex = "   0: c5 fd 57 c0          vxorpd %ymm0,%ymm0,%ymm0"
+    evex = "   4: 62 f1 7d 48 58 c1    vaddpd %zmm1,%zmm0,%zmm0"
+    zmm = "   8: 62 f1 7d 48 58 c1    vaddpd %zmm1,%zmm0,%zmm0"
+    # One symbol-name stem per family, matching that family's selector and no
+    # other family's; None keys the tripwire stems.
+    stems = {
+        ("kernel", "avx2-menus"): "tcontract_kernel::kernels::x86::avx2::avx2_f64::real",
+        ("kernel", "pack-avx2"): "tcontract_kernel::pack::pack::pack_fmt_avx2",
+        ("kernel", "emit-avx2"): "tcontract_kernel::pack::writeback::emit_fmt_avx2",
+        ("small-gemm", "pulp-v3"): "pulp::x86::v3::V3::vectorize",
+        ("small-gemm", "small-gemm-ops"): "tcontract::strategy::small_gemm::matmul",
+        ("kernel", None): "tcontract_kernel::kernels::x86::avx512::avx512_f64::real",
+        ("small-gemm", None): "pulp::x86::v4::V4::vectorize",
+    }
+    # An intentional-AVX-512 symbol whose generic arguments mention a family
+    # type; it must land in the tripwire tier, never in the family.
+    V4_IMP = (
+        "<pulp::x86::v4::V4>::vectorize::imp::<<pulp::x86::v4::V4 as pulp::Simd>"
+        "::vectorize::Impl<tcontract::strategy::small_gemm::RealBatch<2>>>"
+    )
+
+    def fixture(profile, evex_family=None, drop_family=None):
+        lines = []
+        n = 0
+
+        def sym(name, insns):
+            nonlocal n
+            n += 1
+            lines.append(f"{n:08x} <{name}>:")
+            lines.extend(insns)
+
+        for k, (_, _, mn) in PROFILES[profile]["families"].items():
+            if k == drop_family:
+                continue
+            for i in range(mn + 2):
+                insns = [vex] + ([evex] if k == evex_family and i == 0 else [])
+                sym(f"{stems[(profile, k)]}::{i}", insns)
+        _, _, trip_min = PROFILES[profile]["tripwire"]
+        for i in range(trip_min):
+            sym(f"{stems[(profile, None)]}{i}", [zmm])
+        if profile == "small-gemm":
+            sym(V4_IMP, [zmm])
+        return "\n".join(lines)
+
+    failures = []
+    for profile in PROFILES:
+        ok, rep, _ = scan(fixture(profile), profile)
+        if not ok:
+            failures.append(f"{profile}: clean fixture did not pass: {rep[-2:]}")
+        for k in PROFILES[profile]["families"]:
+            ok, _, bad = scan(fixture(profile, evex_family=k), profile)
+            stem = stems[(profile, k)]
+            if ok or not any(stem in s for s in bad):
+                failures.append(f"{profile}: EVEX in family {k} was not classified as a violation")
+        for k in PROFILES[profile]["families"]:
+            ok, rep, _ = scan(fixture(profile, drop_family=k), profile)
+            if ok or not any("too few symbols" in line for line in rep):
+                failures.append(f"{profile}: missing family {k} was not reported as vacuous")
+    if failures:
+        for f in failures:
+            print(f"SELFTEST FAIL: {f}")
+        return 1
+    print("SELFTEST PASS: every family flags EVEX; clean fixtures pass; missing families fail")
+    return 0
+
+
+def main():
+    if len(sys.argv) == 2 and sys.argv[1] == "--selftest":
+        return selftest()
+    if len(sys.argv) != 3 or sys.argv[2] not in PROFILES:
+        print(__doc__)
+        return 2
+    out = subprocess.run(
+        ["objdump", "-d", "-C", "-w", sys.argv[1]], capture_output=True, text=True, check=True
+    ).stdout
+    ok, report, _ = scan(out, sys.argv[2])
+    print("\n".join(report))
     return 0 if ok else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1]))
+    sys.exit(main())
