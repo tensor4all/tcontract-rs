@@ -68,7 +68,7 @@ pub use execution::{
     UninitOutputError,
 };
 pub use orientation::{Orient, RowBlock};
-pub use report::{Algorithm, PackedReport, PlanReport, Reason};
+pub use report::{Algorithm, PackedReport, PlanReport, Reason, SmallGemm};
 
 use crate::api::{
     AccumulationSource, AliasError, CSpec, ConfigError, Diagnostics, LayoutError, OperandId,
@@ -347,6 +347,7 @@ impl<T: Scalar> Plan<T> {
                 reason,
                 materialized: [false; 3],
                 packed: packed_rep,
+                small_gemm: SmallGemm::NotApplicable,
             },
             diagnostics: Diagnostics::new("tcontract", algorithm.name()),
             problem: general,
@@ -584,6 +585,10 @@ impl<T: Scalar> Plan<T> {
                 reason,
                 materialized: [false; 3],
                 packed: packed_report,
+                small_gemm: match &strategy {
+                    Strategy::Faer(f) => f.small_gemm::<T>(),
+                    _ => SmallGemm::NotApplicable,
+                },
             },
             diagnostics: Diagnostics::new("tcontract", algorithm.name()),
             problem: owned,
