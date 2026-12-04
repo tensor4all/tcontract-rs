@@ -90,7 +90,7 @@ pub use fused::FusedGemmPlan;
 pub use plan::{
     execute_uninit_with, Algorithm, Axis, CacheModel, ExecutionRoute, FaerLimit, Orient,
     OutputContract, PackedReport, PackedRoute, Partition, Plan, PlanConfig, PlanReport, PlanStats,
-    Reason, RowBlock, SliceAccumulationSource, UninitOutputError, Writeback,
+    Reason, RowBlock, SliceAccumulationSource, SmallGemm, UninitOutputError, Writeback,
 };
 pub use select::{Chooser, KernelCandidate, OperandMeta, Selection, SelectionContext};
 pub use tcontract_exec::host::ns_per_flop;

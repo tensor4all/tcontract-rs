@@ -167,6 +167,17 @@ pub(crate) fn plan(p: &Problem) -> Option<FaerPlan> {
 }
 
 impl FaerPlan {
+    /// The fixed-size kernel selection the execution makes for `T`: the same
+    /// `small_gemm::supports` test `execute` applies.
+    pub(crate) fn small_gemm<T: Scalar>(&self) -> crate::plan::SmallGemm {
+        let (m, n, k) = (self.m.extent, self.n.extent, self.k.extent);
+        if small_gemm::supports::<T>(m, n, k) {
+            crate::plan::SmallGemm::Kernel { n: m }
+        } else {
+            crate::plan::SmallGemm::General
+        }
+    }
+
     /// The GEMM volume `m * n * k` of one batch item, saturating.
     pub(crate) fn volume(&self) -> u64 {
         [self.m.extent, self.n.extent, self.k.extent]

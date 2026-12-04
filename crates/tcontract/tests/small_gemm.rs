@@ -14,7 +14,7 @@ use strided_view::{StridedView, StridedViewMut};
 use tcontract::api::{
     AccumulationSource, CSpec, Labels, LayoutSpec, Op, OperandSpec, Problem, Scalar,
 };
-use tcontract::{Algorithm, Plan, PlanConfig};
+use tcontract::{Algorithm, Plan, PlanConfig, SmallGemm};
 use tcontract_exec::Exec;
 use tcontract_kernel::Real;
 
@@ -219,4 +219,40 @@ fn other_sizes_are_untouched() {
             "n = {n}"
         );
     }
+}
+
+/// The plan report names the fixed-size selection, distinct from
+/// `Algorithm::Faer`: a chosen kernel, a general-GEMM fallback on the same
+/// algorithm, and not-applicable off the faer route.
+#[test]
+fn report_names_the_selection() {
+    fn small<T: Scalar>(n: usize, config: &PlanConfig) -> SmallGemm {
+        let dims = [n, n, 7];
+        let s = strides(Layout::ColMajor, n, 7);
+        let spec = || OperandSpec::new(LayoutSpec::new(&dims, &s, 0).unwrap());
+        let problem = Problem::from_labels(
+            T::STORAGE,
+            spec(),
+            spec(),
+            CSpec::Absent,
+            spec(),
+            &Labels::new(&[0, 2, 3], &[2, 1, 3], &[0, 1, 3]),
+        )
+        .unwrap();
+        let plan = Plan::<T>::new(&problem, config).unwrap();
+        if config.eq(&PlanConfig::default()) {
+            assert_eq!(plan.report().algorithm, Algorithm::Faer, "n = {n}");
+        }
+        plan.report().small_gemm
+    }
+    let d = PlanConfig::default();
+    assert_eq!(small::<Complex64>(2, &d), SmallGemm::Kernel { n: 2 });
+    assert_eq!(small::<Complex64>(3, &d), SmallGemm::Kernel { n: 3 });
+    assert_eq!(small::<Complex64>(4, &d), SmallGemm::General);
+    assert_eq!(small::<f64>(5, &d), SmallGemm::Kernel { n: 5 });
+    assert_eq!(small::<f64>(6, &d), SmallGemm::General);
+    assert_eq!(
+        small::<Complex64>(2, &PlanConfig::packed()),
+        SmallGemm::NotApplicable
+    );
 }

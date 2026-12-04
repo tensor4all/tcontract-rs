@@ -74,6 +74,26 @@ pub enum Reason {
     RankK,
 }
 
+/// Whether a plan's batched product runs a fixed-size small-GEMM kernel.
+///
+/// Distinct from [`Algorithm::Faer`]: a faer plan runs either the fixed-size
+/// kernel for its `N x N x N` item or faer's general GEMM, and the algorithm
+/// alone does not say which.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SmallGemm {
+    /// The plan is not a faer plan, so the kernel table does not apply.
+    NotApplicable,
+    /// Every batch item runs the fixed-size `n x n x n` kernel.
+    Kernel {
+        /// The kernel's extent.
+        n: usize,
+    },
+    /// A faer plan whose item has no fixed-size kernel for its dtype and
+    /// shape: faer's general GEMM runs.
+    General,
+}
+
 /// What the packed strategy resolved to: the family, its geometry and the grid.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -142,4 +162,6 @@ pub struct PlanReport {
     pub materialized: [bool; 3],
     /// The packed resolution, for the packed strategy.
     pub packed: Option<PackedReport>,
+    /// The fixed-size small-GEMM selection of a faer plan.
+    pub small_gemm: SmallGemm,
 }

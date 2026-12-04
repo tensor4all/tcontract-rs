@@ -1,0 +1,1 @@
+`PlanReport` gains `small_gemm: SmallGemm`, which says whether a faer plan runs a fixed-size small-GEMM kernel (`Kernel { n }`), falls back to faer's general GEMM (`General`), or is not a faer plan (`NotApplicable`). `Algorithm::Faer` alone did not distinguish these. Execution and results are unchanged.
