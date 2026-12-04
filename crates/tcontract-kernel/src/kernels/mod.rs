@@ -407,4 +407,29 @@ mod dtype_gate_tests {
         assert_eq!(has_c32, cfg!(feature = "dtype-c32"));
         assert_eq!(has_c64, cfg!(feature = "dtype-c64"));
     }
+
+    /// The induced complex families (`ref.c32.i1m.*`, ...) follow the complex
+    /// dtype's feature too, in listing and in explicit selection.
+    #[test]
+    fn registry_complex_follows_dtype_features() {
+        use crate::{CpuFeatures, Registry};
+        use crate::{C32, C64};
+        let cpu = CpuFeatures::detect();
+        let c32 = Registry::families::<C32>(CpuFeatures::detect(), true);
+        let c64 = Registry::families::<C64>(CpuFeatures::detect(), true);
+        assert_eq!(!c32.is_empty(), cfg!(feature = "dtype-c32"));
+        assert_eq!(!c64.is_empty(), cfg!(feature = "dtype-c64"));
+        assert_eq!(
+            Registry::select::<C32>("ref.c32.i1m.2x4", cpu).is_ok(),
+            cfg!(feature = "dtype-c32")
+        );
+        assert_eq!(
+            Registry::select::<C64>("ref.c64.i1m.2x4", cpu).is_ok(),
+            cfg!(feature = "dtype-c64")
+        );
+        assert_eq!(
+            !Registry::families::<f32>(cpu, true).is_empty(),
+            cfg!(feature = "dtype-f32")
+        );
+    }
 }
