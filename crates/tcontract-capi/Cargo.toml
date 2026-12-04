@@ -26,7 +26,7 @@ tcontract-exec = { workspace = true }
 
 [dev-dependencies]
 threadteam = { workspace = true, features = ["ledger"] }
-tcontract-kernel = { workspace = true }
+tcontract-kernel = { workspace = true, features = ["dtype-f64", "dtype-f32", "dtype-c64", "dtype-c32"] }
 tcontract-testkit = { workspace = true }
 
 [lints]

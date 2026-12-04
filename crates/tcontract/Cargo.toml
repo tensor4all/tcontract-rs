@@ -24,6 +24,8 @@ t4a-cost = { workspace = true }
 t4a-desc = { workspace = true }
 tcontract-exec = { workspace = true, features = ["faer"] }
 threadteam = { workspace = true }
+# No dtype feature here: the driver is generic, and the consumer picks the dtypes
+# (`tcontract-kernel/dtype-*`, default-features off) in its own graph.
 tcontract-kernel = { workspace = true, features = ["std"] }
 
 [features]

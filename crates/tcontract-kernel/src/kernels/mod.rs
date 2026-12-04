@@ -201,7 +201,7 @@ fn append_config<R: RealSlot>(
     out.push(Box::leak(Box::new(f)));
 }
 
-fn scalar_families<R: RealSlot>() -> List<R> {
+fn scalar_families<R: RealSlot>(complex: bool) -> List<R> {
     let mut out = Vec::new();
     append_config(
         &mut out,
@@ -212,7 +212,7 @@ fn scalar_families<R: RealSlot>() -> List<R> {
         reference::scalar::config_real::<R, 4, 4>(),
         None,
     );
-    for method in ComplexMethod::ALL {
+    for method in ComplexMethod::ALL.into_iter().filter(|_| complex) {
         append_config(
             &mut out,
             "scalar",
@@ -234,6 +234,7 @@ fn append_menu<R: RealSlot>(
     required: CpuFeatures,
     priority: u16,
     menu: simd_isa::IsaConfigs<R>,
+    complex_on: bool,
 ) {
     for (complex, method) in [
         (false, ComplexMethod::Planar),
@@ -241,6 +242,9 @@ fn append_menu<R: RealSlot>(
         (true, ComplexMethod::OneM),
         (true, ComplexMethod::ThreeM),
     ] {
+        if complex && !complex_on {
+            continue;
+        }
         for i in 0..(menu.row_blocks)(complex, method).len() {
             // INVARIANT: indices come from this compiled menu; existing
             // row_block_menus_are_well_formed tests cover config_at coverage.
@@ -262,8 +266,9 @@ fn append_menu<R: RealSlot>(
     }
 }
 
+#[allow(unused_macros)] // INVARIANT: unused when both real dtypes are off.
 macro_rules! family_list {
-    ($r:ty, $name:ident, $sets:ident) => {
+    ($r:ty, $name:ident, $sets:ident, $cplx_on:expr) => {
         /// All compiled real/complex tensorcontract families, including
         /// CPU-unavailable ISAs. Descriptors are a finite process-constant
         /// manifest, not a data cache.
@@ -271,7 +276,7 @@ macro_rules! family_list {
             static LIST: OnceLock<List<$r>> = OnceLock::new();
             LIST.get_or_init(|| {
                 #[allow(unused_mut)] // INVARIANT: SIMD targets append to the scalar list below.
-                let mut out = scalar_families::<$r>();
+                let mut out = scalar_families::<$r>($cplx_on);
                 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
                 {
                     append_menu(
@@ -284,6 +289,7 @@ macro_rules! family_list {
                         },
                         300,
                         simd_isa::$sets(simd_isa::Isa::Avx512),
+                        $cplx_on,
                     );
                     append_menu(
                         &mut out,
@@ -296,6 +302,7 @@ macro_rules! family_list {
                         },
                         200,
                         simd_isa::$sets(simd_isa::Isa::Avx2),
+                        $cplx_on,
                     );
                 }
                 #[cfg(target_arch = "aarch64")]
@@ -309,26 +316,59 @@ macro_rules! family_list {
                     },
                     200,
                     simd_isa::$sets(simd_isa::Isa::Neon),
+                    $cplx_on,
                 );
                 out
             })
         }
     };
 }
-family_list!(f32, families_f32, isa_configs_f32);
-family_list!(f64, families_f64, isa_configs_f64);
+// The `dtype-*` features gate this table (the kernel-selection table, #2910):
+// without `dtype-f32` the f32 and c32 families are an empty list and nothing
+// below is reachable for that real type; without `dtype-c32` only the complex
+// families of the f32 list go. `dtype-c32` implies `dtype-f32`; f64/c64 alike.
+// A disabled dtype is selectable by nobody (`Registry::select` finds no family).
+// `Families` stays implemented for all four types, so generic callers compile.
+#[cfg(feature = "dtype-f32")]
+family_list!(
+    f32,
+    families_f32,
+    isa_configs_f32,
+    cfg!(feature = "dtype-c32")
+);
+#[cfg(feature = "dtype-f64")]
+family_list!(
+    f64,
+    families_f64,
+    isa_configs_f64,
+    cfg!(feature = "dtype-c64")
+);
+#[cfg(not(feature = "dtype-f32"))]
+fn families_f32() -> &'static [&'static KernelFamily<f32>] {
+    &[]
+}
+#[cfg(not(feature = "dtype-f64"))]
+fn families_f64() -> &'static [&'static KernelFamily<f64>] {
+    &[]
+}
 
 macro_rules! builtin_list {
-    ($r:ty, $name:ident, $reference:path, $tc:ident, $cplx:path) => {
+    ($r:ty, $name:ident, $on:expr, $cplx_on:expr, $reference:path, $tc:ident, $cplx:path) => {
         /// The built-in families for one real type, in registration order:
-        /// portable, tensorcontract menus, native complex.
+        /// portable, tensorcontract menus, native complex. Empty when the
+        /// real type's `dtype-*` feature is off.
         pub(crate) fn $name() -> &'static [&'static KernelFamily<$r>] {
             static LIST: OnceLock<Vec<&'static KernelFamily<$r>>> = OnceLock::new();
             LIST.get_or_init(|| {
+                if !$on {
+                    return Vec::new();
+                }
+                let cplx_on: bool = $cplx_on;
                 $reference()
                     .iter()
+                    .filter(|f| cplx_on || f.complex.is_none())
                     .chain($tc().iter())
-                    .chain($cplx().iter())
+                    .chain($cplx().iter().filter(|_| cplx_on))
                     .copied()
                     .collect()
             })
@@ -338,6 +378,8 @@ macro_rules! builtin_list {
 builtin_list!(
     f32,
     builtin_f32,
+    cfg!(feature = "dtype-f32"),
+    cfg!(feature = "dtype-c32"),
     reference::portable::families_f32,
     families_f32,
     cplx::families_f32
@@ -345,7 +387,24 @@ builtin_list!(
 builtin_list!(
     f64,
     builtin_f64,
+    cfg!(feature = "dtype-f64"),
+    cfg!(feature = "dtype-c64"),
     reference::portable::families_f64,
     families_f64,
     cplx::families_f64
 );
+
+#[cfg(test)]
+mod dtype_gate_tests {
+    use super::*;
+
+    #[test]
+    fn builtin_tables_follow_dtype_features() {
+        assert_eq!(!builtin_f32().is_empty(), cfg!(feature = "dtype-f32"));
+        assert_eq!(!builtin_f64().is_empty(), cfg!(feature = "dtype-f64"));
+        let has_c32 = builtin_f32().iter().any(|f| f.complex.is_some());
+        let has_c64 = builtin_f64().iter().any(|f| f.complex.is_some());
+        assert_eq!(has_c32, cfg!(feature = "dtype-c32"));
+        assert_eq!(has_c64, cfg!(feature = "dtype-c64"));
+    }
+}

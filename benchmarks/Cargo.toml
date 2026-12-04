@@ -14,7 +14,7 @@ bench = false
 [dependencies]
 tcontract-exec = { workspace = true }
 threadteam = { workspace = true }
-tcontract-kernel = { workspace = true }
+tcontract-kernel = { workspace = true, features = ["dtype-f64", "dtype-f32", "dtype-c64", "dtype-c32"] }
 tcontract = { workspace = true }
 t4a-desc = { workspace = true }
 tcontract-capi = { workspace = true }

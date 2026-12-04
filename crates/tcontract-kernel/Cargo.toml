@@ -20,8 +20,16 @@ num-complex.workspace = true
 libc = "0.2"
 
 [features]
-default = ["std"]
+default = ["std", "dtype-f64", "dtype-f32", "dtype-c64", "dtype-c32"]
 std = []
+# Built-in kernel families per dtype (the selection table). `dtype-c32` implies
+# `dtype-f32` and `dtype-c64` implies `dtype-f64`; with a dtype off, its
+# families are absent and selecting for it finds none. A consumer that wants a
+# subset sets `default-features = false` everywhere it appears in its graph.
+dtype-f64 = []
+dtype-f32 = []
+dtype-c64 = ["dtype-f64"]
+dtype-c32 = ["dtype-f32"]
 
 [lints]
 workspace = true
