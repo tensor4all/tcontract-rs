@@ -207,19 +207,31 @@ fn headers_combine_with_a_real_dlpack_h_in_either_order() {
 /// a serial contraction through the library.
 #[test]
 fn consumer_of_the_pinned_standard_headers_only() {
+    run_c_consumer("standard_consumer.c");
+}
+
+/// The packed route of the production library: a c64 contraction above the faer
+/// bound needs the built-in kernel families, which the library links itself.
+#[test]
+fn packed_route_consumer_runs_on_the_production_library() {
+    run_c_consumer("packed_consumer.c");
+}
+
+fn run_c_consumer(file: &str) {
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
     let cxx = std::env::var("CXX").unwrap_or_else(|_| "c++".into());
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let include = root.join("include");
     let lib = target_dir();
-    let src = root.join("tests/c/standard_consumer.c");
+    let src = root.join("tests/c").join(file);
     for (compiler, lang, std_flag) in [(&cc, "c", "-std=c11"), (&cxx, "c++", "-std=c++17")] {
         if Command::new(compiler).arg("--version").output().is_err() {
             eprintln!("skipping {lang}: no compiler ({compiler})");
             continue;
         }
         let out = std::env::temp_dir().join(format!(
-            "tcontract_standard_consumer_{}_{}",
+            "tcontract_consumer_{}_{}_{}",
+            file.replace('.', "_"),
             lang.replace('+', "p"),
             std::process::id()
         ));
@@ -235,15 +247,12 @@ fn consumer_of_the_pinned_standard_headers_only() {
             .args(["-ltcontract_capi", "-lm"])
             .status()
             .expect("compiler");
-        assert!(
-            st.success(),
-            "standard_consumer.c failed to compile as {lang}"
-        );
+        assert!(st.success(), "{file} failed to compile as {lang}");
         let run = Command::new(&out).output().expect("run");
         let _ = std::fs::remove_file(&out);
         assert!(
             run.status.success(),
-            "standard consumer ({lang}) failed: {}{}",
+            "{file} ({lang}) failed: {}{}",
             String::from_utf8_lossy(&run.stdout),
             String::from_utf8_lossy(&run.stderr)
         );

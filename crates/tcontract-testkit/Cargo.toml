@@ -16,7 +16,7 @@ strided-view = { workspace = true }
 # roles; the oracle and fixtures below share no code with it.
 tcontract = { workspace = true }
 tcontract-exec = { workspace = true }
-tcontract-kernel = { workspace = true, features = ["std"] }
+tcontract-kernel = { workspace = true, features = ["std", "dtype-f64", "dtype-f32", "dtype-c64", "dtype-c32"] }
 
 [lints]
 workspace = true

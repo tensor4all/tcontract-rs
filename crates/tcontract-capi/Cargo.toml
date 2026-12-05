@@ -23,10 +23,12 @@ threadteam = { workspace = true }
 strided-view = { workspace = true }
 tcontract = { workspace = true }
 tcontract-exec = { workspace = true }
+# The C library is the consumer that picks the dtypes: all four, so the packed
+# route has its built-in families in a production build.
+tcontract-kernel = { workspace = true, features = ["dtype-f64", "dtype-f32", "dtype-c64", "dtype-c32"] }
 
 [dev-dependencies]
 threadteam = { workspace = true, features = ["ledger"] }
-tcontract-kernel = { workspace = true }
 tcontract-testkit = { workspace = true }
 
 [lints]

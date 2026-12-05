@@ -9,6 +9,11 @@
 
 pub mod abi;
 pub mod blocking;
+// With both real dtypes off the table builders are unreferenced.
+#[cfg_attr(
+    not(any(feature = "dtype-f32", feature = "dtype-f64")),
+    allow(dead_code)
+)]
 pub mod kernels;
 #[doc(hidden)]
 pub mod pack;

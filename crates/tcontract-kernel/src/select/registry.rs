@@ -191,7 +191,7 @@ pub trait Families: Element + sealed::Sealed {
     fn induced() -> &'static [&'static KernelFamily<Self::Real>];
 }
 macro_rules! families {
-    ($t:ty, $r:ty, $name:literal, $builtin:path) => {
+    ($t:ty, $r:ty, $name:literal, $builtin:path, $cplx_on:expr) => {
         impl Families for $t {
             const DTYPE: &'static str = $name;
             fn all_families() -> Vec<&'static KernelFamily<$r>> {
@@ -209,6 +209,11 @@ macro_rules! families {
                     std::sync::OnceLock::new();
                 INDUCED.get_or_init(|| {
                     let mut out = Vec::new();
+                    // The complex dtype's feature gates the induced families
+                    // too, not only the built-in native complex ones.
+                    if !$cplx_on {
+                        return out;
+                    }
                     for real in Self::all_families().iter().filter(|f| f.complex.is_none()) {
                         out.extend(
                             [crate::induced::one_m(real), crate::induced::four_m(real)]
@@ -222,10 +227,34 @@ macro_rules! families {
         }
     };
 }
-families!(f32, f32, "f32", crate::kernels::builtin_f32);
-families!(f64, f64, "f64", crate::kernels::builtin_f64);
-families!(C32, f32, "c32", crate::kernels::builtin_f32);
-families!(C64, f64, "c64", crate::kernels::builtin_f64);
+families!(
+    f32,
+    f32,
+    "f32",
+    crate::kernels::builtin_f32,
+    cfg!(feature = "dtype-c32")
+);
+families!(
+    f64,
+    f64,
+    "f64",
+    crate::kernels::builtin_f64,
+    cfg!(feature = "dtype-c64")
+);
+families!(
+    C32,
+    f32,
+    "c32",
+    crate::kernels::builtin_f32,
+    cfg!(feature = "dtype-c32")
+);
+families!(
+    C64,
+    f64,
+    "c64",
+    crate::kernels::builtin_f64,
+    cfg!(feature = "dtype-c64")
+);
 
 fn registered<R: RealSlot>(
     builtin: &'static [&'static KernelFamily<R>],
