@@ -30,7 +30,7 @@ threadteam = { version = "0.6" }
 strided-view = { version = "0.17.0" }
 strided-perm = { version = "0.17.0" }
 strided-kernel = { version = "0.17.0" }
-tcontract-kernel = { version = "0.15.0", path = "crates/tcontract-kernel", default-features = false }
+tcontract-kernel = { version = "0.16.0", path = "crates/tcontract-kernel", default-features = false }
 t4a-cost = { version = "0.1.0", path = "crates/t4a-cost" }
 t4a-desc = { version = "0.1.0", path = "crates/t4a-desc" }
 tcontract-exec = { version = "0.14.0", path = "crates/tcontract-exec" }
@@ -38,7 +38,7 @@ tcontract-capi = { version = "0.1.0", path = "crates/tcontract-capi" }
 # Path-only on purpose: `tcontract` only dev-depends on it, and a version here
 # makes `cargo package` resolve the never-published testkit from crates.io and fail.
 tcontract-testkit = { path = "crates/tcontract-testkit" }
-tcontract = { version = "0.17.0", path = "crates/tcontract" }
+tcontract = { version = "0.17.1", path = "crates/tcontract" }
 
 approx = "0.5"
 criterion = "0.5"
