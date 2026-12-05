@@ -21,9 +21,13 @@ PROFILE `kernel` — crates/tcontract-kernel/examples/isa_gate_probe:
       menus, trampolines, edge variants, config builders and the native
       interleaved-complex tiles (avx2_complex); 98 observed
   pack-avx2   pack_fmt_avx2        the AVX2-compiled packing variants; 20
-  emit-avx2   emit_fmt_avx2        the AVX2-compiled write-back variants, both
-      the format-specialized loop and the gather loop bound through
-      `Tuning::writeback_gather`; 40 (20 per gather setting)
+  emit-avx2-gather   emit_fmt_avx2<.., true>   the AVX2-compiled gather
+      write-back loop, bound through `Tuning::writeback_gather`; 20 observed.
+      A family of its own (not one emit-avx2 minimum) so a probe that loses
+      the gather binding fails presence: 20 non-gather + 0 gather symbols
+      still met a combined minimum of 20.
+  emit-avx2-nongather   emit_fmt_avx2<.., false>   the AVX2-compiled
+      format-specialized write-back loop; 20 observed
   tripwire: the AVX-512 kernel bodies (avx512_f64/f32, minus the scalar
       `tramp_*` wrappers) must contain zmm/EVEX — proof the scan sees AVX-512;
       39 observed.
@@ -72,7 +76,15 @@ PROFILES = {
         "families": {
             "avx2-menus": (re.compile(r"tcontract_kernel::kernels::x86::avx2"), None, 40),
             "pack-avx2": (re.compile(r"pack_fmt_avx2"), None, 10),
-            "emit-avx2": (re.compile(r"emit_fmt_avx2"), None, 20),
+            # Split on the trailing const generic (G: bool in
+            # pack/writeback.rs): each half is pinned independently, so losing
+            # the gather binding cannot hide behind the non-gather symbols.
+            "emit-avx2-gather": (re.compile(r"emit_fmt_avx2.*,\s*true>"), None, 10),
+            "emit-avx2-nongather": (
+                re.compile(r"emit_fmt_avx2.*,\s*false>"),
+                None,
+                10,
+            ),
         },
         "tripwire": (
             re.compile(r"tcontract_kernel::kernels::x86::avx512::avx512_f"),
@@ -180,7 +192,14 @@ def selftest():
     stems = {
         ("kernel", "avx2-menus"): "tcontract_kernel::kernels::x86::avx2::avx2_f64::real",
         ("kernel", "pack-avx2"): "tcontract_kernel::pack::pack::pack_fmt_avx2",
-        ("kernel", "emit-avx2"): "tcontract_kernel::pack::writeback::emit_fmt_avx2",
+        ("kernel", "emit-avx2-gather"): (
+            "tcontract_kernel::pack::writeback::emit_fmt_avx2"
+            "::<num_complex::Complex<f64>, 0, true>"
+        ),
+        ("kernel", "emit-avx2-nongather"): (
+            "tcontract_kernel::pack::writeback::emit_fmt_avx2"
+            "::<num_complex::Complex<f64>, 0, false>"
+        ),
         ("small-gemm", "v3-small-gemm"): (
             "<pulp::x86::v3::V3>::vectorize::imp::<<pulp::x86::v3::V3 as pulp::Simd>"
             "::vectorize::Impl<tcontract::strategy::small_gemm::RealBatch"
