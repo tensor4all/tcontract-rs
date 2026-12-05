@@ -13,6 +13,8 @@ from. Releases before 0.13.0 are recorded in their annotated tags
 - `tcontract` 0.16.0 (version bump only; publishes #233-#235 on top of 0.15.0). Other crates are unchanged.
 - `tcontract` 0.17.0 (version bump only; publishes #240, `PlanReport::small_gemm`, on top of 0.16.0). Other crates are unchanged.
 - `tcontract-kernel` 0.15.0 (version bump only; publishes `writeback_masked` / `TileMask` from #233, which `tcontract` 0.16.0 needs). `tcontract-exec` 0.14.0 is byte-identical in `src/` and is not re-released.
+- `tcontract-kernel` 0.16.0 (publishes the `dtype-f64` / `dtype-f32` / `dtype-c64` / `dtype-c32` features from #242, which gate the kernel-selection table; `default` = all four, so default builds are unchanged). `tcontract` 0.18.0 (minor bump, not a patch: `tcontract-kernel` moves `^0.15` -> `^0.16`, and kernel types are public in `tcontract`, so consumers must resolve one kernel release) forwards the same four features and requires `tcontract-kernel` `^0.16`. `tcontract-exec` 0.14.0 does not depend on `tcontract-kernel` and is not re-released.
+- Consequence of the dtype features, `tcontract` 0.18.0 / `tcontract-kernel` 0.16.0: a dependent that sets `default-features = false` on `tcontract` or `tcontract-kernel` now builds with no dtype kernel families (selecting a kernel for any dtype finds none) until it names the `dtype-*` features it needs (`dtype-c64` implies `dtype-f64`, `dtype-c32` implies `dtype-f32`). Before these releases that setting still included every family. A subset must set `default-features = false` everywhere the crate appears in its dependency graph. Builds that keep default features are unchanged.
 
 ## [0.15.0] - 2026-11-30
 
