@@ -24,6 +24,8 @@ fn synthetic_shared_l3_retargets_nc_to_effective_width() {
     assert_eq!(serial.effective_threads, 1);
 }
 
+// The body forces an f64 family, so it needs the f64 kernels.
+#[cfg(feature = "dtype-f64")]
 #[test]
 fn percentage_overrides_apply_once_and_overflow_is_typed() {
     // Forced: the built-in menus are always present, so Auto is the widest

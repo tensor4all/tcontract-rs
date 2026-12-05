@@ -65,7 +65,9 @@ pub fn permute<T: Scalar>(
 ///
 /// # Errors
 ///
-/// [`ShapeError::OutputExtents`], [`AliasError::OutputNotInjective`].
+/// [`ShapeError::OutputExtents`], [`AliasError::OutputNotInjective`], and, for
+/// `beta != 0` only, [`Error::Unsupported`](crate::Error::Unsupported) when the dtype's `dtype-*`
+/// feature is off (`beta == 0` never reaches the elementwise strategy).
 ///
 /// # Examples
 ///

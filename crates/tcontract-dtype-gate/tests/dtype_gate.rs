@@ -27,6 +27,17 @@ macro_rules! gate_test {
                 // Declined before anything was written.
                 assert_eq!(c, [$one, $one]);
             }
+            // `add(beta = 0)` and `permute` never reach the hook: they work
+            // for every dtype whatever the features.
+            let mut c0: [$t; 2] = [$two, $two];
+            let mut cv0 = StridedViewMut::new(&mut c0, &[2], &[1], 0).unwrap();
+            let zero = $one - $one;
+            tcontract::add(&mut Exec::serial(), $one, &av, zero, &mut cv0).unwrap();
+            assert_eq!(c0, [$one, $one]);
+            let mut cp: [$t; 2] = [$two, $two];
+            let mut cvp = StridedViewMut::new(&mut cp, &[2], &[1], 0).unwrap();
+            tcontract::permute(&mut Exec::serial(), &av, &[0], &mut cvp).unwrap();
+            assert_eq!(cp, [$one, $one]);
         }
     };
 }

@@ -645,15 +645,22 @@ fn the_registry_menu_is_the_dispatch_menu() {
             }
         }
     }
+    // A dtype whose feature is off has an empty registry menu while the raw
+    // dispatch menu is still compiled, so each dtype is checked only when on.
+    #[cfg(feature = "dtype-f32")]
     check::<f32>(ComplexMethod::Planar, Method::Native);
+    #[cfg(feature = "dtype-f64")]
     check::<f64>(ComplexMethod::Planar, Method::Native);
     for (m, kind) in [
         (ComplexMethod::Planar, Method::Native),
         (ComplexMethod::OneM, Method::OneM),
         (ComplexMethod::ThreeM, Method::ThreeM),
     ] {
+        #[cfg(feature = "dtype-c32")]
         check::<C32>(m, kind);
+        #[cfg(feature = "dtype-c64")]
         check::<C64>(m, kind);
+        let _ = (m, kind);
     }
 }
 

@@ -91,8 +91,9 @@ impl<'a> Unary<'a> {
 /// [`Error::Config`]/[`Error::Shape`]/[`Error::Unsupported`] from
 /// [`Problem::from_labels`] for labels that do not describe an operation
 /// (`labels_a` and `labels_d` must have one entry per element of `A` and `D`),
-/// [`Error::Alias`] for a non-injective `D`, and [`Error::Exec`] from the
-/// execution.
+/// [`Error::Alias`] for a non-injective `D`, [`Error::Exec`] from the
+/// execution, and [`Error::Unsupported`] at execution when the dtype's `dtype-*`
+/// feature is off (nothing is read or written).
 ///
 /// # Examples
 ///
