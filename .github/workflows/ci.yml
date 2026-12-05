@@ -216,6 +216,63 @@ jobs:
       - run: cargo test --profile ci -p tcontract-kernel --lib --no-default-features --features dtype-f64,dtype-c64
       - run: cargo test --profile ci -p tcontract-kernel --lib --no-default-features --features dtype-c32
 
+  # The runtime-dispatch rule (issue #224; shared rules rust/performance.md,
+  # "SIMD Dispatch"): a published binary picks its SIMD path at run time, so a
+  # build flag must not be able to bake the build host's ISA into it. Two
+  # guards — the no-std refusal in tcontract-kernel, and the per-symbol ISA
+  # gate over two probes (tcontract-kernel's kernels and tcontract's
+  # small-GEMM tier) — plus a proof that the gate is not vacuous.
+  # Ubuntu-only: the property and the tooling (objdump) are x86-64/Linux.
+  isa-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.event_name == 'push' || github.event_name == 'schedule' }}
+      # Without `std` there is no run time detection; a no-std build with
+      # avx2/fma/avx512f target features must be refused unless the build-host
+      # opt-in feature is set.
+      - run: bash scripts/check-nostd-isa-refusal.sh
+      # A baseline release build (RUSTFLAGS unset inside the script) must have
+      # no zmm/EVEX in its AVX2-tier symbols.
+      - run: bash scripts/check-isa-gate.sh
+      # The gate must reject a build widened by -C target-cpu, and reject it
+      # for the right reason: a bare nonzero exit could come from a dead
+      # detector tripping only the AVX-512 tripwire, so the specific AVX2-tier
+      # finding is asserted per probe. A guard that cannot fail is a comment.
+      - name: The gate rejects a widened build
+        run: |
+          target=$(rustc -vV | sed -n 's/^host: //p')
+          env -u CARGO_ENCODED_RUSTFLAGS -u CARGO_BUILD_RUSTFLAGS \
+            RUSTFLAGS="-C target-cpu=x86-64-v4" CARGO_PROFILE_RELEASE_STRIP=none \
+            CARGO_TARGET_DIR=target/isa-gate-widened \
+            cargo build --profile release \
+            -p tcontract-kernel --example isa_gate_probe \
+            -p tcontract --example isa_gate_probe_small_gemm \
+            --target "$target"
+          rc_all=0
+          for probe in "isa_gate_probe kernel" "isa_gate_probe_small_gemm small-gemm"; do
+            set -- $probe
+            set +e
+            out=$(python3 -I scripts/isa_gate.py \
+              "target/isa-gate-widened/$target/release/examples/$1" "$2" 2>&1)
+            rc=$?
+            set -e
+            echo "$out"
+            if [ "$rc" -eq 0 ]; then
+              echo "the ISA gate accepted the widened $1 build"
+              rc_all=1
+            elif ! echo "$out" | grep -qE \
+                "^FAIL: [1-9][0-9]* AVX2-tier symbols contain AVX-512 instructions"; then
+              echo "the ISA gate rejected the widened $1 build, but not with an AVX2-tier finding"
+              rc_all=1
+            fi
+          done
+          if [ "$rc_all" -ne 0 ]; then exit 1; fi
+          echo "ok: the ISA gate rejected both widened probes with AVX2-tier findings"
+
   msrv:
     runs-on: ubuntu-latest
     steps:

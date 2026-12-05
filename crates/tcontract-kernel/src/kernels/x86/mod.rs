@@ -91,6 +91,31 @@ pub use avx512::{avx512_f32, avx512_f64, cfg_avx512_f32, cfg_avx512_f64};
 // Runtime dispatch
 // ---------------------------------------------------------------------------
 
+// Without `std` there is no `is_x86_feature_detected!`, so `have_avx512` /
+// `have_avx2` below answer with the build's target features — a property of the
+// build machine, not of the machine the binary runs on (the shape of the trap
+// and of this refusal follow colmat-rs#321). Refuse a build that combines
+// `not(std)` with a raised x86 target feature, unless the opt-in feature says
+// the binary is knowingly for the build host.
+#[cfg(all(
+    any(target_arch = "x86", target_arch = "x86_64"),
+    not(feature = "std"),
+    not(feature = "assume-target-is-the-build-host"),
+    any(
+        target_feature = "avx2",
+        target_feature = "fma",
+        target_feature = "avx512f"
+    )
+))]
+compile_error!(
+    "tcontract-kernel without the `std` feature decides the ISA at BUILD time (no run time \
+     detection), and this build enables avx2/fma/avx512f (RUSTFLAGS / -C target-cpu / -C \
+     target-feature). The resulting binary only runs on CPUs with those features and is not a \
+     supported way to ship a binary. Either enable the `std` feature (run time detection), build \
+     at the baseline target, or, if this binary is for the machine it is built for, enable the \
+     feature `assume-target-is-the-build-host` to silence this error."
+);
+
 /// An instruction set this file has kernels for, widest first.
 ///
 /// Not a CPU-feature bitset: it names a *kernel family*, i.e. one instantiation
