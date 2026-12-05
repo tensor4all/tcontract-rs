@@ -311,7 +311,10 @@ impl ElementPlan {
     /// # Errors
     ///
     /// [`Error::Backend`] with strided-rs's error; the plan's layouts were
-    /// validated, so this is not expected.
+    /// validated, so this is not expected. [`Error::Unsupported`] with
+    /// [`Unsupported::Reason`](crate::api::Unsupported::Reason) when `T`'s dtype
+    /// feature is off in this build; the hook returns it before reading or
+    /// writing anything, so the request was declined.
     ///
     /// # Safety
     ///
@@ -338,6 +341,17 @@ impl ElementPlan {
     /// # Safety
     ///
     /// As [`ElementPlan::run`].
+    // INVARIANT: the per-dtype hooks instantiate this only when their dtype
+    // feature is on, so a build with all four off has no caller.
+    #[cfg_attr(
+        not(any(
+            feature = "dtype-f32",
+            feature = "dtype-f64",
+            feature = "dtype-c32",
+            feature = "dtype-c64"
+        )),
+        allow(dead_code)
+    )]
     pub(crate) unsafe fn run_impl<T: Scalar>(
         &self,
         exec: &mut Exec<'_>,

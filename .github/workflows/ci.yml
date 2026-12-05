@@ -189,6 +189,33 @@ jobs:
           cmake --build build/installed
           LD_LIBRARY_PATH="$PWD/build/prefix/lib" ./build/installed/tapp-c-consumer
 
+  # The `dtype-*` features trim what is compiled; the default-feature lanes only
+  # ever see the enabled side of every `cfg(feature = ...)`. Build, lint and test
+  # reduced sets with `-D warnings` (the empty set pins `dead_code`).
+  dtype-features:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.event_name == 'push' || github.event_name == 'schedule' }}
+      # Only `--lib` here: `tcontract`'s dev-dependency graph (the testkit) turns every
+      # dtype back on, so `--all-targets` on it would lint the default configuration.
+      - run: cargo clippy -p tcontract -p tcontract-kernel --lib --no-default-features
+      - run: cargo clippy -p tcontract -p tcontract-kernel --lib --no-default-features --features dtype-f64,dtype-c64
+      - run: cargo clippy -p tcontract -p tcontract-kernel --lib --no-default-features --features dtype-c32
+      - run: cargo clippy -p tcontract -p tcontract-kernel --lib --no-default-features --features dtype-f32,dtype-c64
+      # The gate test is in its own crate, outside `tcontract`'s dev-dependency graph.
+      - run: cargo clippy -p tcontract-dtype-gate --all-targets --no-default-features --features dtype-c32
+      - run: cargo test --profile ci -p tcontract-dtype-gate --no-default-features --features dtype-f64,dtype-c64
+      - run: cargo test --profile ci -p tcontract-dtype-gate --no-default-features --features dtype-c32
+      - run: cargo test --profile ci -p tcontract-dtype-gate --no-default-features --features dtype-f32,dtype-c64
+      - run: cargo test --profile ci -p tcontract-kernel --lib --no-default-features --features dtype-f64,dtype-c64
+      - run: cargo test --profile ci -p tcontract-kernel --lib --no-default-features --features dtype-c32
+
   msrv:
     runs-on: ubuntu-latest
     steps:

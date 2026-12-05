@@ -1074,6 +1074,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tcontract-dtype-gate"
+version = "0.0.0"
+dependencies = [
+ "num-complex",
+ "strided-view",
+ "tcontract",
+ "tcontract-exec",
+]
+
+[[package]]
 name = "tcontract-exec"
 version = "0.15.0"
 dependencies = [
