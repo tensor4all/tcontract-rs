@@ -1,5 +1,7 @@
 use super::*;
 
+// The body resolves an f32 family, so it needs the f32 kernels.
+#[cfg(feature = "dtype-f32")]
 #[test]
 fn synthetic_shared_l3_retargets_nc_to_effective_width() {
     let mut rg = ResolvedGemm::<f32>::resolve::<f32>(&KernelChoice::Auto, 1).unwrap();

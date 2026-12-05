@@ -189,6 +189,27 @@ jobs:
           cmake --build build/installed
           LD_LIBRARY_PATH="$PWD/build/prefix/lib" ./build/installed/tapp-c-consumer
 
+  # The `dtype-*` features trim what is compiled; the default-feature lanes only
+  # ever see the enabled side of every `cfg(feature = ...)`. Build, lint and test
+  # reduced sets with `-D warnings` (the empty set pins `dead_code`).
+  dtype-features:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.event_name == 'push' || github.event_name == 'schedule' }}
+      - run: cargo clippy -p tcontract -p tcontract-kernel --lib --no-default-features
+      - run: cargo clippy -p tcontract -p tcontract-kernel --all-targets --no-default-features --features dtype-f64,dtype-c64
+      - run: cargo clippy -p tcontract -p tcontract-kernel --all-targets --no-default-features --features dtype-c32
+      - run: cargo clippy -p tcontract -p tcontract-kernel --all-targets --no-default-features --features dtype-f32,dtype-c64
+      - run: cargo test --profile ci -p tcontract --test dtype_gate --no-default-features --features dtype-f64,dtype-c64
+      - run: cargo test --profile ci -p tcontract --test dtype_gate --no-default-features --features dtype-c32
+      - run: cargo test --profile ci -p tcontract-kernel --lib --no-default-features --features dtype-f64,dtype-c64
+
   msrv:
     runs-on: ubuntu-latest
     steps:

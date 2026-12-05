@@ -21,6 +21,9 @@ pub(crate) mod sealed {
         type Cj: strided_basic::ElementOp<Self>;
 
         /// Run an elementwise update; one non-generic instance per dtype.
+        /// When the dtype's feature is off in this build, nothing is run and
+        /// [`Unsupported::Reason`](crate::api::Unsupported::Reason) naming the
+        /// feature is returned before anything is read or written.
         ///
         /// # Safety
         ///
@@ -57,6 +60,8 @@ pub(crate) mod sealed {
                     }
                     #[cfg(not(feature = $feat))]
                     {
+                        // Declined first, before anything is read or written:
+                        // that is what `Error::is_unsupported` promises.
                         let _ = (plan, exec, e, inputs, c, d);
                         Err(crate::api::Unsupported::Reason(concat!(
                             "dtype disabled at build time (feature ",

@@ -27,13 +27,17 @@ threadteam = { workspace = true }
 tcontract-kernel = { workspace = true, features = ["std"] }
 
 [features]
-# Built-in kernel families per dtype, forwarded to `tcontract-kernel`. Default =
-# all four; a minimal build sets `default-features = false` and picks a subset.
+# Per-dtype features. Each one enables the built-in kernel families of
+# `tcontract-kernel` for that dtype AND this crate's own elementwise strategy for
+# it (a dtype whose feature is off returns `Unsupported` from the elementwise
+# pass). Like the kernel crate, `dtype-c32` implies `dtype-f32` and `dtype-c64`
+# implies `dtype-f64`. Default = all four; a minimal build sets
+# `default-features = false` and picks a subset.
 default = ["dtype-f64", "dtype-f32", "dtype-c64", "dtype-c32"]
 dtype-f64 = ["tcontract-kernel/dtype-f64"]
 dtype-f32 = ["tcontract-kernel/dtype-f32"]
-dtype-c64 = ["tcontract-kernel/dtype-c64"]
-dtype-c32 = ["tcontract-kernel/dtype-c32"]
+dtype-c64 = ["dtype-f64", "tcontract-kernel/dtype-c64"]
+dtype-c32 = ["dtype-f32", "tcontract-kernel/dtype-c32"]
 # Optional per-phase timing of the packed driver, for measurement. Off by default
 # and free when off: every call site is `#[cfg]`-gated.
 phase-timing = []
