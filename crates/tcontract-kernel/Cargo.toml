@@ -30,6 +30,12 @@ dtype-f64 = []
 dtype-f32 = []
 dtype-c64 = ["dtype-f64"]
 dtype-c32 = ["dtype-f32"]
+# Without `std` there is no run time detection, so the x86 ISA choice falls back
+# to the build's target features. A build with avx2/fma/avx512f enabled is
+# refused (`compile_error!` in src/kernels/x86/mod.rs) unless this feature says
+# the binary is for the machine it is built on. It changes no code; it only
+# silences that error.
+assume-target-is-the-build-host = []
 
 [lints]
 workspace = true

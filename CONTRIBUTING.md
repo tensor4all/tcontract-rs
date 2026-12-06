@@ -13,20 +13,22 @@ This file only records what is specific to `tcontract-rs`:
 - **MSRV**: `rust-version = "1.89"` in the workspace `Cargo.toml`, inherited by every crate
   (`rust-version.workspace = true`). The `msrv` job builds `cargo build --workspace --all-targets` on `1.89.0`; every
   other Rust job uses `stable`, and `nightly` is installed only in the `placement` lane for `cargo-public-api`.
-- **Feature combinations CI builds**: every job but one builds default features (all four `dtype-*`). The `dtype-features`
+- **Feature combinations CI builds**: every job but two builds default features (all four `dtype-*`). The `dtype-features`
   job turns them off: `clippy --lib --no-default-features` (the empty set pins `dead_code`), `clippy --lib` for
   `dtype-f64,dtype-c64`, `dtype-c32` and `dtype-f32,dtype-c64`, `cargo test -p tcontract-kernel --lib` with
   `dtype-f64,dtype-c64`, and `cargo test -p tcontract-dtype-gate` with `dtype-f64,dtype-c64`, `dtype-c32` and
   `dtype-f32,dtype-c64`. The gate test lives in its own `publish = false` crate because `tcontract-testkit` (a
   dev-dependency of `tcontract`) re-enables every dtype on `tcontract`, which would make a reduced build of it
-  vacuous. `tcontract-kernel` has `default = ["std", "dtype-*"]`, but no crate is `#![no_std]` and no lane turns `std`
-  off. The remaining lanes differ by profile and target: `cargo test --profile ci --workspace` on both operating
-  systems (macOS daily), `--profile release-test` on Linux, the C ABI test and its exported-symbol list, and an
-  installed and a prebuilt `cmake` consumer.
+  vacuous. `tcontract-kernel` has `default = ["std", "dtype-*"]` and no crate is `#![no_std]`. The `isa-gate`
+  job's refusal check builds it with `--no-default-features` to prove a `std`-less build above the baseline target
+  is refused at compile time (the `std` feature only gates run time detection). The remaining lanes differ by
+  profile and target: `cargo test --profile ci --workspace` on both operating systems (macOS daily), `--profile
+  release-test` on Linux, the C ABI test and its exported-symbol list, and an installed and a prebuilt `cmake`
+  consumer.
 - **Platforms claimed**: `ubuntu-latest` and `macos-latest` for `clippy`, `test` and `capi`. `ubuntu-latest` runs
   them on every PR and every push to `main`; `macos-latest` runs them only on the daily schedule and on manual `workflow_dispatch` of
   `ci.yml`, because macOS runners are costly and limited to five concurrent jobs across the organization. `fmt`, `placement`,
-  `scripts`, `test-release`, `c-consumer`, `msrv` and `doc` run on `ubuntu-latest` only.
+  `scripts`, `test-release`, `c-consumer`, `msrv`, `doc` and `isa-gate` run on `ubuntu-latest` only.
 - **Local gate**:
 
   ```sh
