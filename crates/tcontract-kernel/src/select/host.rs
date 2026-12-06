@@ -663,6 +663,13 @@ pub(crate) fn menu_order(
 pub(crate) fn apply_order<T>(menu: &mut Vec<T>, order: Option<&[usize]>) {
     let Some(order) = order else { return };
     let n = menu.len();
+    // A dtype turned off by the feature set has an empty menu: there is nothing
+    // to order, and the caller reports `Unsupported`. That is a reachable,
+    // caller-controlled input, so it must not trip the table-bug assertions
+    // below (tensor4all/tcontract-rs#248).
+    if n == 0 {
+        return;
+    }
     let mut listed = vec![false; n];
     let mut positions: Vec<usize> = Vec::with_capacity(n);
     for &position in order {
