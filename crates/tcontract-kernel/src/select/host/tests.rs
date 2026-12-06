@@ -312,3 +312,12 @@ fn apply_order_permutes_without_dropping_entries() {
     apply_order(&mut menu, Some(&[]));
     assert_eq!(menu, ["a", "b", "c"]);
 }
+
+/// A dtype turned off by the feature set has an empty menu; ordering it is a
+/// no-op in every profile, not a debug-assert panic (#248).
+#[test]
+fn apply_order_on_an_empty_menu_is_a_noop() {
+    let mut menu: Vec<&str> = Vec::new();
+    apply_order(&mut menu, Some(&[1, 0, 2]));
+    assert!(menu.is_empty());
+}
