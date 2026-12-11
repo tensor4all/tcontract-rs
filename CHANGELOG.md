@@ -10,14 +10,43 @@ from. Releases before 0.13.0 are recorded in their annotated tags
 
 ## [Unreleased]
 
-- `tcontract` 0.16.0 (version bump only; publishes #233-#235 on top of 0.15.0). Other crates are unchanged.
-- `tcontract` 0.17.0 (version bump only; publishes #240, `PlanReport::small_gemm`, on top of 0.16.0). Other crates are unchanged.
-- `tcontract-kernel` 0.15.0 (version bump only; publishes `writeback_masked` / `TileMask` from #233, which `tcontract` 0.16.0 needs). `tcontract-exec` 0.14.0 is byte-identical in `src/` and is not re-released.
+## [0.21.0] - 2026-12-11
+
+Published from tag `v0.21.0` (`d756a213d`).
+
+- `colmat` 0.35 train: `faer` (`package = "colmat"`) moves `0.34.0` -> `0.35.0` (`colmat-traits` `0.25.0` -> `0.26.0`). Released as `tcontract-exec` 0.16.0 and `tcontract` 0.21.0 (minor bumps: `colmat::Par` is public in `tcontract_exec::with_faer_par`, and `tcontract` requires `tcontract-exec` `^0.16`, so downstream consumers resolve one `colmat` release). No source changes; `tcontract-kernel` does not depend on `colmat` and is not re-released here.
+
+## [0.20.0] - 2026-12-06
+
+Published from tag `v0.20.0` (`886ccee6b`).
+
+- `tcontract-kernel` 0.18.0 and `tcontract` 0.20.0 (publish #245: the `dtype-*` features now also gate `tcontract`'s elementwise strategy and the induced-complex dispatch in `tcontract-kernel`'s registry; default builds are unchanged). Minor bumps: `tcontract` requires `tcontract-kernel` `^0.18`, and kernel types are public in `tcontract`, so consumers must resolve one kernel release. `tcontract-exec` 0.15.0 is unchanged in `src/` and is not re-released.
+
+## [0.19.0] - 2026-12-05
+
+Published from tag `v0.19.0` (`0f6a63cb6`).
+
+- strided-rs 0.18 train: `strided-basic`, `strided-view`, `strided-perm` and `strided-kernel` move `0.17` -> `0.18.0` (threadteam stays `0.6`). Released as `tcontract-kernel` 0.17.0, `tcontract-exec` 0.15.0 and `tcontract` 0.19.0 (minor bumps: `StridedView` is public in `tcontract`, so consumers must resolve one strided release; kernel and exec move in step so the whole stack is one train). No source changes.
+
+## [0.18.0] - 2026-12-05
+
+Published from tag `v0.18.0` (`bdc14dbcc`).
+
 - `tcontract-kernel` 0.16.0 (publishes the `dtype-f64` / `dtype-f32` / `dtype-c64` / `dtype-c32` features from #242, which gate the kernel-selection table; `default` = all four, so default builds are unchanged). `tcontract` 0.18.0 (minor bump, not a patch: `tcontract-kernel` moves `^0.15` -> `^0.16`, and kernel types are public in `tcontract`, so consumers must resolve one kernel release) forwards the same four features and requires `tcontract-kernel` `^0.16`. `tcontract-exec` 0.14.0 does not depend on `tcontract-kernel` and is not re-released.
 - Consequence of the dtype features, `tcontract` 0.18.0 / `tcontract-kernel` 0.16.0: a dependent that sets `default-features = false` on `tcontract` or `tcontract-kernel` now builds with no dtype kernel families (selecting a kernel for any dtype finds none) until it names the `dtype-*` features it needs (`dtype-c64` implies `dtype-f64`, `dtype-c32` implies `dtype-f32`). Before these releases that setting still included every family. A subset must set `default-features = false` everywhere the crate appears in its dependency graph. Builds that keep default features are unchanged.
-- strided-rs 0.18 train: `strided-basic`, `strided-view`, `strided-perm` and `strided-kernel` move `0.17` -> `0.18.0` (threadteam stays `0.6`). Released as `tcontract-kernel` 0.17.0, `tcontract-exec` 0.15.0 and `tcontract` 0.19.0 (minor bumps: `StridedView` is public in `tcontract`, so consumers must resolve one strided release; kernel and exec move in step so the whole stack is one train). No source changes.
-- `tcontract-kernel` 0.18.0 and `tcontract` 0.20.0 (publish #245: the `dtype-*` features now also gate `tcontract`'s elementwise strategy and the induced-complex dispatch in `tcontract-kernel`'s registry; default builds are unchanged). Minor bumps: `tcontract` requires `tcontract-kernel` `^0.18`, and kernel types are public in `tcontract`, so consumers must resolve one kernel release. `tcontract-exec` 0.15.0 is unchanged in `src/` and is not re-released.
-- `colmat` 0.35 train: `faer` (`package = "colmat"`) moves `0.34.0` -> `0.35.0` (`colmat-traits` `0.25.0` -> `0.26.0`). Released as `tcontract-exec` 0.16.0 and `tcontract` 0.21.0 (minor bumps: `colmat::Par` is public in `tcontract_exec::with_faer_par`, and `tcontract` requires `tcontract-exec` `^0.16`, so downstream consumers resolve one `colmat` release). No source changes; `tcontract-kernel` does not depend on `colmat` and is not re-released here.
+
+## [0.17.0] - 2026-12-04
+
+Published from tag `v0.17.0` (`0e3c8edfa`).
+
+- `tcontract` 0.17.0 (version bump only; publishes #240, `PlanReport::small_gemm`, on top of 0.16.0). Other crates are unchanged.
+
+## [0.16.0] - 2026-12-02
+
+Published from tag `v0.16.0` (`5080ef313`).
+
+- `tcontract` 0.16.0 (version bump only; publishes #233-#235 on top of 0.15.0). Other crates are unchanged.
+- `tcontract-kernel` 0.15.0 (version bump only; publishes `writeback_masked` / `TileMask` from #233, which `tcontract` 0.16.0 needs). `tcontract-exec` 0.14.0 is byte-identical in `src/` and is not re-released.
 
 ## [0.15.0] - 2026-11-30
 
