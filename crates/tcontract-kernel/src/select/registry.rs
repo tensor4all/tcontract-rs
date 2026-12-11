@@ -358,12 +358,18 @@ impl Registry {
                 })?;
             return Ok(f);
         }
-        let built: Vec<_> = list_kernels::<f32>()
-            .into_iter()
-            .chain(list_kernels::<f64>())
-            .chain(list_kernels::<C32>())
-            .chain(list_kernels::<C64>())
-            .collect();
+        // Only the enabled dtypes: an unconditional `list_kernels::<f32>()`
+        // would instantiate the f32 registry in a build without `dtype-f32`.
+        let built = core::iter::empty::<KernelInfo>();
+        #[cfg(feature = "dtype-f32")]
+        let built = built.chain(list_kernels::<f32>());
+        #[cfg(feature = "dtype-f64")]
+        let built = built.chain(list_kernels::<f64>());
+        #[cfg(feature = "dtype-c32")]
+        let built = built.chain(list_kernels::<C32>());
+        #[cfg(feature = "dtype-c64")]
+        let built = built.chain(list_kernels::<C64>());
+        let built: Vec<_> = built.collect();
         if built.iter().any(|f| f.id == id) {
             return Err(SelectError::DtypeMismatch {
                 id: id.into(),
@@ -508,3 +514,6 @@ impl core::fmt::Display for SelectError {
     }
 }
 impl core::error::Error for SelectError {}
+
+#[cfg(test)]
+mod tests;

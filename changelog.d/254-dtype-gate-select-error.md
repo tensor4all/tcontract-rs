@@ -1,0 +1,1 @@
+`Registry::select`'s not-found path in `tcontract-kernel` lists only the enabled dtypes' families when it tells `DtypeMismatch` from `UnknownId`, so a build without `dtype-f32` / `dtype-c32` no longer instantiates `list_kernels::<f32>` / `::<Complex<f32>>` (#254). In such a build, a forced id of a disabled dtype's family is reported as `UnknownId`. Default builds are unchanged.
