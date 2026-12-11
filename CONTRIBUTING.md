@@ -16,8 +16,8 @@ This file only records what is specific to `tcontract-rs`:
 - **Feature combinations CI builds**: every job but two builds default features (all four `dtype-*`). The `dtype-features`
   job turns them off: `clippy --lib --no-default-features` (the empty set pins `dead_code`), `clippy --lib` for
   `dtype-f64,dtype-c64`, `dtype-c32` and `dtype-f32,dtype-c64`, `cargo test -p tcontract-kernel --lib` with
-  `dtype-f64,dtype-c64`, and `cargo test -p tcontract-dtype-gate` with `dtype-f64,dtype-c64`, `dtype-c32` and
-  `dtype-f32,dtype-c64`. The gate test lives in its own `publish = false` crate because `tcontract-testkit` (a
+  `dtype-f64,dtype-c64` and with `std,dtype-f64` (plus the matching `cargo clippy --lib`), and `cargo test -p
+  tcontract-dtype-gate` with `dtype-f64,dtype-c64`, `dtype-c32` and `dtype-f32,dtype-c64`. The gate test lives in its own `publish = false` crate because `tcontract-testkit` (a
   dev-dependency of `tcontract`) re-enables every dtype on `tcontract`, which would make a reduced build of it
   vacuous. `tcontract-kernel` has `default = ["std", "dtype-*"]` and no crate is `#![no_std]`. The `isa-gate`
   job's refusal check builds it with `--no-default-features` to prove a `std`-less build above the baseline target
