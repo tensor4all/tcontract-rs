@@ -215,6 +215,11 @@ jobs:
       - run: cargo test --profile ci -p tcontract-dtype-gate --no-default-features --features dtype-f32,dtype-c64
       - run: cargo test --profile ci -p tcontract-kernel --lib --no-default-features --features dtype-f64,dtype-c64
       - run: cargo test --profile ci -p tcontract-kernel --lib --no-default-features --features dtype-c32
+      # The `std`-on f64-only set is what a consumer like tenferro-rs builds
+      # (`--no-default-features --features linalg,dtype-f64,dtype-c64`); issue
+      # #254 is about that build not instantiating the f32/c32 families.
+      - run: cargo clippy -p tcontract-kernel --lib --no-default-features --features std,dtype-f64
+      - run: cargo test --profile ci -p tcontract-kernel --lib --no-default-features --features std,dtype-f64
 
   # The runtime-dispatch rule (issue #224; shared rules rust/performance.md,
   # "SIMD Dispatch"): a published binary picks its SIMD path at run time, so a

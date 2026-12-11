@@ -313,7 +313,9 @@ impl Registry {
     ///
     /// # Errors
     /// `UnknownId` for an unknown family, `DtypeMismatch` for another scalar, `CpuUnsupported` for
-    /// missing instructions, or `Incompatible` for an invalid descriptor.
+    /// missing instructions, or `Incompatible` for an invalid descriptor. A
+    /// dtype this build does not compile families for (`dtype-*` feature off)
+    /// reports `UnknownId`, not `DtypeMismatch`, for an id of that family.
     ///
     /// # Examples
     /// ```
@@ -358,12 +360,21 @@ impl Registry {
                 })?;
             return Ok(f);
         }
-        let built: Vec<_> = list_kernels::<f32>()
-            .into_iter()
-            .chain(list_kernels::<f64>())
-            .chain(list_kernels::<C32>())
-            .chain(list_kernels::<C64>())
-            .collect();
+        // Only the dtypes this build compiles families for can own an id: with
+        // a dtype's feature off none of its families exist, so a forced id of
+        // one is `UnknownId` and not `DtypeMismatch` (issue #254). Listing them
+        // through `#[cfg]` also keeps the disabled dtypes' registry code out of
+        // the build instead of instantiating it on every failed lookup.
+        #[allow(unused_mut)] // empty when no dtype feature is on
+        let mut built: Vec<KernelInfo> = Vec::new();
+        #[cfg(feature = "dtype-f32")]
+        built.extend(list_kernels::<f32>());
+        #[cfg(feature = "dtype-f64")]
+        built.extend(list_kernels::<f64>());
+        #[cfg(feature = "dtype-c32")]
+        built.extend(list_kernels::<C32>());
+        #[cfg(feature = "dtype-c64")]
+        built.extend(list_kernels::<C64>());
         if built.iter().any(|f| f.id == id) {
             return Err(SelectError::DtypeMismatch {
                 id: id.into(),
@@ -371,6 +382,41 @@ impl Registry {
             });
         }
         Err(SelectError::UnknownId { id: id.into() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A portable f32 family: it exists in every build with `dtype-f32` and in
+    // none without it.
+    const F32_ID: &str = "ref.f32.real.4x4";
+
+    /// A dtype whose feature is off has no families at all, so one of its ids
+    /// is `UnknownId` for every scalar: `DtypeMismatch` is reserved for a
+    /// built family that serves another scalar (issue #254).
+    #[cfg(not(feature = "dtype-f32"))]
+    #[test]
+    fn unbuilt_dtype_id_is_unknown() {
+        assert!(
+            list_kernels::<f32>().is_empty(),
+            "dtype-f32 is off but lists f32 families"
+        );
+        assert!(matches!(
+            Registry::select::<f64>(F32_ID, CpuFeatures::NONE),
+            Err(SelectError::UnknownId { .. })
+        ));
+    }
+
+    /// The built side of the same check, so the two tests pin both branches.
+    #[cfg(feature = "dtype-f32")]
+    #[test]
+    fn built_other_dtype_id_is_a_mismatch() {
+        assert!(matches!(
+            Registry::select::<f64>(F32_ID, CpuFeatures::NONE),
+            Err(SelectError::DtypeMismatch { .. })
+        ));
     }
 }
 
