@@ -10,6 +10,8 @@ from. Releases before 0.13.0 are recorded in their annotated tags
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-12
+
 - `tcontract-exec` 0.17.0: move `faer` (`package = "colmat"`) `0.35.0` -> `0.36.0` (minor bump: `colmat::Par` crosses `tcontract_exec::with_faer_par`, so downstream callers resolve one `colmat` identity). No source changes.
 - `tcontract` 0.22.0: move `faer` (`package = "colmat"`) `0.35.0` -> `0.36.0` and require `tcontract-exec` `^0.17.0` (minor bump so downstream consumers resolve one `colmat` 0.36 stack). No source changes; `tcontract-kernel` (0.18.0), `t4a-cost` (0.1.0), `t4a-desc` (0.1.0), and unpublished `tcontract-capi` (0.1.1) are unchanged.
 
