@@ -77,9 +77,9 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "colmat"
-version = "0.35.0"
+version = "0.36.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b84b3b371f003d4211a65ae1d092f9c6db09ca810bd7ff78e4933fb368d4f910"
+checksum = "8ac219f3025e58c5242235905a33584b763120a2f32d2f179b0977b2a90fc15c"
 dependencies = [
  "bytemuck",
  "colmat-traits",
@@ -1020,7 +1020,7 @@ dependencies = [
 
 [[package]]
 name = "tcontract"
-version = "0.21.0"
+version = "0.22.0"
 dependencies = [
  "colmat",
  "num-complex",
@@ -1085,7 +1085,7 @@ dependencies = [
 
 [[package]]
 name = "tcontract-exec"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "colmat",
  "t4a-cost",
