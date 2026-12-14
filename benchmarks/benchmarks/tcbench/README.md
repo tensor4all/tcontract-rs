@@ -116,7 +116,7 @@ the axis order and nothing else.
 | `none` | the case's own column-major order (default) |
 | `reverse` | every operand fully reversed; the classic transpose, and the only non-base order a rank-2 operand has |
 | `grouped` | role-grouped orders (A: m\|k, B: k\|n, C: m\|n), up to `2³` combinations |
-| `canonical` | the aligned reference: A = m,k; B = k,n; C = m,n |
+| `canonical` | one named order, A = m,k; B = k,n; C = m,n: what a GEMM wants, but a layout like any other and not a neutral baseline (at 200 MiB it is TBLIS's worst order on both `abcijk` cases and within 4% of its best on `aqrs-pa-pqrs`) |
 | `interleaved` | one operand at a time rotated, then all three: for rank 2 that is "which operand is transposed" |
 | `all` | the pilot grid: every family above, de-duplicated |
 
@@ -125,13 +125,24 @@ The base variant keeps the bare case id. A permuted variant is recorded as
 and a `--family` value carrying that tag selects the variant even without the
 flag. That is the form a campaign suite declares, so the recorder needs no new
 argument. The timed CSV appends `layout,base_case`; `case`/`family` carry the
-tagged id.
+tagged id. A `--family` entry that names no case and no variant the run's
+`--permute` mode declares is refused before a thread pool is built (`run` and
+`verify` exit 2 and name the entry), so a mistyped id beside a valid one cannot
+silently shorten a grid.
 
 Every `verify` runs a **layout invariance** check beside the known-value GEMM:
-it moves the same logical tensor from the base layout into each variant's
-layout, runs both, and compares the logical output. Cross-engine agreement
-alone cannot catch a layout/label mismatch (the mismatch is another valid
-contraction all four engines would agree on).
+it moves the same logical data from the base layout into each variant's layout,
+runs both, and compares the logical output. Cross-engine agreement alone cannot
+catch a layout/label mismatch (the mismatch is another valid contraction all
+four engines would agree on). The pass runs at a small nominal size (256 bytes)
+on two grids: `ijkl-imjn-lnkm` at every order of `all`, whatever the selection,
+and each other selected case at exactly the non-base variants it declared. Each
+grid is checked under the planner's configuration and again with the packed
+driver forced, since the two can route the same layout differently; a knob that
+forces the packed driver leaves one configuration, named `plan`. The table has a
+`config` column, and a cell that cannot be planned at that size prints
+`SKIPPED` with the reason instead of failing; the cell is still cross-checked at
+the run's size in the table that follows.
 
 Author-level pilot (not the fixed protocol in `run.sh`; no suite is needed):
 

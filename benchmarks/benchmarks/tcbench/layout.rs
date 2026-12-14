@@ -143,7 +143,10 @@ pub enum Permute {
     /// `2^3` combinations with the case order inside each group.
     Grouped,
     /// The one grouped combination a GEMM wants: A = m,k; B = k,n; C = m,n.
-    /// The aligned reference a permuted variant is measured against.
+    /// A named layout like any other, not a neutral reference: on the 200 MiB
+    /// pilot it is TBLIS's best order and the planner's worst on the same cell
+    /// (`aqrs-pa-pqrs`, c64 4T), and every base-relative penalty is measured
+    /// against the base.
     Canonical,
     /// One operand at a time rotated by one axis, then all three rotated. For
     /// a rank-2 operand the rotation is its transpose, so this family is also

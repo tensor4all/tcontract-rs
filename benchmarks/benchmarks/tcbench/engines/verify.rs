@@ -80,8 +80,8 @@ pub fn run(opts: &Options, exec: &mut Exec<'_>) -> ExitCode {
     // contraction: a layout/label mismatch is another valid contraction every
     // engine agrees on. The invariance pass moves the same logical tensor into
     // the variant's layout and compares the logical output.
-    failures += check_layout_invariance::<f64>(exec);
-    failures += check_layout_invariance::<Complex<f64>>(exec);
+    failures += check_layout_invariance::<f64>(exec, &cases);
+    failures += check_layout_invariance::<Complex<f64>>(exec, &cases);
 
     for case in &cases {
         let s = corpus::size_variant(&case.case, opts.tensor_bytes(), opts.stress, &case.order);
@@ -210,10 +210,121 @@ fn relayout<T: BenchElem>(src: &[T], from: &Sized, to: &Sized, which: Tensor) ->
     dst
 }
 
-/// The case the invariance check uses: rank 4 on every operand, so the
-/// grouped and interleaved families are non-empty (a rank-2 operand has only
-/// its transpose, which the reverse family already covers).
+/// The nominal size the invariance pass runs at: the known-value GEMM's, small
+/// enough to repeat for every declared variant of a grid.
+const LAYOUT_INVARIANCE_BYTES: f64 = 256.0;
+
+/// The case every `verify` of the TCCG corpus proves whatever its selection:
+/// rank 4 on every operand, so the grouped and interleaved families are
+/// non-empty (a rank-2 operand has only its transpose, which the reverse
+/// family already covers). A default run declares the base order only, so
+/// without this fixture the pass would have nothing to check.
 const LAYOUT_INVARIANCE_CASE: &str = "ijkl-imjn-lnkm";
+
+/// The row a cell gets when no plan can be built for it at the invariance size.
+fn invariance_skip(
+    t: &mut Table,
+    case: &str,
+    dtype: &str,
+    config: &str,
+    layout: &str,
+    what: &str,
+    e: &str,
+) {
+    t.row(vec![
+        case.into(),
+        dtype.into(),
+        config.into(),
+        layout.into(),
+        "-".into(),
+        format!("SKIPPED: {what} does not plan: {e}"),
+    ]);
+}
+
+/// Move the same logical data of `case` from its base layout into each of
+/// `orders`, run the plan each `config` builds on both, and compare the logical
+/// outputs. Returns the rows that disagreed.
+///
+/// A plan that cannot be built at this size leaves nothing to compare; the cell
+/// is still cross-checked at the run's size, so that row is a skip with its
+/// reason. The base order among `orders` is not a variant and is not checked.
+fn prove_layout_invariance<'a, T, I>(
+    exec: &mut Exec<'_>,
+    case: &corpus::Case,
+    orders: I,
+    configs: &[(&str, PlanConfig)],
+    t: &mut Table,
+) -> usize
+where
+    T: BenchElem,
+    I: Iterator<Item = &'a crate::layout::LayoutOrder>,
+{
+    let orders: Vec<&crate::layout::LayoutOrder> =
+        orders.filter(|order| !order.is_base(case)).collect();
+    if orders.is_empty() {
+        return 0;
+    }
+    let base = corpus::size_case(case, LAYOUT_INVARIANCE_BYTES);
+    // Seeded per case, so a variant's data does not depend on which other
+    // cases the run selected.
+    let mut rng = ChaCha8Rng::seed_from_u64(0x1A_A0_u64);
+    let a: Vec<T> = (0..base.elems_a()).map(|_| T::sample(&mut rng)).collect();
+    let b: Vec<T> = (0..base.elems_b()).map(|_| T::sample(&mut rng)).collect();
+    let build = |s: &Sized, config: &PlanConfig| -> Result<Plan<T>, String> {
+        let problem = super::problem_of::<T>(s).map_err(|e| e.to_string())?;
+        Plan::<T>::new(&problem, config).map_err(|e| e.to_string())
+    };
+    let mut failures = 0usize;
+    for (name, config) in configs {
+        let base_plan = match build(&base, config) {
+            Ok(p) => p,
+            Err(e) => {
+                invariance_skip(t, case.name, T::NAME, name, "base", "the base layout", &e);
+                continue;
+            }
+        };
+        let mut d = vec![<T as Element>::zero(); base.elems_c()];
+        run_plan(&base_plan, exec, &a, &b, &mut d);
+        for order in &orders {
+            let variant =
+                corpus::size_variant(case, LAYOUT_INVARIANCE_BYTES, corpus::Stress::None, order);
+            let plan_v = match build(&variant, config) {
+                Ok(p) => p,
+                Err(e) => {
+                    invariance_skip(
+                        t,
+                        case.name,
+                        T::NAME,
+                        name,
+                        variant.layout_name(),
+                        "the variant",
+                        &e,
+                    );
+                    continue;
+                }
+            };
+            let av = relayout(&a, &base, &variant, Tensor::A);
+            let bv = relayout(&b, &base, &variant, Tensor::B);
+            let mut dv = vec![<T as Element>::zero(); variant.elems_c()];
+            run_plan(&plan_v, exec, &av, &bv, &mut dv);
+            let back = relayout(&dv, &variant, &base, Tensor::D);
+            let err = super::rel_error(&back, &d);
+            let ok = err.is_finite() && err <= tol::<T>();
+            if !ok {
+                failures += 1;
+            }
+            t.row(vec![
+                case.name.into(),
+                T::NAME.into(),
+                (*name).into(),
+                variant.layout_name().into(),
+                format!("{err:.1e}"),
+                if ok { "ok".into() } else { "FAIL".into() },
+            ]);
+        }
+    }
+    failures
+}
 
 /// Prove that every declared layout variant is the **same contraction** as the
 /// base, not merely a contraction every engine agrees on.
@@ -225,58 +336,55 @@ const LAYOUT_INVARIANCE_CASE: &str = "ijkl-imjn-lnkm";
 /// the base layout into each variant's layout, runs the same plan config on
 /// both, and compares the logical output. A failure is a harness bug, not a
 /// library result.
-fn check_layout_invariance<T: BenchElem>(exec: &mut Exec<'_>) -> usize {
-    let Some(case) = corpus::corpus()
+///
+/// The grid is every order of [`LAYOUT_INVARIANCE_CASE`] plus every non-base
+/// variant the run declares, each under the planner's own configuration and
+/// under the packed driver forced, since the two can take different routes
+/// into the same layout.
+fn check_layout_invariance<T: BenchElem>(exec: &mut Exec<'_>, cases: &[Declared]) -> usize {
+    let knobs = crate::knobs::get();
+    let planner = knobs.config();
+    let packed = knobs.packed_config();
+    let mut configs = vec![("plan", planner.clone())];
+    if packed != planner {
+        configs.push(("packed", packed));
+    }
+
+    let mut t = Table::new(&["case", "dtype", "config", "layout", "rel err", "status"]);
+    let mut failures = 0usize;
+    let mut any = false;
+    // The fixture, at every order the families declare.
+    if let Some(case) = corpus::corpus()
         .into_iter()
         .find(|c| c.name == LAYOUT_INVARIANCE_CASE)
-    else {
-        return 0;
-    };
-    let base = corpus::size_case(&case, 256.0);
-    let config = crate::knobs::get().config();
-    let mut rng = ChaCha8Rng::seed_from_u64(0x1A_A0_u64);
-    let a: Vec<T> = (0..base.elems_a()).map(|_| T::sample(&mut rng)).collect();
-    let b: Vec<T> = (0..base.elems_b()).map(|_| T::sample(&mut rng)).collect();
-    let plan = Plan::<T>::new(
-        &super::problem_of::<T>(&base).expect("the invariance case describes"),
-        &config,
-    )
-    .expect("the invariance case plans");
-    let mut d = vec![<T as Element>::zero(); base.elems_c()];
-    run_plan(&plan, exec, &a, &b, &mut d);
-
-    let mut t = Table::new(&["case", "dtype", "layout", "rel err", "status"]);
-    let mut failures = 0usize;
-    for order in corpus::variants(&case, corpus::Permute::All) {
-        if order.is_base(&case) {
+    {
+        let orders = corpus::variants(&case, corpus::Permute::All);
+        failures += prove_layout_invariance::<T, _>(exec, &case, orders.iter(), &configs, &mut t);
+        any = true;
+    }
+    // Every other case of this run's grid that declared a variant, at exactly
+    // the orders it declared.
+    let mut seen: Vec<&str> = Vec::new();
+    for declared in cases {
+        let name = declared.case.name;
+        if name == LAYOUT_INVARIANCE_CASE
+            || seen.contains(&name)
+            || declared.order.is_base(&declared.case)
+        {
             continue;
         }
-        let variant = corpus::size_variant(&case, 256.0, corpus::Stress::None, &order);
-        let av = relayout(&a, &base, &variant, Tensor::A);
-        let bv = relayout(&b, &base, &variant, Tensor::B);
-        let plan_v = Plan::<T>::new(
-            &super::problem_of::<T>(&variant).expect("the variant describes"),
-            &config,
-        )
-        .expect("the variant plans");
-        let mut dv = vec![<T as Element>::zero(); variant.elems_c()];
-        run_plan(&plan_v, exec, &av, &bv, &mut dv);
-        let back = relayout(&dv, &variant, &base, Tensor::D);
-        let err = super::rel_error(&back, &d);
-        let ok = err.is_finite() && err <= tol::<T>();
-        if !ok {
-            failures += 1;
-        }
-        t.row(vec![
-            case.name.into(),
-            T::NAME.into(),
-            variant.layout_name().into(),
-            format!("{err:.1e}"),
-            if ok { "ok".into() } else { "FAIL".into() },
-        ]);
+        seen.push(name);
+        let orders = cases
+            .iter()
+            .filter(|d| d.case.name == name && !d.order.is_base(&d.case))
+            .map(|d| &d.order);
+        failures += prove_layout_invariance::<T, _>(exec, &declared.case, orders, &configs, &mut t);
+        any = true;
     }
-    println!();
-    t.print();
+    if any {
+        println!();
+        t.print();
+    }
     failures
 }
 

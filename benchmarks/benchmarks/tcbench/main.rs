@@ -45,6 +45,14 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     let opts = Options::parse(&args[2.min(args.len())..]);
+    // A `--family` entry that names no declared case must not leave a shorter
+    // grid measuring successfully, so it is refused before a pool is built.
+    if matches!(cmd, "run" | "verify") {
+        if let Some(msg) = opts.unmatched_family_error() {
+            eprintln!("{msg}");
+            return ExitCode::from(2);
+        }
+    }
 
     // Vendor thread pools are created by `configure_threads`, and they must
     // exist before any team is built (see `from_args_with`).
@@ -336,6 +344,36 @@ impl Options {
         true
     }
 
+    /// The error for the `--family` entries that select no declared case:
+    /// neither a case id nor an exact `case@tag` variant this mode expands.
+    /// `None` when every entry selects something.
+    ///
+    /// The shared `run` and `verify` only filter, so a mistyped id beside a
+    /// valid one leaves a smaller grid that still measures and exits
+    /// successfully. The campaign recorder passes a suite's families here, so
+    /// a family that cannot be found has to stop the run, not shorten it. This
+    /// mirrors the selection those modules apply; keep the two in step.
+    pub fn unmatched_family_error(&self) -> Option<String> {
+        let mode = self.effective_permute();
+        // Against the whole declaration, not the `--case` intersection: an
+        // entry that names a case the substring filter then removes is the
+        // documented intersection, and an empty grid is already refused.
+        let cases: Vec<corpus::Declared> = corpus::declared_cases(mode);
+        let unmatched: Vec<&str> = self
+            .families
+            .iter()
+            .map(String::as_str)
+            .filter(|f| !cases.iter().any(|d| d.id() == *f || d.case.name == *f))
+            .collect();
+        (!unmatched.is_empty()).then(|| {
+            format!(
+                "tcbench: --family names no declared case under permute={}: {}",
+                mode.name(),
+                unmatched.join(", ")
+            )
+        })
+    }
+
     /// The families a run expands. A `--family`/`--case` value that names an
     /// exact `case@tag` variant implies `all` even without `--permute`, because
     /// the campaign recorder never passes the layout flag: the suite's family
@@ -376,4 +414,83 @@ fn split_list(v: &str) -> Vec<String> {
         .filter(|s| !s.is_empty())
         .map(String::from)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opts(args: &[&str]) -> Options {
+        Options::parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    /// The declared grid a run or a `verify` selects, built the way they build it.
+    fn selected(o: &Options) -> Vec<corpus::Declared> {
+        corpus::declared_cases(o.effective_permute())
+            .into_iter()
+            .filter(|d| o.case_selected(d.case.name, &d.id()))
+            .collect()
+    }
+
+    #[test]
+    fn bare_names_and_exact_tags_select() {
+        let o = opts(&["--family", "ij-ik-kj,ij-ik-kj@A=ik;B=jk;C=ij"]);
+        assert_eq!(
+            selected(&o).len(),
+            8,
+            "the bare name takes every order, the tag one of them"
+        );
+        assert!(o.unmatched_family_error().is_none());
+        // No `--family` at all is the whole grid, and never an error.
+        assert!(opts(&[]).unmatched_family_error().is_none());
+    }
+
+    #[test]
+    fn a_family_entry_that_names_no_variant_is_an_error() {
+        // A mistyped tag beside a valid one must not leave a shorter grid.
+        let o = opts(&[
+            "--family",
+            "ij-ik-kj,ij-ik-kj@A=ik;B=jk;C=ij,ij-ik-kj@A=ik;B=kj;C=xy",
+        ]);
+        assert_eq!(
+            selected(&o).len(),
+            8,
+            "the bare name still selects every order; the mistyped tag none of them"
+        );
+        let msg = o
+            .unmatched_family_error()
+            .expect("the mistyped tag is reported");
+        assert!(msg.contains("ij-ik-kj@A=ik;B=kj;C=xy"), "{msg}");
+        assert!(msg.contains("permute=all"), "{msg}");
+        assert_eq!(
+            msg.matches('@').count(),
+            1,
+            "only the unmatched tag is named: {msg}"
+        );
+        // Another case's real order names nothing here; its own case declares
+        // it.
+        let o = opts(&[
+            "--permute",
+            "grouped",
+            "--family",
+            "ij-ik-kj@A=ijmn;B=nmlk;C=ijkl",
+        ]);
+        assert!(o.unmatched_family_error().is_some());
+        let o = opts(&[
+            "--permute",
+            "grouped",
+            "--family",
+            "ijkl-imjn-lnkm@A=ijmn;B=nmlk;C=ijkl",
+        ]);
+        assert!(o.unmatched_family_error().is_none());
+        // A case id that is not in the corpus is refused like a mistyped tag.
+        assert!(opts(&["--family", "ij-ik-jk"])
+            .unmatched_family_error()
+            .is_some());
+        // A family the `--case` substring then removes is the documented
+        // intersection, not an unknown id: the empty grid is what gets refused.
+        let o = opts(&["--family", "ij-ik-kj", "--case", "abrs"]);
+        assert!(selected(&o).is_empty());
+        assert!(o.unmatched_family_error().is_none());
+    }
 }
