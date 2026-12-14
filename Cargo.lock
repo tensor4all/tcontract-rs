@@ -1095,7 +1095,7 @@ dependencies = [
 
 [[package]]
 name = "tcontract-kernel"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "libc",
  "num-complex",
