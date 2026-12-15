@@ -128,6 +128,39 @@ impl<C: CaseAxes> DeclaredCase<C> {
     }
 }
 
+/// Whether the `--family` entry `entry` selects the declared cell `id` of the
+/// case named `base`.
+///
+/// An entry is an exact id: the bare case name is the base cell, and a
+/// `case@tag` id is that one variant. `bare_is_family` is for a run that
+/// declares the layout families with `--permute <mode>`: there a bare case
+/// name means every variant the mode declares for that case. A run that names
+/// no mode has no family to expand into, so there a bare name is one cell
+/// whatever the other entries name: a tagged entry beside it must not change
+/// what it selects.
+pub fn family_selects(entry: &str, base: &str, id: &str, bare_is_family: bool) -> bool {
+    entry == id || (bare_is_family && entry == base)
+}
+
+/// The entries of `families` that select none of `cases`, in the order given.
+/// The filter a run applies and the refusal before a thread pool is built both
+/// read entries through [`family_selects`], so the two cannot disagree.
+pub fn unmatched_families<'a, C: CaseAxes>(
+    families: &'a [String],
+    cases: &[DeclaredCase<C>],
+    bare_is_family: bool,
+) -> Vec<&'a str> {
+    families
+        .iter()
+        .map(String::as_str)
+        .filter(|f| {
+            !cases
+                .iter()
+                .any(|d| family_selects(f, d.case.case_name(), &d.id(), bare_is_family))
+        })
+        .collect()
+}
+
 /// Which declared axis-order families a run expands the corpus into.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Permute {
@@ -143,10 +176,10 @@ pub enum Permute {
     /// `2^3` combinations with the case order inside each group.
     Grouped,
     /// The one grouped combination a GEMM wants: A = m,k; B = k,n; C = m,n.
-    /// A named layout like any other, not a neutral reference: on the 200 MiB
-    /// pilot it is TBLIS's best order and the planner's worst on the same cell
-    /// (`aqrs-pa-pqrs`, c64 4T), and every base-relative penalty is measured
-    /// against the base.
+    /// A named layout like any other, not a neutral reference: it is the order
+    /// a GEMM-based engine is written for, so it favours those engines and
+    /// says nothing about which order suits another. Every base-relative
+    /// penalty is measured against the base.
     Canonical,
     /// One operand at a time rotated by one axis, then all three rotated. For
     /// a rank-2 operand the rotation is its transpose, so this family is also

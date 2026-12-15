@@ -16,6 +16,11 @@ use tcontract_kernel::Element;
 use crate::blas::GemmScalar;
 use crate::corpus::{Layout, Sized};
 
+/// The binary the shared engines were built into. The three benches compile
+/// this module by path, so a message that is not `tcbench`'s alone names the
+/// binary that prints it.
+pub const BIN_NAME: &str = env!("CARGO_BIN_NAME");
+
 /// An element type the harness can drive through every engine.
 #[allow(dead_code)] // `REAL_NAME` is not read by any current report
 pub trait BenchElem: Scalar + GemmScalar {

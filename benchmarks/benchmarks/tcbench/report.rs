@@ -610,6 +610,13 @@ impl Table {
         self.rows.push(cells);
     }
     pub fn print(&self) {
+        println!("{}", self.render());
+    }
+    /// The table as [`Table::print`] writes it: the header, a rule, then one
+    /// line per row. Cells line up by position, so a row shorter than the
+    /// header leaves its last columns blank, and what a cell means depends on
+    /// the row having one cell per column.
+    pub fn render(&self) -> String {
         let ncol = self.headers.len();
         let mut w: Vec<usize> = self.headers.iter().map(|h| h.len()).collect();
         for r in &self.rows {
@@ -631,10 +638,12 @@ impl Table {
                 .collect::<Vec<_>>()
                 .join("|")
         };
-        println!("{}", fmt(&self.headers));
-        println!("{line}");
+        let mut out = String::new();
+        let _ = writeln!(out, "{}", fmt(&self.headers));
+        let _ = writeln!(out, "{line}");
         for r in &self.rows {
-            println!("{}", fmt(r));
+            let _ = writeln!(out, "{}", fmt(r));
         }
+        out
     }
 }

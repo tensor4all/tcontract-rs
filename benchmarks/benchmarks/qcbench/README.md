@@ -31,8 +31,8 @@ The three extent sets are aspect-ratio classes, not molecules. The ratios v/o = 
 Each ratio's extents follow the rung-median rule `naux = round(k_rung · (o+v))`, and `v·o` stays nearly constant (972 / 1000 / 980): a larger basis rung affords more virtuals but fewer occupied orbitals. The extents are derived from a *whole-binary* memory budget: the largest f64 A+B+C footprint over the suite — bound by the `o³v³` triples output of `T.connected.virtual` — stays within 8 GiB per cell, so no case is ever skipped for memory. That is the **operand footprint, not the process peak**: the harness holds one extra output-sized reference for its
 cross-arm check, so a build **without** the `blas` feature peaks at **A+B+2C — 14.98 GiB for the binding family — and a
 recording host needs above 16 GiB**. A build **with** `blas` peaks higher, and unconditionally so: the shared
-verifier runs its TTGT arm whatever engines the caller selected (`engines/verify.rs:201`, inside
-`#[cfg(feature = "blas")]`), allocating a plan, a scratch and an output-sized buffer while both operands and the
+verifier runs its TTGT arm whatever engines the caller selected (`check` in `engines/verify.rs`, the `ttgt_err`
+block inside `#[cfg(feature = "blas")]`), allocating a plan, a scratch and an output-sized buffer while both operands and the
 reference are live — **2A+2B+3C ≈ 22.5 GiB on the same family**, so that build needs a host above 24 GiB. The
 bound below is the `blas`-free one. `corpus/tests.rs` pins the selection, the derivation rules, and the footprint budget.
 
@@ -44,11 +44,11 @@ bound below is the `blas`-free one. `corpus/tests.rs` pins the selection, the de
 - `tblis`: actual C++ TBLIS through the direct FFI adapter (`--features tblis`).
 - The forced packed route and TTGT remain available to the shared verification implementation but are not published qcbench engine rows.
 
-`verify` evaluates all selected families. At realistic extents it compares full outputs from the planner, forced packed route, and built baselines using relative Frobenius error, requiring finite error at most `1e-10` for f64. It is a cross-provider check, not a naive-loop recomputation of the expensive QC contractions. Timed runs also compare each later engine with the first engine's full output and fail on `MISMATCH`.
+`verify` evaluates all selected families. At realistic extents it compares full outputs from the planner, forced packed route, and built baselines using relative Frobenius error, requiring finite error at most `1e-10` for f64. It is a cross-provider check, not a naive-loop recomputation of the expensive QC contractions. Timed runs also compare each later engine with the first engine's full output and fail on `MISMATCH`. A `--family` entry that names no case of this corpus stops `run` and `verify` with exit 2 before anything is measured, naming the entry, so a mistyped id beside a valid one cannot shorten the grid.
 
 Only f64 and unit batch are accepted **as a member**; the benchmark is real-orbital throughout, and a `c64` case is
 rejected rather than skipped. The shared verifier still runs its own known-value self-check for `f64` and
-`Complex<f64>` before any family (`engines/verify.rs:66-67`, unconditional), so `qcbench verify` does execute one
+`Complex<f64>` before any family (`verify::run` in `engines/verify.rs`, the two `check` calls on `known`, unconditional), so `qcbench verify` does execute one
 `c64` gemm that no case in this corpus declares. `--n 1` is solely the timing-v2 identity sentinel; it does not resize the tensors. Layout stress is fixed to `none`.
 
 ## Build and run

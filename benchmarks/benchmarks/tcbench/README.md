@@ -116,19 +116,26 @@ the axis order and nothing else.
 | `none` | the case's own column-major order (default) |
 | `reverse` | every operand fully reversed; the classic transpose, and the only non-base order a rank-2 operand has |
 | `grouped` | role-grouped orders (A: m\|k, B: k\|n, C: m\|n), up to `2³` combinations |
-| `canonical` | one named order, A = m,k; B = k,n; C = m,n: what a GEMM wants, but a layout like any other and not a neutral baseline (at 200 MiB it is TBLIS's worst order on both `abcijk` cases and within 4% of its best on `aqrs-pa-pqrs`) |
+| `canonical` | one named order, A = m,k; B = k,n; C = m,n: what a GEMM wants, but a layout like any other and not a neutral baseline. It is the order a GEMM-based engine is written for, so it favours those engines and says nothing about which order suits another |
 | `interleaved` | one operand at a time rotated, then all three: for rank 2 that is "which operand is transposed" |
 | `all` | the pilot grid: every family above, de-duplicated |
 
 The base variant keeps the bare case id. A permuted variant is recorded as
-`case@A=...;B=...;C=...` (semicolons, because `--family` is comma-separated),
-and a `--family` value carrying that tag selects the variant even without the
-flag. That is the form a campaign suite declares, so the recorder needs no new
-argument. The timed CSV appends `layout,base_case`; `case`/`family` carry the
+`case@A=...;B=...;C=...` (semicolons, because `--family` is comma-separated).
+Without `--permute`, every `--family` entry is an exact id: the bare case name
+is the base cell, and a tagged id selects that one variant and implies
+`permute=all` for the run. That is the form a campaign suite declares, so the
+recorder needs no new argument, and a tagged entry beside a bare name changes
+nothing about what the bare name selects. With `--permute <mode>`, a bare case
+name selects every variant the mode declares for that case, which is how a
+screen takes one case at all its layouts. `--permute` is obeyed as given,
+`--permute none` included: a tagged entry beside it is refused, not promoted to
+`all`. The timed CSV appends `layout,base_case`; `case`/`family` carry the
 tagged id. A `--family` entry that names no case and no variant the run's
 `--permute` mode declares is refused before a thread pool is built (`run` and
 `verify` exit 2 and name the entry), so a mistyped id beside a valid one cannot
-silently shorten a grid.
+silently shorten a grid. The same refusal stands in `qcbench` and `zqcbench`,
+whose `--family` entries are case ids.
 
 Every `verify` runs a **layout invariance** check beside the known-value GEMM:
 it moves the same logical data from the base layout into each variant's layout,

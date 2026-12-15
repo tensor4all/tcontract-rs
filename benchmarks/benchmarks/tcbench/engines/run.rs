@@ -36,9 +36,10 @@ pub const ENGINE_ORDER: &[&str] = &[
 
 pub fn run(opts: &Options, exec: &mut Exec<'_>) -> ExitCode {
     if opts.reps == 0 {
+        let bin = super::BIN_NAME;
         eprintln!(
-            "tcbench: --reps 0 leaves nothing to time and skips priming for every arm; \
-             use `tcbench verify` for a correctness pass without timing"
+            "{bin}: --reps 0 leaves nothing to time and skips priming for every arm; \
+             use `{bin} verify` for a correctness pass without timing"
         );
         return ExitCode::from(2);
     }
@@ -52,11 +53,7 @@ pub fn run(opts: &Options, exec: &mut Exec<'_>) -> ExitCode {
         .filter(|d| opts.case_selected(d.case.name, &d.id()))
         .collect();
     if cases.is_empty() && (!opts.families.is_empty() || opts.case_filter.is_some()) {
-        eprintln!(
-            "tcbench: --family/--case selects no declared case under permute={}; name a case \
-             or a case@tag variant this mode expands",
-            mode.name()
-        );
+        eprintln!("{}", opts.empty_selection_error());
         return ExitCode::from(2);
     }
 
@@ -521,6 +518,29 @@ fn print_ratio_table(
     real: &str,
     cplx: &str,
 ) {
+    if let Some(t) = ratio_table(results, opts, declared, real, cplx) {
+        println!(
+            "\n=== complex efficiency ratio ({cplx} GF/s over {real} GF/s; 1.0 = no penalty) ==="
+        );
+        t.print();
+    }
+}
+
+/// The complex-efficiency ratio table of `results`: one row per declared case
+/// that has a real and a complex time from any engine, then a `MEAN` row with
+/// every engine's average ratio. `None` when there is no such row.
+///
+/// The mean row is laid out like the others, a blank under `layout`, so that
+/// each engine's mean stays under that engine's column. `pub(crate)` for the
+/// tests in `main.rs`: this module is compiled into the QC benches too, whose
+/// engines and corpus differ, so its own tests are the selection's only.
+pub(crate) fn ratio_table(
+    results: &Results,
+    opts: &Options,
+    declared: &[Declared],
+    real: &str,
+    cplx: &str,
+) -> Option<Table> {
     let engines: Vec<&str> = opts
         .engines
         .iter()
@@ -528,13 +548,13 @@ fn print_ratio_table(
         .filter(|e| results.rows.iter().any(|r| &r.engine == e))
         .collect();
     if engines.is_empty() {
-        return;
+        return None;
     }
     let mut headers = vec!["case".to_string(), "layout".to_string()];
     for e in &engines {
         headers.push(format!("{e} {cplx}/{real}"));
     }
-    let hrefs: Vec<&str> = headers.iter().map(|s| s.as_str()).collect();
+    let hrefs: Vec<&str> = headers.iter().map(String::as_str).collect();
     let mut t = Table::new(&hrefs);
     let mut sums = vec![(0.0f64, 0usize); engines.len()];
     let mut any = false;
@@ -562,9 +582,9 @@ fn print_ratio_table(
         }
     }
     if !any {
-        return;
+        return None;
     }
-    let mut mean = vec!["MEAN".to_string()];
+    let mut mean = vec!["MEAN".to_string(), "-".to_string()];
     for (s, n) in &sums {
         mean.push(if *n > 0 {
             format!("{:.3}", s / *n as f64)
@@ -573,6 +593,5 @@ fn print_ratio_table(
         });
     }
     t.row(mean);
-    println!("\n=== complex efficiency ratio ({cplx} GF/s over {real} GF/s; 1.0 = no penalty) ===");
-    t.print();
+    Some(t)
 }

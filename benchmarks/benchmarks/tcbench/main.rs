@@ -103,10 +103,12 @@ fn main() -> ExitCode {
                  \x20 --stress <mode>   none|ragged|padded: perturb TCCG extents/layouts\n\
                  \x20                   so the block-scatter gather path is exercised\n\
                  \x20 --permute <mode>  axis-order families: none|reverse|grouped|\n\
-                 \x20                   canonical|interleaved|all (default none). A\n\
-                 \x20                   --family id carrying @<tag> selects that variant\n\
-                 \x20                   even without the flag, which is how a suite\n\
-                 \x20                   declares its layout cells.\n"
+                 \x20                   canonical|interleaved|all (default none). With\n\
+                 \x20                   it, a bare --family case name selects every\n\
+                 \x20                   variant the mode declares for that case.\n\
+                 \x20                   Without it, a --family entry is an exact id:\n\
+                 \x20                   the base cell, or one variant by its\n\
+                 \x20                   case@tag (which implies permute all).\n"
             );
             ExitCode::FAILURE
         }
@@ -140,8 +142,15 @@ pub struct Options {
     pub csv: Option<String>,
     pub census_csv: Option<String>,
     pub stress: corpus::Stress,
-    /// The declared axis-order families this run expands the corpus into.
+    /// The axis-order families `--permute` gave, `None` when the flag is
+    /// absent. What a run expands is [`Options::effective_permute`], which
+    /// tells the two apart.
     pub permute: corpus::Permute,
+    /// Whether `--permute` was on the command line. Given, it is obeyed as
+    /// written, `none` included; absent, a tagged `--family`/`--case` entry
+    /// implies `all`, and then a bare case name is its base cell rather than
+    /// the whole family.
+    pub permute_explicit: bool,
 }
 
 impl Options {
@@ -166,6 +175,7 @@ impl Options {
             census_csv: None,
             stress: corpus::Stress::None,
             permute: corpus::Permute::None,
+            permute_explicit: false,
         };
         let mut rows: Vec<String> = Vec::new();
         let mut size_arg: Option<f64> = None;
@@ -272,6 +282,7 @@ impl Options {
                              interleaved|all"
                         ))
                     });
+                    o.permute_explicit = true;
                     i += 1;
                 }
                 other => {
@@ -323,16 +334,17 @@ impl Options {
     pub fn engine(&self, name: &str) -> bool {
         self.engines.iter().any(|e| e == name)
     }
-    /// Whether `--case`/`--family` select this case id. `--family` matches the
-    /// bare case name (all its declared variants) or the exact `case@tag`
-    /// variant; `--case` is a substring of the tagged id, which contains the
-    /// base name.
+    /// Whether `--case`/`--family` select this case id. A `--family` entry is
+    /// read by [`layout::family_selects`]: an exact id (the bare case name is
+    /// the base cell, `case@tag` one variant), or the bare case name for every
+    /// variant of the mode once `--permute` was given. `--case` is a substring
+    /// of the tagged id, which contains the base name.
     pub fn case_selected(&self, base: &str, id: &str) -> bool {
         if !self.families.is_empty()
             && !self
                 .families
                 .iter()
-                .any(|f| f.as_str() == id || f.as_str() == base)
+                .any(|f| layout::family_selects(f, base, id, self.permute_explicit))
         {
             return false;
         }
@@ -344,42 +356,65 @@ impl Options {
         true
     }
 
-    /// The error for the `--family` entries that select no declared case:
-    /// neither a case id nor an exact `case@tag` variant this mode expands.
-    /// `None` when every entry selects something.
+    /// The error for the `--family` entries that select no declared case: see
+    /// [`layout::family_selects`] for what an entry selects. `None` when every
+    /// entry selects something.
     ///
     /// The shared `run` and `verify` only filter, so a mistyped id beside a
     /// valid one leaves a smaller grid that still measures and exits
     /// successfully. The campaign recorder passes a suite's families here, so
-    /// a family that cannot be found has to stop the run, not shorten it. This
-    /// mirrors the selection those modules apply; keep the two in step.
+    /// a family that cannot be found has to stop the run, not shorten it.
     pub fn unmatched_family_error(&self) -> Option<String> {
         let mode = self.effective_permute();
         // Against the whole declaration, not the `--case` intersection: an
         // entry that names a case the substring filter then removes is the
         // documented intersection, and an empty grid is already refused.
-        let cases: Vec<corpus::Declared> = corpus::declared_cases(mode);
-        let unmatched: Vec<&str> = self
-            .families
-            .iter()
-            .map(String::as_str)
-            .filter(|f| !cases.iter().any(|d| d.id() == *f || d.case.name == *f))
-            .collect();
+        let unmatched = layout::unmatched_families(
+            &self.families,
+            &corpus::declared_cases(mode),
+            self.permute_explicit,
+        );
         (!unmatched.is_empty()).then(|| {
-            format!(
+            let mut msg = format!(
                 "tcbench: --family names no declared case under permute={}: {}",
                 mode.name(),
                 unmatched.join(", ")
-            )
+            );
+            // The refusal whose reason is not in the entry: `none` declares the
+            // base order alone, so no tag can exist under it.
+            if self.permute_explicit
+                && self.permute == corpus::Permute::None
+                && unmatched.iter().any(|f| f.contains('@'))
+            {
+                msg.push_str(
+                    "; an explicit --permute none declares the base order only: name a mode \
+                     that declares the variant, or drop the flag, which a tagged entry sets \
+                     to all",
+                );
+            }
+            msg
         })
     }
 
-    /// The families a run expands. A `--family`/`--case` value that names an
-    /// exact `case@tag` variant implies `all` even without `--permute`, because
-    /// the campaign recorder never passes the layout flag: the suite's family
-    /// ids are the declared variants.
+    /// The error for a selection that names no declared case at all. Every
+    /// `--family` entry has been checked against the declaration by then, so
+    /// what is left is `--case` removing every case the entries named.
+    pub fn empty_selection_error(&self) -> String {
+        format!(
+            "tcbench: --family/--case selects no declared case; name a case, a case@tag \
+             variant that permute={} declares, or, with --permute <mode>, a case for all \
+             its variants",
+            self.effective_permute().name()
+        )
+    }
+
+    /// The families a run expands: what `--permute` gave, `none` included.
+    /// Without the flag, a `--family`/`--case` value that names an exact
+    /// `case@tag` variant implies `all`, because the campaign recorder never
+    /// passes the layout flag: the suite's family ids are the declared
+    /// variants.
     pub fn effective_permute(&self) -> corpus::Permute {
-        if self.permute != corpus::Permute::None {
+        if self.permute_explicit {
             return self.permute;
         }
         let tagged = self.families.iter().any(|f| f.contains('@'))
@@ -419,6 +454,8 @@ fn split_list(v: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engines::run::ratio_table;
+    use crate::report::{Results, Row};
 
     fn opts(args: &[&str]) -> Options {
         Options::parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
@@ -432,30 +469,120 @@ mod tests {
             .collect()
     }
 
+    /// The ids of [`selected`], in grid order.
+    fn selected_ids(o: &Options) -> Vec<String> {
+        selected(o).into_iter().map(|d| d.id()).collect()
+    }
+
+    /// The ids of [`selected`] as a set, when cases of more than one group
+    /// are named and the corpus order is not what is under test.
+    fn selected_set(o: &Options) -> Vec<String> {
+        let mut ids = selected_ids(o);
+        ids.sort();
+        ids
+    }
+
+    /// How many variants `mode` declares for `case`, the base one included.
+    fn variant_count(case: &str, mode: corpus::Permute) -> usize {
+        corpus::corpus()
+            .iter()
+            .find(|c| c.name == case)
+            .map_or(0, |c| layout::variants(c, mode).len())
+    }
+
     #[test]
-    fn bare_names_and_exact_tags_select() {
+    fn without_the_flag_a_family_entry_is_an_exact_id() {
+        // A tagged entry implies `all`, so the variant exists; the bare name
+        // beside it is still the base cell, and two entries are two cells.
         let o = opts(&["--family", "ij-ik-kj,ij-ik-kj@A=ik;B=jk;C=ij"]);
-        assert_eq!(
-            selected(&o).len(),
-            8,
-            "the bare name takes every order, the tag one of them"
-        );
-        assert!(o.unmatched_family_error().is_none());
+        assert_eq!(o.effective_permute(), corpus::Permute::All);
+        assert_eq!(selected_ids(&o), ["ij-ik-kj", "ij-ik-kj@A=ik;B=jk;C=ij"]);
+        // Two tags are two cells, not the case's whole family.
+        let o = opts(&[
+            "--family",
+            "ij-ik-kj@A=ki;B=jk;C=ji,ij-ik-kj@A=ik;B=jk;C=ij",
+        ]);
+        assert_eq!(selected_ids(&o).len(), 2);
+        // A bare name on its own is the base cell, under the default `none`.
+        let o = opts(&["--family", "ij-ik-kj"]);
+        assert_eq!(o.effective_permute(), corpus::Permute::None);
+        assert_eq!(selected_ids(&o), ["ij-ik-kj"]);
         // No `--family` at all is the whole grid, and never an error.
         assert!(opts(&[]).unmatched_family_error().is_none());
     }
 
     #[test]
+    fn an_explicit_mode_makes_a_bare_name_the_whole_family() {
+        for name in ["reverse", "grouped", "canonical", "interleaved", "all"] {
+            let mode = corpus::Permute::parse(name).expect("a declared mode");
+            let o = opts(&["--permute", mode.name(), "--family", "ij-ik-kj"]);
+            assert_eq!(o.effective_permute(), mode);
+            let grid = selected(&o);
+            assert_eq!(
+                grid.len(),
+                variant_count("ij-ik-kj", mode),
+                "{}",
+                mode.name()
+            );
+            assert!(
+                grid.iter().all(|d| d.case.name == "ij-ik-kj"),
+                "{}",
+                mode.name()
+            );
+        }
+        // Pinned: the `all` grid of `ij-ik-kj`.
+        let o = opts(&["--permute", "all", "--family", "ij-ik-kj"]);
+        assert_eq!(selected_ids(&o).len(), 8);
+        // A tagged entry beside the bare name is one of those cells already.
+        let o = opts(&[
+            "--permute",
+            "all",
+            "--family",
+            "ij-ik-kj,ij-ik-kj@A=ik;B=jk;C=ij",
+        ]);
+        assert_eq!(selected_ids(&o).len(), 8);
+        // A tagged entry alone stays that one cell.
+        let o = opts(&["--permute", "all", "--family", "ij-ik-kj@A=ik;B=jk;C=ij"]);
+        assert_eq!(selected_ids(&o), ["ij-ik-kj@A=ik;B=jk;C=ij"]);
+    }
+
+    #[test]
+    fn an_explicit_permute_none_is_obeyed() {
+        // The flag is the caller's, `none` included: a tagged entry does not
+        // flip it to `all`. It names no cell under `none`, so it is refused.
+        let o = opts(&["--permute", "none", "--family", "ij-ik-kj@A=ki;B=jk;C=ji"]);
+        assert_eq!(o.effective_permute(), corpus::Permute::None);
+        let msg = o
+            .unmatched_family_error()
+            .expect("the tag names no cell under none");
+        assert!(
+            msg.starts_with("tcbench: --family names no declared case under permute=none"),
+            "{msg}"
+        );
+        assert!(msg.contains("ij-ik-kj@A=ki;B=jk;C=ji"), "{msg}");
+        assert_eq!(
+            msg.matches('@').count(),
+            1,
+            "only the unmatched tag is named: {msg}"
+        );
+        // Bare names are base cells under it, as they are without the flag.
+        let o = opts(&["--permute", "none", "--family", "ij-ik-kj,ijkl-imjn-lnkm"]);
+        assert_eq!(selected_set(&o), ["ij-ik-kj", "ijkl-imjn-lnkm"]);
+        assert!(o.unmatched_family_error().is_none());
+    }
+
+    #[test]
     fn a_family_entry_that_names_no_variant_is_an_error() {
-        // A mistyped tag beside a valid one must not leave a shorter grid.
+        // A mistyped tag beside valid entries must not leave a shorter grid,
+        // and must not change what the valid entries select.
         let o = opts(&[
             "--family",
             "ij-ik-kj,ij-ik-kj@A=ik;B=jk;C=ij,ij-ik-kj@A=ik;B=kj;C=xy",
         ]);
         assert_eq!(
-            selected(&o).len(),
-            8,
-            "the bare name still selects every order; the mistyped tag none of them"
+            selected_ids(&o),
+            ["ij-ik-kj", "ij-ik-kj@A=ik;B=jk;C=ij"],
+            "the mistyped tag selects none of them"
         );
         let msg = o
             .unmatched_family_error()
@@ -492,5 +619,125 @@ mod tests {
         let o = opts(&["--family", "ij-ik-kj", "--case", "abrs"]);
         assert!(selected(&o).is_empty());
         assert!(o.unmatched_family_error().is_none());
+        let msg = o.empty_selection_error();
+        assert!(
+            msg.starts_with("tcbench: --family/--case selects no declared case"),
+            "{msg}"
+        );
+    }
+
+    /// A timed row of `gflops` for `engine` on the cell `id`.
+    fn row(id: &str, dtype: &str, engine: &str, gflops: f64) -> Row {
+        Row {
+            case: id.to_string(),
+            base_case: id.split('@').next().unwrap_or(id).to_string(),
+            layout: "base".to_string(),
+            dtype: dtype.to_string(),
+            engine: engine.to_string(),
+            threads: 1,
+            m: 2,
+            n: 2,
+            k: 2,
+            macs: 8,
+            secs: 1.0,
+            spread: 0.0,
+            prepare_s: 0.0,
+            gflops,
+            reg_a: 0.0,
+            reg_b: 0.0,
+            notes: String::new(),
+            samples: vec![1.0],
+        }
+    }
+
+    /// The base cells of the named cases, in corpus order.
+    fn base_cells(cases: &[&str]) -> Vec<corpus::Declared> {
+        corpus::declared_cases(corpus::Permute::None)
+            .into_iter()
+            .filter(|d| cases.contains(&d.case.name))
+            .collect()
+    }
+
+    /// The trimmed cells of one rendered table line.
+    fn cells(line: &str) -> Vec<String> {
+        line.split('|').map(|c| c.trim().to_string()).collect()
+    }
+
+    #[test]
+    fn every_ratio_table_line_has_a_cell_per_column() {
+        let declared = base_cells(&["ij-ik-kj", "ijkl-imjn-lnkm"]);
+        // plan has both dtypes on both cases; packed on one case only, so its
+        // other cell is a blank and its mean has one sample.
+        let results = Results {
+            rows: vec![
+                row("ij-ik-kj", "f64", "plan", 100.0),
+                row("ij-ik-kj", "c64", "plan", 150.0),
+                row("ij-ik-kj", "f64", "packed", 50.0),
+                row("ij-ik-kj", "c64", "packed", 100.0),
+                row("ijkl-imjn-lnkm", "f64", "plan", 200.0),
+                row("ijkl-imjn-lnkm", "c64", "plan", 300.0),
+            ],
+            ..Results::default()
+        };
+        let t = ratio_table(
+            &results,
+            &opts(&["--engines", "plan,packed"]),
+            &declared,
+            "f64",
+            "c64",
+        )
+        .expect("there is a row to show");
+        let rendered = t.render();
+        let lines: Vec<&str> = rendered.lines().collect();
+        // The header, the rule, two case rows and the mean row.
+        assert_eq!(lines.len(), 5, "{rendered}");
+        assert!(
+            lines[1].chars().all(|c| c == '-' || c == '+'),
+            "the rule: {}",
+            lines[1]
+        );
+        for line in [lines[0], lines[2], lines[3], lines[4]] {
+            assert_eq!(line.split('|').count(), 4, "a cell per column: {line}");
+        }
+        assert_eq!(
+            cells(lines[0]),
+            ["case", "layout", "plan c64/f64", "packed c64/f64"]
+        );
+        assert_eq!(cells(lines[2]), ["ij-ik-kj", "base", "1.500", "2.000"]);
+        assert_eq!(cells(lines[3]), ["ijkl-imjn-lnkm", "base", "1.500", "-"]);
+        assert_eq!(cells(lines[4]), ["MEAN", "-", "1.500", "2.000"]);
+    }
+
+    #[test]
+    fn the_ratio_table_is_empty_without_a_ratio_to_show() {
+        let declared = base_cells(&["ij-ik-kj"]);
+        let plan = opts(&["--engines", "plan"]);
+        let results = Results::default();
+        assert!(ratio_table(&results, &plan, &declared, "f64", "c64").is_none());
+        // A real arm without its complex one is no ratio.
+        let results = Results {
+            rows: vec![row("ij-ik-kj", "f64", "plan", 1.0)],
+            ..Results::default()
+        };
+        assert!(ratio_table(&results, &plan, &declared, "f64", "c64").is_none());
+        // An engine that produced no row is not a column.
+        let results = Results {
+            rows: vec![
+                row("ij-ik-kj", "f64", "plan", 1.0),
+                row("ij-ik-kj", "c64", "plan", 2.0),
+            ],
+            ..Results::default()
+        };
+        let t = ratio_table(
+            &results,
+            &opts(&["--engines", "plan,packed"]),
+            &declared,
+            "f64",
+            "c64",
+        )
+        .expect("plan has a ratio");
+        let rendered = t.render();
+        let header = rendered.lines().next().expect("a header");
+        assert_eq!(cells(header).len(), 3);
     }
 }

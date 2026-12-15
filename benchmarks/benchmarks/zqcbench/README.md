@@ -105,12 +105,13 @@ check, so a build **without** the `blas` feature peaks at **A+B+2C ≈ 11.9 GiB*
 on the binding family — the binding output here is tiny (`ao^2`), unlike
 `qcbench`'s triples output. A build **with** `blas` peaks higher, and
 unconditionally so: the shared verifier runs its TTGT arm whatever engines the
-caller selected (`engines/verify.rs:201`, inside `#[cfg(feature = "blas")]`),
-allocating a plan, a scratch and an output-sized buffer while both operands and
-the reference are live — **2A+2B+3C ≈ 23.7 GiB on the same family**, so that
-build needs a host above 24 GiB. The campaign builds `BENCH_FEATURES=tblis`,
-never `blas`. `corpus/tests.rs` pins the selection, the derivation rules, the
-even-`o` rule and the 12 GiB footprint budget.
+caller selected (`check` in `engines/verify.rs`, the `ttgt_err` block inside
+`#[cfg(feature = "blas")]`), allocating a plan, a scratch and an output-sized
+buffer while both operands and the reference are live — **2A+2B+3C ≈ 23.7 GiB
+on the same family**, so that build needs a host above 24 GiB. The campaign
+builds `BENCH_FEATURES=tblis`, never `blas`. `corpus/tests.rs` pins the
+selection, the derivation rules, the even-`o` rule and the 12 GiB footprint
+budget.
 
 ## Engines and correctness
 
@@ -124,7 +125,10 @@ outputs from the planner, the forced packed route and the built baselines using
 relative Frobenius error, requiring finite error at most `1e-10` for c64. It is a
 cross-provider check, not a naive-loop recomputation of the expensive
 contractions. Timed runs also compare each later engine with the first engine's
-full output and fail on `MISMATCH`. The known-value self-check runs on a
+full output and fail on `MISMATCH`. A `--family` entry that names no case of
+this corpus stops `run` and `verify` with exit 2 before anything is measured,
+naming the entry, so a mistyped id beside a valid one cannot shorten the grid.
+The known-value self-check runs on a
 dedicated 12-MAC fixture (`2x2 . 2x3 -> 2x3`, `m=2, n=3, k=2`), not on a corpus
 family: `size_case` answers the shared verifier's nonzero nominal-size request
 with that fixture, so a filtered `verify` never executes an unselected
@@ -134,7 +138,7 @@ The driver accepts exactly `--dtype c64`; the benchmark is complex-orbital
 throughout, and an `f64` request is rejected rather than skipped. The shared
 verifier is not c64-only: before the corpus loop it always runs its known-value
 GEMM (`A = B = 1`, every `D` element exactly `K`) for both `f64` and
-`Complex<f64>` (`engines/verify.rs:66-67`, unconditional), so `zqcbench verify`
+`Complex<f64>` (`verify::run` in `engines/verify.rs`, the two `check` calls on `known`, unconditional), so `zqcbench verify`
 executes one `f64` gemm on the dedicated fixture that no case in this corpus
 declares — the mirror of `qcbench`'s stray `c64` row. `--n 1` is solely the timing-v2 identity sentinel;
 `--batch 1` is the declared unit batch, not the contraction's batch (see

@@ -33,11 +33,7 @@ pub fn run(opts: &Options, exec: &mut Exec<'_>) -> ExitCode {
         .filter(|d| opts.case_selected(d.case.name, &d.id()))
         .collect();
     if cases.is_empty() && (!opts.families.is_empty() || opts.case_filter.is_some()) {
-        eprintln!(
-            "tcbench: --family/--case selects no declared case under permute={}; name a case \
-             or a case@tag variant this mode expands",
-            mode.name()
-        );
+        eprintln!("{}", opts.empty_selection_error());
         return ExitCode::from(2);
     }
 

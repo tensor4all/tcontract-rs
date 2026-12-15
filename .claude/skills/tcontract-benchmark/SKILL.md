@@ -130,19 +130,22 @@ The axis-order knob is a separate regime, not a replacement for the contiguous
 arm: record it under its own `--regime` and never mix it into the contiguous
 comparison. `--permute none|reverse|grouped|canonical|interleaved|all` expands
 each case into the declared families. `canonical` is one named order
-(A = m,k; B = k,n; C = m,n), not a neutral baseline: at 200 MiB it is TBLIS's
-worst order on the `abcijk` cases and, on `aqrs-pa-pqrs` c64 4T, TBLIS's best
-and the planner's worst, so a canonical-relative penalty is read beside the
-engine's own best, and the layout effect is the engine's range over the
-declared layouts. `reverse` is
+(A = m,k; B = k,n; C = m,n), not a neutral baseline: it is the order a
+GEMM-based engine is written for, so it favours those engines, and a
+canonical-relative penalty is read beside the engine's own best; the layout
+effect is the engine's range over the declared layouts. `reverse` is
 the classic transpose (and the only non-base order a rank-2 operand has),
 `grouped` is the role-grouped `2^3` grid, and `interleaved` rotates one operand
 at a time. The base variant keeps the bare case id; a permuted variant is
-`case@A=...;B=...;C=...`, and a `--family` value carrying that tag selects it
-even without the flag (the campaign recorder never passes the flag, so this is
-how a suite declares layout cells). A `--family` entry that names no case and
+`case@A=...;B=...;C=...`. Without the flag a `--family` entry is an exact id,
+the bare name being the base cell and a tagged id one variant (which implies
+`permute=all`); that is how a suite declares layout cells, since the campaign
+recorder never passes the flag. With `--permute <mode>` a bare case name is
+the whole family under that mode, and `--permute` is obeyed as given, `none`
+included. A `--family` entry that names no case and
 no variant the mode declares stops `run` and `verify` with exit 2 before
-anything is measured, so a mistyped id cannot shorten a grid.
+anything is measured, so a mistyped id cannot shorten a grid; `qcbench` and
+`zqcbench` refuse an unknown case id the same way.
 
 Run `verify` on the same grid first. It runs the known-value GEMM, the
 cross-engine checks, and the **layout invariance** of every declared variant:
