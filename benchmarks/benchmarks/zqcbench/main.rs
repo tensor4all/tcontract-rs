@@ -43,13 +43,13 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     let opts = Options::parse(&args[2.min(args.len())..]);
-    // A `--family` entry that names no declared case must not leave a shorter
-    // grid measuring successfully, so it is refused before a pool is built.
-    if matches!(cmd, "run" | "verify") {
-        if let Some(msg) = opts.unmatched_family_error() {
-            eprintln!("{msg}");
-            return ExitCode::from(2);
-        }
+    // What the arguments alone refute is refused here, before a thread pool is
+    // built and before anything is printed: a `--family` entry that names no
+    // case must not leave a shorter grid measuring successfully, an empty
+    // selection and `--reps 0` must not build a pool for nothing.
+    if let Some(msg) = opts.argument_error(cmd) {
+        eprintln!("{msg}");
+        return ExitCode::from(2);
     }
 
     // Vendor thread pools are created by `configure_threads`, and they must
@@ -305,12 +305,43 @@ impl Options {
         })
     }
 
-    /// The error for a selection that names no case at all. Every `--family`
-    /// entry has been checked against the corpus by then, so what is left is
-    /// `--case` removing every case the entries named.
-    pub fn empty_selection_error(&self) -> String {
-        "zqcbench: --family/--case selects no declared case; name a case this corpus declares"
-            .to_string()
+    /// The cases of this corpus the selection keeps, in corpus order: the list
+    /// `run` and `verify` work on.
+    pub fn selected_cases(&self) -> Vec<corpus::Declared> {
+        corpus::declared_cases(self.effective_permute())
+            .into_iter()
+            .filter(|d| self.case_selected(d.case.name, &d.id()))
+            .collect()
+    }
+
+    /// The error for a selection that names no case at all; `None` when the
+    /// selection has a case, or asked for none. Every `--family` entry has
+    /// been checked against the corpus by then, so what is left is `--case`
+    /// removing every case the entries named.
+    pub fn empty_selection_error(&self) -> Option<String> {
+        let asked = !self.families.is_empty() || self.case_filter.is_some();
+        (asked && self.selected_cases().is_empty()).then(|| {
+            "zqcbench: --family/--case selects no declared case; name a case this corpus declares"
+                .to_string()
+        })
+    }
+
+    /// Why `cmd` must not start, when the arguments alone say so; `None` when
+    /// it may. `main` asks before a thread pool is built and before anything
+    /// is printed. `info` selects nothing and is never refused. In this order:
+    /// a `--family` entry that names no case, then `run --reps 0`, then a
+    /// selection that names no case.
+    pub fn argument_error(&self, cmd: &str) -> Option<String> {
+        if !matches!(cmd, "run" | "verify") {
+            return None;
+        }
+        if let Some(msg) = self.unmatched_family_error() {
+            return Some(msg);
+        }
+        if cmd == "run" && self.reps == 0 {
+            return Some(engines::reps_zero_error());
+        }
+        self.empty_selection_error()
     }
 
     /// The QC benches declare the base order only.
@@ -349,13 +380,10 @@ mod tests {
         Options::parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
     }
 
-    /// The ids a `run` or a `verify` selects, as a set.
+    /// The ids a `run` or a `verify` selects ([`Options::selected_cases`]), as
+    /// a set.
     fn selected_set(o: &Options) -> Vec<String> {
-        let mut ids: Vec<String> = corpus::declared_cases(o.effective_permute())
-            .into_iter()
-            .filter(|d| o.case_selected(d.case.name, &d.id()))
-            .map(|d| d.id())
-            .collect();
+        let mut ids: Vec<String> = o.selected_cases().into_iter().map(|d| d.id()).collect();
         ids.sort();
         ids
     }
@@ -391,11 +419,38 @@ mod tests {
         );
         // `--case` removing everything is the other refusal; it names this
         // binary and nothing this binary does not accept.
+        let want =
+            "zqcbench: --family/--case selects no declared case; name a case this corpus declares";
         let o = opts(&["--case", "no-such-case"]);
+        assert!(o.selected_cases().is_empty());
         assert!(o.unmatched_family_error().is_none());
-        assert_eq!(
-            o.empty_selection_error(),
-            "zqcbench: --family/--case selects no declared case; name a case this corpus declares"
+        assert_eq!(o.empty_selection_error().as_deref(), Some(want));
+        for cmd in ["run", "verify"] {
+            assert_eq!(o.argument_error(cmd).as_deref(), Some(want), "{cmd}");
+        }
+        // Nothing asked for is the whole corpus, and a selection with a case is
+        // fine: neither is refused, for either command.
+        for o in [opts(&[]), opts(&["--family", "ov_03/krccsd.t2.vvvv"])] {
+            assert!(!o.selected_cases().is_empty());
+            assert!(o.argument_error("run").is_none());
+            assert!(o.argument_error("verify").is_none());
+        }
+        // `--reps 0` refuses `run` under this binary's name, before the
+        // selection; `verify` does not time and is not refused for it.
+        let o = opts(&["--reps", "0"]);
+        let msg = o.argument_error("run").expect("`run --reps 0` is refused");
+        assert!(
+            msg.starts_with("zqcbench: --reps 0 leaves nothing to time"),
+            "{msg}"
         );
+        assert!(o.argument_error("verify").is_none());
+        // `info` selects nothing and is never refused.
+        for o in [
+            opts(&["--case", "no-such-case"]),
+            opts(&["--family", "bogus-id"]),
+            opts(&["--reps", "0"]),
+        ] {
+            assert!(o.argument_error("info").is_none());
+        }
     }
 }

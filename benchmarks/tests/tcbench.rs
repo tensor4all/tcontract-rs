@@ -192,27 +192,256 @@ fn the_qc_benches_refuse_a_family_entry_that_names_no_case() {
 }
 
 #[test]
-fn an_empty_selection_names_its_own_binary() {
-    // `--case` that removes every case: each binary reports it under its own
-    // name, and the QC benches name no flag they do not accept.
+fn an_empty_selection_is_refused_before_a_pool_is_built() {
+    // `--case` that removes every case, with a pool of two threads to build:
+    // each binary refuses before the pool exists and before anything is
+    // printed, under its own name, and the QC benches name no flag they do
+    // not accept. `--reps 0` is refused the same way.
     for (bin, name) in [
         (env!("CARGO_BIN_EXE_tcbench"), "tcbench"),
         (env!("CARGO_BIN_EXE_qcbench"), "qcbench"),
         (env!("CARGO_BIN_EXE_zqcbench"), "zqcbench"),
     ] {
-        let (code, stdout, stderr) =
-            bench(bin, &["verify", "--threads", "1", "--case", "no-such-case"]);
-        assert_eq!(code, Some(2), "{name}: {stdout}\n{stderr}");
-        assert_eq!(declared_count(&stdout), None, "{name}: {stdout}");
         let want = format!("{name}: --family/--case selects no declared case");
-        assert!(stderr.trim().starts_with(&want), "{name}: {stderr}");
-        if name != "tcbench" {
+        for args in [
+            vec!["verify", "--threads", "2", "--case", "no-such-case"],
+            vec![
+                "run",
+                "--threads",
+                "2",
+                "--reps",
+                "1",
+                "--prime-ms",
+                "1",
+                "--case",
+                "no-such-case",
+            ],
+        ] {
+            let (code, stdout, stderr) = bench(bin, &args);
+            assert_eq!(code, Some(2), "{name} {args:?}: {stdout}\n{stderr}");
             assert!(
-                !stderr.contains("--permute") && !stderr.contains("case@tag"),
-                "{name}: {stderr}"
+                stdout.is_empty(),
+                "{name} {args:?}: nothing is printed before the refusal, no pool and no \
+                 environment: {stdout}"
             );
+            assert!(
+                stderr.trim().starts_with(&want),
+                "{name} {args:?}: {stderr}"
+            );
+            if name != "tcbench" {
+                assert!(
+                    !stderr.contains("--permute") && !stderr.contains("case@tag"),
+                    "{name} {args:?}: {stderr}"
+                );
+            }
         }
+        let (code, stdout, stderr) = bench(bin, &["run", "--threads", "2", "--reps", "0"]);
+        assert_eq!(code, Some(2), "{name}: {stdout}\n{stderr}");
+        assert!(stdout.is_empty(), "{name}: {stdout}");
+        let want = format!("{name}: --reps 0 leaves nothing to time");
+        assert!(stderr.trim().starts_with(&want), "{name}: {stderr}");
     }
+}
+
+/// One row of a `tcbench verify` invariance table, by column.
+#[derive(Debug)]
+struct Invariance<'a> {
+    case: &'a str,
+    dtype: &'a str,
+    config: &'a str,
+    layout: &'a str,
+    err: &'a str,
+    status: &'a str,
+}
+
+/// The invariance rows of a `tcbench verify` output: the data lines of the
+/// tables between the header that has `rel err` and the main table. There is
+/// one such table per dtype, f64 then c64.
+fn invariance_rows(stdout: &str) -> Vec<Invariance<'_>> {
+    stdout
+        .lines()
+        .skip_while(|l| !l.contains(" rel err "))
+        .take_while(|l| !l.contains(" vs ttgt "))
+        .filter(|l| l.contains('|') && !l.contains(" rel err "))
+        .map(|l| {
+            let c = cells(l);
+            assert_eq!(c.len(), 6, "one cell per column: {c:?}");
+            Invariance {
+                case: c[0],
+                dtype: c[1],
+                config: c[2],
+                layout: c[3],
+                err: c[4],
+                status: c[5],
+            }
+        })
+        .collect()
+}
+
+/// The cells of the main table of a `tcbench verify` output, whose header has
+/// `vs ttgt`: case, layout, dtype, m, n, k, the planner's algorithm, then the
+/// engines' errors and the status.
+fn main_rows(stdout: &str) -> Vec<Vec<&str>> {
+    stdout
+        .lines()
+        .skip_while(|l| !l.contains(" vs ttgt "))
+        .filter(|l| l.contains('|') && !l.contains(" vs ttgt "))
+        .map(cells)
+        .collect()
+}
+
+/// `tcbench verify --family ij-ik-kj` at the smallest size under `knobs`.
+fn verify_under(knobs: &[(&str, &str)]) -> (Option<i32>, String, String) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_tcbench"));
+    cmd.args([
+        "verify",
+        "--size",
+        "0.001",
+        "--dtype",
+        "f64",
+        "--threads",
+        "1",
+        "--rows",
+        "plan",
+        "--family",
+        "ij-ik-kj",
+    ])
+    .envs(knobs.iter().copied());
+    let out = cmd.output().expect("run");
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn a_table_ends_with_its_last_row() {
+    // A table is the blank line before it, its header, its rule and its rows:
+    // `run` ends with the last row of its last table, and `verify` has one
+    // blank line between its last table and the verdict.
+    let (code, stdout, stderr) = tcbench(&[
+        "run",
+        "--size",
+        "0.001",
+        "--dtype",
+        "f64,c64",
+        "--threads",
+        "1",
+        "--reps",
+        "1",
+        "--prime-ms",
+        "0",
+        "--rows",
+        "plan",
+        "--case",
+        "ij-ik-kj",
+    ]);
+    assert!(code == Some(0), "{stdout}\n{stderr}");
+    let last = stdout.lines().next_back().expect("the ratio table");
+    assert_eq!(cells(last)[0], "MEAN", "{stdout}");
+    assert!(
+        stdout.ends_with('\n') && !stdout.ends_with("\n\n"),
+        "no blank line after the last row: {stdout:?}"
+    );
+    let (code, stdout, stderr) = verify_under(&[]);
+    assert!(code == Some(0), "{stdout}\n{stderr}");
+    assert!(
+        stdout.ends_with("\n\nall comparisons within tolerance\n"),
+        "{stdout:?}"
+    );
+}
+
+#[test]
+fn the_invariance_pass_checks_the_fixture_whatever_the_selection() {
+    // One case that is not the fixture is selected; the fixture is still
+    // proved at every order of `all`, 13 of them, in f64 and c64, under the
+    // planner's configuration and under the packed driver forced.
+    let (code, stdout, stderr) = verify_under(&[]);
+    assert!(code == Some(0), "{stdout}\n{stderr}");
+    let rows = invariance_rows(&stdout);
+    assert_eq!(rows.len(), 52, "13 variants x 2 configurations x 2 dtypes");
+    let mut cells_seen = std::collections::BTreeSet::new();
+    for r in &rows {
+        assert_eq!(r.case, "ijkl-imjn-lnkm", "the fixture, and only it: {r:?}");
+        assert!(matches!(r.dtype, "f64" | "c64"), "{r:?}");
+        assert!(matches!(r.config, "plan" | "packed"), "{r:?}");
+        assert!(r.layout.starts_with("A="), "a variant, not the base: {r:?}");
+        assert_eq!(r.status, "ok", "{r:?}");
+        cells_seen.insert((r.dtype, r.config, r.layout));
+    }
+    assert_eq!(cells_seen.len(), 52, "no cell twice");
+    // The main table holds the selected case only: none of the fixture's
+    // variants is in the run's grid.
+    let main = main_rows(&stdout);
+    assert!(!main.is_empty());
+    assert!(
+        main.iter().all(|c| c[0] == "ij-ik-kj"),
+        "the fixture's variants are in no other table: {main:?}"
+    );
+
+    // A pinned partition leaves one configuration, named `plan`.
+    let (code, stdout, stderr) = verify_under(&[("TCBENCH_PARTITION", "2x2")]);
+    assert!(code == Some(0), "{stdout}\n{stderr}");
+    let rows = invariance_rows(&stdout);
+    assert_eq!(rows.len(), 26, "13 variants x 1 configuration x 2 dtypes");
+    assert!(
+        rows.iter().all(|r| r.config == "plan" && r.status == "ok"),
+        "{rows:?}"
+    );
+
+    // A knob that forces the packed driver without pinning a partition leaves
+    // two, and `plan` is itself on the packed driver: the main table names the
+    // algorithm the planner took for the selected case.
+    let (code, stdout, stderr) = verify_under(&[("TCBENCH_MC", "64")]);
+    assert!(code == Some(0), "{stdout}\n{stderr}");
+    let rows = invariance_rows(&stdout);
+    assert_eq!(rows.len(), 52, "13 variants x 2 configurations x 2 dtypes");
+    assert!(rows.iter().all(|r| r.status == "ok"), "{rows:?}");
+    let plan = rows.iter().filter(|r| r.config == "plan").count();
+    assert_eq!((plan, rows.len() - plan), (26, 26));
+    // Every f64 row of the main table, the known-value one and the selected
+    // case's, names the algorithm the planner took.
+    let main = main_rows(&stdout);
+    assert!(!main.is_empty());
+    assert!(
+        main.iter()
+            .filter(|c| c[2] == "f64")
+            .all(|c| c[6] == "packed"),
+        "{main:?}"
+    );
+}
+
+#[test]
+fn a_cell_that_cannot_be_planned_is_skipped_with_its_reason() {
+    // Two knobs the library refuses together: no plan can be built at all, so
+    // every invariance cell is a skip that names the reason, and the run still
+    // fails, through its own cells in the main table.
+    let (code, stdout, stderr) = verify_under(&[("TCBENCH_MC", "64"), ("TCBENCH_MC_PCT", "50")]);
+    assert_eq!(code, Some(1), "{stdout}\n{stderr}");
+    let rows = invariance_rows(&stdout);
+    assert_eq!(
+        rows.len(),
+        4,
+        "the fixture's base layout under two configurations, in two dtypes: {rows:?}"
+    );
+    for r in &rows {
+        assert_eq!(r.layout, "base", "{r:?}");
+        assert_eq!(r.err, "-", "nothing was compared: {r:?}");
+        assert!(
+            r.status
+                .starts_with("SKIPPED: the base layout does not plan: "),
+            "{r:?}"
+        );
+    }
+    let main = main_rows(&stdout);
+    assert_eq!(main.len(), 3, "{main:?}");
+    assert!(
+        main.iter()
+            .all(|c| c.last().is_some_and(|s| s.starts_with("PLAN ERROR: "))),
+        "{main:?}"
+    );
+    assert!(stdout.contains("comparison(s) FAILED"), "{stdout}");
 }
 
 #[test]

@@ -21,6 +21,15 @@ use crate::corpus::{Layout, Sized};
 /// binary that prints it.
 pub const BIN_NAME: &str = env!("CARGO_BIN_NAME");
 
+/// The refusal of `run --reps 0`, under this binary's name: nothing would be
+/// timed, and priming is skipped for every arm.
+pub fn reps_zero_error() -> String {
+    format!(
+        "{BIN_NAME}: --reps 0 leaves nothing to time and skips priming for every arm; \
+         use `{BIN_NAME} verify` for a correctness pass without timing"
+    )
+}
+
 /// An element type the harness can drive through every engine.
 #[allow(dead_code)] // `REAL_NAME` is not read by any current report
 pub trait BenchElem: Scalar + GemmScalar {

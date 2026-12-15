@@ -226,7 +226,9 @@ struct Roles {
 impl Roles {
     /// `m = C∩A`, `n = C∩B`, `k = A∩B`, and nothing else. A batch index (all
     /// three) or an outer-product axis (one operand) is outside the role
-    /// taxonomy; such a case keeps the base and reverse orders only.
+    /// taxonomy, so such a case has no grouped and no canonical order; the
+    /// reverse order and the interleaved rotations need no roles and are
+    /// declared for it as for any case.
     fn classify(case: &impl CaseAxes) -> Option<Roles> {
         let (c, a, b) = (case.axes_c(), case.axes_a(), case.axes_b());
         let mut labels: Vec<char> = Vec::new();
@@ -409,4 +411,50 @@ pub fn variants(case: &impl CaseAxes, mode: Permute) -> Vec<LayoutOrder> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A case with a batch index: `p` is in all three operands, so it has no
+    /// role and the case is outside the role taxonomy.
+    struct Batched;
+
+    impl CaseAxes for Batched {
+        fn case_name(&self) -> &'static str {
+            "pij-pik-pjk"
+        }
+        fn case_group(&self) -> &'static str {
+            "test"
+        }
+        fn axes_c(&self) -> &'static str {
+            "pij"
+        }
+        fn axes_a(&self) -> &'static str {
+            "pik"
+        }
+        fn axes_b(&self) -> &'static str {
+            "pjk"
+        }
+    }
+
+    #[test]
+    fn a_case_outside_the_roles_keeps_reverse_and_interleaved() {
+        // No grouped and no canonical order, so those families declare the base
+        // alone.
+        for mode in [Permute::Grouped, Permute::Canonical] {
+            let orders = variants(&Batched, mode);
+            assert_eq!(orders.len(), 1, "{}", mode.name());
+            assert!(orders[0].is_base(&Batched));
+        }
+        // The reverse order and the four interleaved rotations need no roles:
+        // with the base, `all` is the six of them.
+        assert_eq!(variants(&Batched, Permute::Reverse).len(), 2);
+        assert_eq!(variants(&Batched, Permute::Interleaved).len(), 5);
+        assert_eq!(variants(&Batched, Permute::All).len(), 6);
+        assert!(variants(&Batched, Permute::All)
+            .iter()
+            .all(|o| o.is_valid(&Batched)));
+    }
 }

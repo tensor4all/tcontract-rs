@@ -34,28 +34,16 @@ pub const ENGINE_ORDER: &[&str] = &[
     "tblis",
 ];
 
+/// The TCCG corpus run. `main` has already refused what the arguments alone
+/// refute — `--reps 0`, a selection that names no case — before a thread pool
+/// was built.
 pub fn run(opts: &Options, exec: &mut Exec<'_>) -> ExitCode {
-    if opts.reps == 0 {
-        let bin = super::BIN_NAME;
-        eprintln!(
-            "{bin}: --reps 0 leaves nothing to time and skips priming for every arm; \
-             use `{bin} verify` for a correctness pass without timing"
-        );
-        return ExitCode::from(2);
-    }
     crate::report::print_environment();
     println!();
 
     let mut results = Results::default();
     let mode = opts.effective_permute();
-    let cases: Vec<Declared> = corpus::declared_cases(mode)
-        .into_iter()
-        .filter(|d| opts.case_selected(d.case.name, &d.id()))
-        .collect();
-    if cases.is_empty() && (!opts.families.is_empty() || opts.case_filter.is_some()) {
-        eprintln!("{}", opts.empty_selection_error());
-        return ExitCode::from(2);
-    }
+    let cases = opts.selected_cases();
 
     // The evidence identity every row carries, and the declared grid the census
     // enumerates. `--rotate-rows` moves execution order only, so the census

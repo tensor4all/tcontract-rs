@@ -134,22 +134,33 @@ screen takes one case at all its layouts. `--permute` is obeyed as given,
 tagged id. A `--family` entry that names no case and no variant the run's
 `--permute` mode declares is refused before a thread pool is built (`run` and
 `verify` exit 2 and name the entry), so a mistyped id beside a valid one cannot
-silently shorten a grid. The same refusal stands in `qcbench` and `zqcbench`,
-whose `--family` entries are case ids.
+silently shorten a grid. A selection that then names no case at all, and
+`run --reps 0`, are refused there too: exit 2, the message on stderr and
+nothing on stdout, no pool built.
+The same refusal stands in `qcbench` and `zqcbench`, whose `--family` entries
+are case ids.
 
 Every `verify` runs a **layout invariance** check beside the known-value GEMM:
 it moves the same logical data from the base layout into each variant's layout,
 runs both, and compares the logical output. Cross-engine agreement alone cannot
 catch a layout/label mismatch (the mismatch is another valid contraction all
-four engines would agree on). The pass runs at a small nominal size (256 bytes)
-on two grids: `ijkl-imjn-lnkm` at every order of `all`, whatever the selection,
-and each other selected case at exactly the non-base variants it declared. Each
-grid is checked under the planner's configuration and again with the packed
-driver forced, since the two can route the same layout differently; a knob that
-forces the packed driver leaves one configuration, named `plan`. The table has a
-`config` column, and a cell that cannot be planned at that size prints
-`SKIPPED` with the reason instead of failing; the cell is still cross-checked at
-the run's size in the table that follows.
+four engines would agree on). The pass runs at a small nominal size (256 bytes),
+in f64 and c64, on two grids: `ijkl-imjn-lnkm` at every order of `all`, whatever
+the selection, and each other selected case at exactly the non-base variants it
+declared. Each grid is checked under the planner's configuration, `plan`, and
+again with the packed driver forced, `packed`, since the two can route the same
+layout differently. The forced configuration is the planner's plus a default
+grid partition, so the two are one configuration, named `plan`, when the knobs
+already pin a partition (`TCBENCH_PARTITION=<m>x<n>`); a knob that forces the
+packed driver without pinning one (`TCBENCH_MC`, `TCBENCH_WRITEBACK`, ...)
+leaves two, both on the packed driver and differing only in the partition, and
+`plan` is then the planner's configuration as the knobs make it. The table has a
+`config` column. A cell that cannot be planned at that size prints `SKIPPED`
+with the reason instead of failing; it is cross-checked at the run's size in the
+table that follows only when the run's grid holds that variant. Every variant
+the run declares is there; a fixture variant is only when the selection declares
+it, and nothing else checks the fixture's base layout when the fixture is not
+selected.
 
 Author-level pilot (not the fixed protocol in `run.sh`; no suite is needed):
 

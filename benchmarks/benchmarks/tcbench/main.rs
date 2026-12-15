@@ -45,13 +45,13 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     let opts = Options::parse(&args[2.min(args.len())..]);
-    // A `--family` entry that names no declared case must not leave a shorter
-    // grid measuring successfully, so it is refused before a pool is built.
-    if matches!(cmd, "run" | "verify") {
-        if let Some(msg) = opts.unmatched_family_error() {
-            eprintln!("{msg}");
-            return ExitCode::from(2);
-        }
+    // What the arguments alone refute is refused here, before a thread pool is
+    // built and before anything is printed: a `--family` entry that names no
+    // declared case must not leave a shorter grid measuring successfully, an
+    // empty selection and `--reps 0` must not build a pool for nothing.
+    if let Some(msg) = opts.argument_error(cmd) {
+        eprintln!("{msg}");
+        return ExitCode::from(2);
     }
 
     // Vendor thread pools are created by `configure_threads`, and they must
@@ -396,16 +396,46 @@ impl Options {
         })
     }
 
-    /// The error for a selection that names no declared case at all. Every
-    /// `--family` entry has been checked against the declaration by then, so
-    /// what is left is `--case` removing every case the entries named.
-    pub fn empty_selection_error(&self) -> String {
-        format!(
-            "tcbench: --family/--case selects no declared case; name a case, a case@tag \
-             variant that permute={} declares, or, with --permute <mode>, a case for all \
-             its variants",
-            self.effective_permute().name()
-        )
+    /// The declared cases the selection keeps, in the grid's order: the list
+    /// `run` and `verify` work on.
+    pub fn selected_cases(&self) -> Vec<corpus::Declared> {
+        corpus::declared_cases(self.effective_permute())
+            .into_iter()
+            .filter(|d| self.case_selected(d.case.name, &d.id()))
+            .collect()
+    }
+
+    /// The error for a selection that names no declared case at all; `None`
+    /// when the selection has a case, or asked for none. Every `--family` entry
+    /// has been checked against the declaration by then, so what is left is
+    /// `--case` removing every case the entries named.
+    pub fn empty_selection_error(&self) -> Option<String> {
+        let asked = !self.families.is_empty() || self.case_filter.is_some();
+        (asked && self.selected_cases().is_empty()).then(|| {
+            format!(
+                "tcbench: --family/--case selects no declared case; name a case, a case@tag \
+                 variant that permute={} declares, or, with --permute <mode>, a case for all \
+                 its variants",
+                self.effective_permute().name()
+            )
+        })
+    }
+
+    /// Why `cmd` must not start, when the arguments alone say so; `None` when
+    /// it may. `main` asks before a thread pool is built and before anything
+    /// is printed. `info` selects nothing and is never refused. In this order: a `--family` entry that names no declared case, then
+    /// `run --reps 0`, then a selection that names no case.
+    pub fn argument_error(&self, cmd: &str) -> Option<String> {
+        if !matches!(cmd, "run" | "verify") {
+            return None;
+        }
+        if let Some(msg) = self.unmatched_family_error() {
+            return Some(msg);
+        }
+        if cmd == "run" && self.reps == 0 {
+            return Some(engines::reps_zero_error());
+        }
+        self.empty_selection_error()
     }
 
     /// The families a run expands: what `--permute` gave, `none` included.
@@ -461,20 +491,13 @@ mod tests {
         Options::parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
     }
 
-    /// The declared grid a run or a `verify` selects, built the way they build it.
-    fn selected(o: &Options) -> Vec<corpus::Declared> {
-        corpus::declared_cases(o.effective_permute())
-            .into_iter()
-            .filter(|d| o.case_selected(d.case.name, &d.id()))
-            .collect()
-    }
-
-    /// The ids of [`selected`], in grid order.
+    /// The ids of the selected grid ([`Options::selected_cases`]), in grid
+    /// order.
     fn selected_ids(o: &Options) -> Vec<String> {
-        selected(o).into_iter().map(|d| d.id()).collect()
+        o.selected_cases().into_iter().map(|d| d.id()).collect()
     }
 
-    /// The ids of [`selected`] as a set, when cases of more than one group
+    /// The ids of [`selected_ids`] as a set, when cases of more than one group
     /// are named and the corpus order is not what is under test.
     fn selected_set(o: &Options) -> Vec<String> {
         let mut ids = selected_ids(o);
@@ -517,7 +540,7 @@ mod tests {
             let mode = corpus::Permute::parse(name).expect("a declared mode");
             let o = opts(&["--permute", mode.name(), "--family", "ij-ik-kj"]);
             assert_eq!(o.effective_permute(), mode);
-            let grid = selected(&o);
+            let grid = o.selected_cases();
             assert_eq!(
                 grid.len(),
                 variant_count("ij-ik-kj", mode),
@@ -617,13 +640,79 @@ mod tests {
         // A family the `--case` substring then removes is the documented
         // intersection, not an unknown id: the empty grid is what gets refused.
         let o = opts(&["--family", "ij-ik-kj", "--case", "abrs"]);
-        assert!(selected(&o).is_empty());
+        assert!(o.selected_cases().is_empty());
         assert!(o.unmatched_family_error().is_none());
-        let msg = o.empty_selection_error();
+        let msg = o
+            .empty_selection_error()
+            .expect("the empty grid is refused");
         assert!(
             msg.starts_with("tcbench: --family/--case selects no declared case"),
             "{msg}"
         );
+    }
+
+    #[test]
+    fn an_empty_selection_and_reps_zero_are_argument_errors() {
+        // `--case` that removes every case: refused for `run` and `verify`.
+        let o = opts(&["--case", "no-such-case"]);
+        assert!(o.selected_cases().is_empty());
+        for cmd in ["run", "verify"] {
+            let msg = o
+                .argument_error(cmd)
+                .unwrap_or_else(|| panic!("{cmd} refuses the empty selection"));
+            assert!(
+                msg.starts_with(
+                    "tcbench: --family/--case selects no declared case; name a case, a case@tag"
+                ),
+                "{cmd}: {msg}"
+            );
+        }
+        // Nothing asked for is the whole grid, never an error; a selection with
+        // a case is fine.
+        for args in [&[] as &[&str], &["--family", "ij-ik-kj"] as &[&str]] {
+            let o = opts(args);
+            assert!(o.empty_selection_error().is_none(), "{args:?}");
+            assert!(!o.selected_cases().is_empty(), "{args:?}");
+        }
+        // `--reps 0` refuses `run`, under the binary's name, and not `verify`,
+        // which does not time.
+        let o = opts(&["--reps", "0"]);
+        let msg = o.argument_error("run").expect("`run --reps 0` is refused");
+        assert!(
+            msg.starts_with("tcbench: --reps 0 leaves nothing to time"),
+            "{msg}"
+        );
+        assert!(o.argument_error("verify").is_none());
+        // The order when more than one applies: the unmatched entry first, as
+        // before; then `--reps 0`; the empty selection last.
+        let o = opts(&["--reps", "0", "--family", "ij-ik-jk"]);
+        assert!(
+            o.argument_error("run")
+                .unwrap()
+                .starts_with("tcbench: --family names no declared case"),
+            "the unmatched entry is named before --reps 0"
+        );
+        let o = opts(&["--reps", "0", "--case", "no-such-case"]);
+        let msg = o
+            .argument_error("run")
+            .expect("`run --reps 0` with nothing selected is refused");
+        assert!(
+            msg.contains("--reps 0"),
+            "`--reps 0` is named before the empty selection: {msg}"
+        );
+        assert!(o
+            .argument_error("verify")
+            .unwrap()
+            .starts_with("tcbench: --family/--case selects no declared case"));
+        // `info` selects nothing, so it is never refused.
+        for args in [
+            &["--case", "no-such-case"][..],
+            &["--family", "ij-ik-jk"][..],
+            &["--reps", "0"][..],
+        ] {
+            assert!(opts(args).argument_error("info").is_none(), "{args:?}");
+            assert!(opts(args).argument_error("help").is_none(), "{args:?}");
+        }
     }
 
     /// A timed row of `gflops` for `engine` on the cell `id`.

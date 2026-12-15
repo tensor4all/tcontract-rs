@@ -24,18 +24,13 @@ use crate::corpus::{self, Declared, Sized};
 use crate::report::Table;
 use crate::Options;
 
+/// The TCCG corpus verify. `main` has already refused a selection that names
+/// no case, before a thread pool was built.
 pub fn run(opts: &Options, exec: &mut Exec<'_>) -> ExitCode {
     crate::report::print_environment();
 
     let mode = opts.effective_permute();
-    let cases: Vec<Declared> = corpus::declared_cases(mode)
-        .into_iter()
-        .filter(|d| opts.case_selected(d.case.name, &d.id()))
-        .collect();
-    if cases.is_empty() && (!opts.families.is_empty() || opts.case_filter.is_some()) {
-        eprintln!("{}", opts.empty_selection_error());
-        return ExitCode::from(2);
-    }
+    let cases = opts.selected_cases();
 
     // The census covers `verify` as well as `run`: the same declared grid, in
     // the run's execution order. A cell the check reached is `ok`; a cell it
@@ -76,8 +71,9 @@ pub fn run(opts: &Options, exec: &mut Exec<'_>) -> ExitCode {
     // contraction: a layout/label mismatch is another valid contraction every
     // engine agrees on. The invariance pass moves the same logical tensor into
     // the variant's layout and compares the logical output.
-    failures += check_layout_invariance::<f64>(exec, &cases);
-    failures += check_layout_invariance::<Complex<f64>>(exec, &cases);
+    let mut invariance_printed = false;
+    failures += check_layout_invariance::<f64>(exec, &cases, &mut invariance_printed);
+    failures += check_layout_invariance::<Complex<f64>>(exec, &cases, &mut invariance_printed);
 
     for case in &cases {
         let s = corpus::size_variant(&case.case, opts.tensor_bytes(), opts.stress, &case.order);
@@ -97,6 +93,11 @@ pub fn run(opts: &Options, exec: &mut Exec<'_>) -> ExitCode {
         }
     }
 
+    // A table ends with its last row; the blank line between two tables is
+    // printed by the one that follows.
+    if invariance_printed {
+        println!();
+    }
     t.print();
     for path in [opts.csv.as_ref(), opts.census_csv.as_ref()]
         .into_iter()
@@ -241,9 +242,13 @@ fn invariance_skip(
 /// `orders`, run the plan each `config` builds on both, and compare the logical
 /// outputs. Returns the rows that disagreed.
 ///
-/// A plan that cannot be built at this size leaves nothing to compare; the cell
-/// is still cross-checked at the run's size, so that row is a skip with its
-/// reason. The base order among `orders` is not a variant and is not checked.
+/// A plan that cannot be built at this size leaves nothing to compare, so that
+/// row is a skip with its reason and not a failure. It is checked again, at the
+/// run's size, in the table that follows only when the run's grid holds that
+/// variant: every variant the run declares is there; a fixture variant is only
+/// when the selection declares it, and nothing else checks the fixture's base
+/// layout when the fixture is not selected. The base order among `orders` is
+/// not a variant and is not checked.
 fn prove_layout_invariance<'a, T, I>(
     exec: &mut Exec<'_>,
     case: &corpus::Case,
@@ -334,10 +339,22 @@ where
 /// library result.
 ///
 /// The grid is every order of [`LAYOUT_INVARIANCE_CASE`] plus every non-base
-/// variant the run declares, each under the planner's own configuration and
-/// under the packed driver forced, since the two can take different routes
-/// into the same layout.
-fn check_layout_invariance<T: BenchElem>(exec: &mut Exec<'_>, cases: &[Declared]) -> usize {
+/// variant the run declares, each under the planner's own configuration
+/// (`plan`) and under the packed driver forced (`packed`), since the two can
+/// take different routes into the same layout.
+///
+/// The forced configuration is the planner's plus a default grid partition, so
+/// the two are one configuration, `plan`, exactly when the knobs already pin a
+/// partition (`TCBENCH_PARTITION=<m>x<n>`). A knob that forces the packed
+/// driver without pinning one (`TCBENCH_MC`, `TCBENCH_WRITEBACK`, ...) leaves
+/// two: both take the packed driver and differ only in the partition, and
+/// `plan` is then the planner's configuration as the knobs make it. `printed`
+/// is set when a table was written.
+fn check_layout_invariance<T: BenchElem>(
+    exec: &mut Exec<'_>,
+    cases: &[Declared],
+    printed: &mut bool,
+) -> usize {
     let knobs = crate::knobs::get();
     let planner = knobs.config();
     let packed = knobs.packed_config();
@@ -378,6 +395,8 @@ fn check_layout_invariance<T: BenchElem>(exec: &mut Exec<'_>, cases: &[Declared]
         any = true;
     }
     if any {
+        // The blank line before the table; the table ends with its last row.
+        *printed = true;
         println!();
         t.print();
     }

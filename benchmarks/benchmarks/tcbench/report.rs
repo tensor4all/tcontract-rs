@@ -609,13 +609,17 @@ impl Table {
     pub fn row(&mut self, cells: Vec<String>) {
         self.rows.push(cells);
     }
+    /// Write the table to standard output and nothing after it: the last line
+    /// is the last row. A blank line before the table that follows is printed
+    /// by whoever prints that next thing.
     pub fn print(&self) {
-        println!("{}", self.render());
+        print!("{}", self.render());
     }
     /// The table as [`Table::print`] writes it: the header, a rule, then one
-    /// line per row. Cells line up by position, so a row shorter than the
-    /// header leaves its last columns blank, and what a cell means depends on
-    /// the row having one cell per column.
+    /// line per row, each ended by a newline, and nothing after the last. Cells
+    /// line up by position, so a row shorter than the header leaves its last
+    /// columns blank, and what a cell means depends on the row having one cell
+    /// per column.
     pub fn render(&self) -> String {
         let ncol = self.headers.len();
         let mut w: Vec<usize> = self.headers.iter().map(|h| h.len()).collect();

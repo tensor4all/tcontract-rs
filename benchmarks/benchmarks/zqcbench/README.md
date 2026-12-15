@@ -128,6 +128,8 @@ contractions. Timed runs also compare each later engine with the first engine's
 full output and fail on `MISMATCH`. A `--family` entry that names no case of
 this corpus stops `run` and `verify` with exit 2 before anything is measured,
 naming the entry, so a mistyped id beside a valid one cannot shorten the grid.
+A selection that then names no case, and `run --reps 0`, are refused at the
+same point, before a thread pool is built.
 The known-value self-check runs on a
 dedicated 12-MAC fixture (`2x2 . 2x3 -> 2x3`, `m=2, n=3, k=2`), not on a corpus
 family: `size_case` answers the shared verifier's nonzero nominal-size request
