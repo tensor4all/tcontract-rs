@@ -27,6 +27,25 @@ struct Raw {
     anchor_bundle: RawBundle,
     coverage: RawCoverage,
     momentum: RawMomentum,
+    #[serde(default)]
+    recordings: RawRecordings,
+}
+
+/// The recordings' k-point bookkeeping, which says what a canonical call's
+/// external momentum is.
+#[derive(Deserialize, Default)]
+struct RawRecordings {
+    #[serde(default)]
+    pyscf: BTreeMap<String, RawPyscfRecording>,
+}
+
+#[derive(Deserialize)]
+struct RawPyscfRecording {
+    #[serde(default)]
+    reference_system: Option<String>,
+    /// The k-point indices the recorder kept; `None` where it kept none.
+    #[serde(default)]
+    kptij: Option<Vec<i64>>,
 }
 
 #[derive(Deserialize)]
@@ -319,7 +338,15 @@ pub(super) fn parse(text: &str) -> Result<SeedManifest, SeedError> {
     let rows: Vec<Row> = raw
         .rows
         .iter()
-        .map(|row| row_of(row, &tensors, &systems, &mut problems))
+        .map(|row| {
+            row_of(
+                row,
+                &tensors,
+                &systems,
+                &raw.recordings.pyscf,
+                &mut problems,
+            )
+        })
         .collect();
     let names: BTreeSet<String> = rows.iter().map(Row::name).collect();
     if names.len() != rows.len() {
@@ -609,10 +636,67 @@ fn tensor_of(id: &str, raw: &RawTensor, file: &Raw, problems: &mut Vec<String>) 
     }
 }
 
+/// What a row's canonical call's external momentum is, read off what was
+/// recorded -- the corpus's `registry.external_momentum`.  A Rule 2A row's
+/// realization states it.  A row without a recorded site, or one whose
+/// recording is not periodic (the reference system of its PySCF recording
+/// entry; a Dirac run keeps no k-point index), has none to record.  Where
+/// the recorder kept k-point indices (`kptij`), the site's tag carries them
+/// (`recorded_site_tag`, the tag's digits are the kept list) or is only a
+/// call number (`recorded_kptij`).  Where it kept none, a call made once
+/// over the whole array has none to record, and one made several times is
+/// a fixed representative of a momentum nothing records.
+fn external_momentum_of(
+    row: &RawRow,
+    tag: Option<&str>,
+    recordings: &BTreeMap<String, RawPyscfRecording>,
+) -> ExternalMomentum {
+    if row.realization.is_some() {
+        return ExternalMomentum::RealizationMetadata;
+    }
+    let Some(site) = row.recording.sites.first() else {
+        return ExternalMomentum::NotApplicable;
+    };
+    let recording = site
+        .recording
+        .as_deref()
+        .and_then(|name| recordings.get(name));
+    let periodic = recording.is_some_and(|rec| rec.reference_system.as_deref() == Some("periodic"));
+    let Some(tag) = tag else {
+        return ExternalMomentum::NotApplicable;
+    };
+    if !periodic {
+        return ExternalMomentum::NotApplicable;
+    }
+    let kept: Vec<i64> = recording
+        .and_then(|rec| rec.kptij.clone())
+        .unwrap_or_default();
+    if !kept.is_empty() {
+        let named: Vec<i64> = if tag.starts_with('k') {
+            tag.split(|c: char| !c.is_ascii_digit())
+                .filter(|run| !run.is_empty())
+                .filter_map(|run| run.parse().ok())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if named == kept {
+            ExternalMomentum::RecordedSiteTag
+        } else {
+            ExternalMomentum::RecordedKptij
+        }
+    } else if row.calls == 1 {
+        ExternalMomentum::NotApplicable
+    } else {
+        ExternalMomentum::UnknownFixedRepresentative
+    }
+}
+
 fn row_of(
     raw: &RawRow,
     tensors: &BTreeMap<String, Tensor>,
     systems: &BTreeMap<String, BTreeMap<String, u64>>,
+    recordings: &BTreeMap<String, RawPyscfRecording>,
     problems: &mut Vec<String>,
 ) -> Row {
     let name = raw.name();
@@ -719,15 +803,17 @@ fn row_of(
             problems.push(format!("{name}: retired site {index} says no reason"));
         }
     }
-    let expected_momentum = if raw.corpus == "pbc_r_ri_bse_corpus" && raw.case == "response.static"
-    {
+    // The two rows whose call is made several times with nothing recorded
+    // are required outright; every other row's momentum is read off its
+    // recording by the corpus's rule.
+    let unknown_by_name = matches!(
+        (raw.corpus.as_str(), raw.case.as_str()),
+        ("pbc_r_ri_bse_corpus", "response.static") | ("pbc_r_ri_gw_corpus", "screened.left")
+    );
+    let expected_momentum = if unknown_by_name {
         ExternalMomentum::UnknownFixedRepresentative
-    } else if raw.realization.is_some() {
-        ExternalMomentum::RealizationMetadata
-    } else if canonical_tag.is_some() {
-        ExternalMomentum::RecordedSiteTag
     } else {
-        ExternalMomentum::NotApplicable
+        external_momentum_of(raw, canonical_tag, recordings)
     };
     if raw.canonical_call.external_momentum != expected_momentum {
         problems.push(format!(

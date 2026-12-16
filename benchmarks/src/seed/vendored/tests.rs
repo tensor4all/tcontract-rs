@@ -26,7 +26,7 @@ fn the_vendored_files_are_the_pinned_ones() {
         [
             (
                 "zqcbench_seed_manifest.json",
-                "b3c2e51e4afc499e8dca4d53284e2b9335765ca74da803e0108b3cc0da2445d9"
+                "40004c98a54ab9915883dac759c8104b0fb7b160f7837b014f3e82907c9820ae"
             ),
             (
                 "golden_generator.json",

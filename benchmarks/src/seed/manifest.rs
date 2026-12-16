@@ -479,6 +479,9 @@ impl Selection {
 pub enum ExternalMomentum {
     /// The sole recorded site's tag carries the momentum.
     RecordedSiteTag,
+    /// The recorder kept the k-point indices (`kptij`) and the site's tag
+    /// is only a call number.
+    RecordedKptij,
     /// A Rule 2A realization states the call's momentum metadata.
     RealizationMetadata,
     /// The recorder kept call sites without their q index; no q is claimed.
@@ -492,6 +495,7 @@ impl ExternalMomentum {
     pub fn name(self) -> &'static str {
         match self {
             ExternalMomentum::RecordedSiteTag => "recorded_site_tag",
+            ExternalMomentum::RecordedKptij => "recorded_kptij",
             ExternalMomentum::RealizationMetadata => "realization_metadata",
             ExternalMomentum::UnknownFixedRepresentative => "unknown_fixed_representative",
             ExternalMomentum::NotApplicable => "not_applicable",
@@ -1074,8 +1078,10 @@ impl SeedManifest {
     /// realization, 12 of them realized and 2 stated only, on a reference
     /// mesh of 27 k-points.  Every row is one canonical call: 40 site-less,
     /// 27 with one recorded site, 3 with a lexicographically chosen site;
-    /// the three retired sites are provenance only, and response.static's
-    /// external momentum is unknown_fixed_representative.
+    /// the three retired sites are provenance only; response.static's and
+    /// the GW screened.left's external momentum is
+    /// unknown_fixed_representative, and the GW sigma.contract's and
+    /// sigma.green's is recorded_kptij.
     pub fn check_accepted(&self) -> Result<(), String> {
         let rows = |test: fn(&Row) -> bool| self.rows.iter().filter(|row| test(row)).count();
         let anchors = rows(|row| row.anchor.eligible);
@@ -1154,7 +1160,12 @@ impl SeedManifest {
                     row.canonical_call.external_momentum
                         == ExternalMomentum::UnknownFixedRepresentative
                 }),
-                1,
+                2,
+            ),
+            (
+                "recorded kptij",
+                rows(|row| row.canonical_call.external_momentum == ExternalMomentum::RecordedKptij),
+                2,
             ),
             (
                 "retired sites",

@@ -113,7 +113,7 @@ independence at other extents, on other hosts, or for the other 51 tier-1 rows.
 ## Provenance and remaining work
 
 The seed implementation is a port of `corpus/seed_generator/` at corpus commit
-`41d5a13f…` (MIT, copyright 2026 Ning-Yuan Chen); see `docs/provenance.md` for
+`576d0783…` (MIT, copyright 2026 Ning-Yuan Chen); see `docs/provenance.md` for
 its license and translation map.
 Historical notes and measurements are in `docs/worklogs/`.
 

@@ -9,7 +9,8 @@
 > target: what is left is listed under Follow-ups. The corpus package
 > (`tcontract-qcbench`, commit `1b629338cff4…`) is read-only throughout and
 > stated no license at the time; MIT was added on 2026-12-15 at commit
-> `41d5a13f` (originally `33e5717f` before the history cleanup), and
+> `400a8d1` of the pull request's rebased history (`41d5a13f` before the
+> rebase, `33e5717f` before the history cleanup), and
 > `docs/provenance.md` records it.
 
 ## What landed
@@ -223,10 +224,12 @@ what needs no large memory, the recording host (rustc 1.99.1, AMD EPYC 9575F,
 - **Away from the reference extents**, timing is unverified by design; the
   L2 path is exercised for shape and layout only.
 - **License.** At the time the corpus repository stated none; MIT was added
-  on 2026-12-15 at commit `41d5a13f` (originally `33e5717f` before the
-  history cleanup; root `LICENSE`, copyright 2026 Ning-Yuan Chen), covering
-  the seed generator, seed manifest, golden fixture, `call_realizations.json`
-  and related seed data.
+  on 2026-12-15 at commit `400a8d1` of the pull request's rebased history
+  (`41d5a13f` before the rebase, `33e5717f` before the history cleanup; root
+  `LICENSE`, copyright 2026 Ning-Yuan Chen), at first covering the seed
+  generator, seed manifest, golden fixture, `call_realizations.json`
+  and related seed data, and at `576d078` every file of the repository
+  unless a file says otherwise.
 - **Campaign wiring** as for the fixed-extent families (plan §7.2). Before
   the exclusive run, read the TBLIS prefix's `PROVENANCE` for its `config`
   (the prefix used here reports `skx`).

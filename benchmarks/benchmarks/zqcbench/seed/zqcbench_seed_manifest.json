@@ -12,7 +12,7 @@
   "away_from_reference_extents": "value-independent timing (plan 1.4) was measured at the reference extents only: seeded-versus-real timing at other extents is unverified",
   "denormal": "every drawn modulus below 2**-511 is an exact zero; every generated component is zero or a normal number: none is denormal, inf or NaN",
   "recording_status": "rows[].recording.status: \"exact_reference\", recorded at the reference extents; \"other_extents_only\", not recorded there and every operand scope declared from recordings of the same binary at other extents; \"none\", not recorded there and no such recording behind the scopes.  The seed probe's inventory.py counts one row as recorded at other extents: it matches a row by corpus and equation string, and Rule 2A changed the equations of the 14 pbc_rccsd and pbc_rccsd_t rows",
-  "canonical_call": "one row is one equation and one executable binary call, at its canonical recorded site: the lexicographically smallest recorded tag (rows[].canonical_call.selection). rows[].retired_sites names the other recorded sites with their recording and the reason; they are historical evidence only, never active recording.sites, tensors, anchor files or generation work. response.static's recorder did not keep the q index, so its external_momentum is unknown_fixed_representative and no q value is claimed. rows[].calls and rows[].unrecorded_sites are the application's outer-loop provenance: they count how often the route makes the call and are never enumerated by generation, verify or run",
+  "canonical_call": "one row is one equation and one executable binary call, at its canonical recorded site: the lexicographically smallest recorded tag (rows[].canonical_call.selection). rows[].retired_sites names the other recorded sites with their recording and the reason; they are historical evidence only, never active recording.sites, tensors, anchor files or generation work. rows[].canonical_call.external_momentum says what the call's outer momentum is, read off the recordings: not_applicable where there is none to record (a molecular row, a site-less row, or a periodic binary called once over the whole array); recorded_site_tag where the tag carries the k-point indices; recorded_kptij where the recording's kptij carries them and the tag is a call number; unknown_fixed_representative where a call made several times has none recorded (response.static, whose recorder kept no q index, and the GW screened.left): no value is claimed; realization_metadata for a Rule 2A row. rows[].calls and rows[].unrecorded_sites are the application's outer-loop provenance: they count how often the route makes the call and are never enumerated by generation, verify or run",
   "realization": "rows[].realization: how one call of a periodic CCSD or (T) row is made from its tensors under Rule 2A, as the route makes it.  A parent tensor carries every momentum axis the route indexes its quantity by (domain nk) before its block axes and is generated over all of them with its declared scope; a call takes a slice at its channel, a sector gathered through kconserv of the reference mesh (momentum.kconserv), the whole array, or one block.  The calls the route makes around it are the call's metadata and rows[].calls, never an axis of a tensor.  status \"realized\" was checked call by call against the route at small extents (call_realizations.json); status \"plan_only\" states its call sites in the same words, checked the same way, and is never generated"
  },
  "generator": {
@@ -48,7 +48,7 @@
     "o": 50,
     "v": 302
    },
-   "recorded": false
+   "recorded": true
   },
   "periodic": {
    "extents": {
@@ -58,7 +58,7 @@
     "o": 4,
     "v": 54
    },
-   "recorded": false
+   "recorded": true
   },
   "pyscf_spatial": {
    "extents": {
@@ -85,7 +85,7 @@
     "o": 50,
     "v": 302
    },
-   "recorded": false
+   "recorded": true
   }
  },
  "quantile_levels": [
@@ -32690,7 +32690,7 @@
    "canonical_call": {
     "site": "",
     "selection": "sole_recorded_site",
-    "external_momentum": "recorded_site_tag"
+    "external_momentum": "not_applicable"
    },
    "away_from_reference_extents": "unverified",
    "note": null,
@@ -32749,7 +32749,7 @@
    "canonical_call": {
     "site": "",
     "selection": "sole_recorded_site",
-    "external_momentum": "recorded_site_tag"
+    "external_momentum": "not_applicable"
    },
    "away_from_reference_extents": "unverified",
    "note": null,
@@ -32805,7 +32805,7 @@
    "canonical_call": {
     "site": "",
     "selection": "sole_recorded_site",
-    "external_momentum": "recorded_site_tag"
+    "external_momentum": "not_applicable"
    },
    "away_from_reference_extents": "unverified",
    "note": null,
@@ -33197,7 +33197,7 @@
    "canonical_call": {
     "site": "",
     "selection": "sole_recorded_site",
-    "external_momentum": "recorded_site_tag"
+    "external_momentum": "not_applicable"
    },
    "away_from_reference_extents": "unverified",
    "note": "A and B are one array and its conjugate",
@@ -33256,7 +33256,7 @@
    "canonical_call": {
     "site": "",
     "selection": "sole_recorded_site",
-    "external_momentum": "recorded_site_tag"
+    "external_momentum": "not_applicable"
    },
    "away_from_reference_extents": "unverified",
    "note": null,
@@ -33453,7 +33453,7 @@
    "canonical_call": {
     "site": "call001",
     "selection": "sole_recorded_site",
-    "external_momentum": "recorded_site_tag"
+    "external_momentum": "unknown_fixed_representative"
    },
    "away_from_reference_extents": "unverified",
    "note": null,
@@ -33518,7 +33518,7 @@
    "canonical_call": {
     "site": "call001",
     "selection": "sole_recorded_site",
-    "external_momentum": "recorded_site_tag"
+    "external_momentum": "recorded_kptij"
    },
    "away_from_reference_extents": "unverified",
    "note": null,
@@ -33583,7 +33583,7 @@
    "canonical_call": {
     "site": "call001",
     "selection": "sole_recorded_site",
-    "external_momentum": "recorded_site_tag"
+    "external_momentum": "recorded_kptij"
    },
    "away_from_reference_extents": "unverified",
    "note": null,
@@ -35261,7 +35261,7 @@
    "canonical_call": {
     "site": "",
     "selection": "sole_recorded_site",
-    "external_momentum": "recorded_site_tag"
+    "external_momentum": "not_applicable"
    },
    "away_from_reference_extents": "unverified",
    "note": null,
@@ -35320,7 +35320,7 @@
    "canonical_call": {
     "site": "",
     "selection": "sole_recorded_site",
-    "external_momentum": "recorded_site_tag"
+    "external_momentum": "not_applicable"
    },
    "away_from_reference_extents": "unverified",
    "note": "A and B are one array and its conjugate",
@@ -35379,7 +35379,7 @@
    "canonical_call": {
     "site": "",
     "selection": "sole_recorded_site",
-    "external_momentum": "recorded_site_tag"
+    "external_momentum": "not_applicable"
    },
    "away_from_reference_extents": "unverified",
    "note": null,
@@ -35438,7 +35438,7 @@
    "canonical_call": {
     "site": "",
     "selection": "sole_recorded_site",
-    "external_momentum": "recorded_site_tag"
+    "external_momentum": "not_applicable"
    },
    "away_from_reference_extents": "unverified",
    "note": null,
@@ -35497,7 +35497,7 @@
    "canonical_call": {
     "site": "",
     "selection": "sole_recorded_site",
-    "external_momentum": "recorded_site_tag"
+    "external_momentum": "not_applicable"
    },
    "away_from_reference_extents": "unverified",
    "note": null,
@@ -35671,7 +35671,7 @@
    "canonical_call": {
     "site": "",
     "selection": "sole_recorded_site",
-    "external_momentum": "recorded_site_tag"
+    "external_momentum": "not_applicable"
    },
    "away_from_reference_extents": "unverified",
    "note": null,
@@ -35733,7 +35733,7 @@
    "canonical_call": {
     "site": "",
     "selection": "sole_recorded_site",
-    "external_momentum": "recorded_site_tag"
+    "external_momentum": "not_applicable"
    },
    "away_from_reference_extents": "unverified",
    "note": null,
@@ -35795,7 +35795,7 @@
    "canonical_call": {
     "site": "",
     "selection": "sole_recorded_site",
-    "external_momentum": "recorded_site_tag"
+    "external_momentum": "not_applicable"
    },
    "away_from_reference_extents": "unverified",
    "note": null,
@@ -35857,7 +35857,7 @@
    "canonical_call": {
     "site": "",
     "selection": "sole_recorded_site",
-    "external_momentum": "recorded_site_tag"
+    "external_momentum": "not_applicable"
    },
    "away_from_reference_extents": "unverified",
    "note": null,
@@ -35919,7 +35919,7 @@
    "canonical_call": {
     "site": "",
     "selection": "sole_recorded_site",
-    "external_momentum": "recorded_site_tag"
+    "external_momentum": "not_applicable"
    },
    "away_from_reference_extents": "unverified",
    "note": null,
@@ -35981,7 +35981,7 @@
    "canonical_call": {
     "site": "",
     "selection": "sole_recorded_site",
-    "external_momentum": "recorded_site_tag"
+    "external_momentum": "not_applicable"
    },
    "away_from_reference_extents": "unverified",
    "note": null,
@@ -36040,7 +36040,7 @@
    "canonical_call": {
     "site": "",
     "selection": "sole_recorded_site",
-    "external_momentum": "recorded_site_tag"
+    "external_momentum": "not_applicable"
    },
    "away_from_reference_extents": "unverified",
    "note": "same equation string for both operands but two different tensors: tau and the <ij||ab> integral",
@@ -36102,7 +36102,7 @@
    "canonical_call": {
     "site": "",
     "selection": "sole_recorded_site",
-    "external_momentum": "recorded_site_tag"
+    "external_momentum": "not_applicable"
    },
    "away_from_reference_extents": "unverified",
    "note": "both operands are the T1 array",
@@ -36164,7 +36164,7 @@
    "canonical_call": {
     "site": "",
     "selection": "sole_recorded_site",
-    "external_momentum": "recorded_site_tag"
+    "external_momentum": "not_applicable"
    },
    "away_from_reference_extents": "unverified",
    "note": null,
@@ -38247,7 +38247,7 @@
     "dtype": "complex128",
     "bytes": 1982464,
     "layout": "C (row-major, label order), little-endian",
-    "sha256": "81fb82e2d392024186ffe89f8fb5a0e16e8d780a5d1e7b6376f6f2f090b46980",
+    "sha256": "d09dd1031d9c72d64745de6f35246cf7f8d64ac43fedc2f2b2389f6a139cfcc8",
     "derived": "recorded as the output of ghf_ri@c2h3br.001"
    }
   ],
@@ -38298,10 +38298,11 @@
    "sole_recorded_site": 27
   },
   "canonical_call_external_momentum": {
-   "not_applicable": 26,
+   "not_applicable": 45,
    "realization_metadata": 14,
-   "recorded_site_tag": 29,
-   "unknown_fixed_representative": 1
+   "recorded_kptij": 2,
+   "recorded_site_tag": 7,
+   "unknown_fixed_representative": 2
   },
   "retired_sites": 3
  }

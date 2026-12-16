@@ -7,7 +7,10 @@ results remain unchanged evidence and are not an active compatibility path.
 
 ## Canonical call
 
-The corpus baseline is `9d29023726bb5575e945a67b944e5d7b5a5355ab`: 121 tensors
+The corpus baseline is `576d0783fa351fb7ea7a4fc6e3b8ac665b23d1fd`, the head of
+the corpus's `zqcbench-canonical-call` pull request (a history rebased onto
+its `main`; the canonical-call commit is `b829954…`, `9d29023…` before the
+history cleanup): 121 tensors
 and an anchor bundle of 37 files, 159,054,256 bytes. One row is one equation
 and one executable binary call. A recording that holds parallel sites of the
 same equation contributes only its lexicographically smallest recorded tag as
@@ -18,14 +21,24 @@ anchor files or generation work. The three choices are
 `pbc_r_ri_bse_corpus/response.static` (`call001`, q
 `unknown_fixed_representative`) and `pbc_r_ri_bse_corpus/screened.left`
 (`k0`). The six alternate tensors are not in the manifest.
+What each canonical call's outer momentum is, is read off the recordings
+(corpus `1afaec0`): 45 rows `not_applicable`, 14 `realization_metadata`,
+7 `recorded_site_tag` (the tag carries the recording's k-point indices),
+2 `recorded_kptij` (the GW `sigma.contract` and `sigma.green`: the recorder
+kept `kptij`, the tag is only a call number) and 2
+`unknown_fixed_representative` (`response.static` and the GW `screened.left`:
+a call made several times with nothing recorded; no value is claimed).
 `rows[].calls` and `rows[].unrecorded_sites` remain the application's
 outer-loop provenance; generation, verify and run never enumerate them.
 
 The manifest reader (`benchmarks/src/seed/manifest.rs`,
 `manifest/checks.rs`) refuses an active row with more than one recording
 site, requires `canonical_call.site` to equal that sole site (or null for a
-site-less holder), checks selection and external momentum against the row,
-and keeps retired tags, recordings and reasons as audit metadata.
+site-less holder), checks selection against the row and external momentum
+against the row's recordings (the corpus's `registry.external_momentum`: the
+PySCF recording's reference system and `kptij`, the tag and the call count),
+requiring `response.static` and the GW `screened.left` outright to be
+`unknown_fixed_representative`, and keeps retired tags, recordings and reasons as audit metadata.
 `canonical_site(row)` is the only active-call accessor; `sites()` is a
 compatibility wrapper that returns that one call. Rule 2A `realization` and
 `plan_only` paths are unchanged.
@@ -117,10 +130,28 @@ files are byte-identical to stage 1 (manifest `b3c2e51e…`, golden
 `docs/provenance.md` now record MIT; earlier seed commits carried no license
 file.
 
+**Pull request head sync (2026-12-16).** The corpus pull request's head is
+`576d0783fa351fb7ea7a4fc6e3b8ac665b23d1fd`, a history rebased onto the
+corpus's `main` (`ee411bd…`): the canonical-call commit is `b829954…`, the
+MIT commit `400a8d1…` (the former `41d5a13…`), then `1afaec0` (the outer
+momentum read off the recordings), `179b49c` (text corrections; of the
+ported modules only the docstrings of `rng.py` and `generator.py`, which now
+state the normative evaluation order and the `exp2` error bound) and
+`576d078` (the license covers the whole repository unless a file says
+otherwise; the cited paper's excerpts are dropped). The vendored package was
+synced to that commit with `zqcbench_seed_sync.py --update`: the manifest is
+`40004c98…`, golden `8493bb7c…` and call realizations `5ae146b6…` unchanged;
+still 70 rows, 121 tensors and 37 anchor files/159,054,256 bytes. The
+manifest reader gained `recorded_kptij` and derives every row's external
+momentum from its recording (above); `response.static` and the GW
+`screened.left` stay required to be `unknown_fixed_representative`.
+
 The scientific limits of the corpus remain as documented: scope provenance is
 mixed (`measured_reference` and `declared`), timing away from the reference
 extents is unverified, the timing gate covers anchor calls only, tier 2 has no
 named host, and the corpus repository is MIT-licensed since 2026-12-15
-(commit `41d5a13`); earlier seed commits carried no license file. The
+(commit `400a8d1` in the pull request's rebased history, `41d5a13` before
+its rebase; extended to the whole repository at `576d078`); earlier seed
+commits carried no license file. The
 campaign pin moves only after standard verification, timing and recorder
 paths work on the new canonical suite.

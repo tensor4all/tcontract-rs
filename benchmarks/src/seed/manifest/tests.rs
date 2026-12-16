@@ -192,7 +192,7 @@ fn the_vendored_manifest_is_the_accepted_one() {
     );
     assert_eq!(
         manifest.bundle.files_sha256(),
-        "0a5eeb28f02d45d075de0fcb2db46da65a693931f16c4b154f7ee796e659f511"
+        "80b175ff7c093d7f038181eb6f6ba10d5ee1344d67f98b6484ba3ceef30223ba"
     );
     // The manifest's pin is the hash of its bytes: what the anchor
     // bundle's own index names.
@@ -588,7 +588,7 @@ fn one_row(json: &mut serde_json::Value) {
         "rows_by_realization": {},
         "realized_operand_tensors": 0,
         "canonical_call_selection": {"sole_recorded_site": 1},
-        "canonical_call_external_momentum": {"recorded_site_tag": 1},
+        "canonical_call_external_momentum": {"recorded_kptij": 1},
         "retired_sites": 0,
     });
 }
@@ -1104,6 +1104,106 @@ fn a_manifest_that_is_not_consistent_with_itself_is_refused() {
             .to_string();
         assert!(error.contains("not a manifest of schema"), "{error}");
     }
+}
+
+#[test]
+fn the_external_momentum_is_read_off_the_recordings() {
+    let manifest = SeedManifest::vendored().expect("the vendored manifest");
+    let named = |kind: ExternalMomentum| -> Vec<String> {
+        manifest
+            .rows
+            .iter()
+            .filter(|row| row.canonical_call.external_momentum == kind)
+            .map(Row::name)
+            .collect()
+    };
+    assert_eq!(ExternalMomentum::RecordedKptij.name(), "recorded_kptij");
+    assert_eq!(
+        named(ExternalMomentum::RecordedKptij),
+        [
+            "pbc_r_ri_gw_corpus/sigma.contract",
+            "pbc_r_ri_gw_corpus/sigma.green"
+        ]
+    );
+    assert_eq!(
+        named(ExternalMomentum::UnknownFixedRepresentative),
+        [
+            "pbc_r_ri_bse_corpus/response.static",
+            "pbc_r_ri_gw_corpus/screened.left"
+        ]
+    );
+    assert_eq!(named(ExternalMomentum::RecordedSiteTag).len(), 7);
+    assert_eq!(named(ExternalMomentum::RealizationMetadata).len(), 14);
+    assert_eq!(named(ExternalMomentum::NotApplicable).len(), 45);
+    let coverage = &manifest.coverage.canonical_call_external_momentum;
+    assert_eq!(coverage[&ExternalMomentum::RecordedKptij], 2);
+    assert_eq!(coverage[&ExternalMomentum::UnknownFixedRepresentative], 2);
+    // A recorded_site_tag tag carries its recording's k-point indices.
+    for row in manifest
+        .rows
+        .iter()
+        .filter(|row| row.canonical_call.external_momentum == ExternalMomentum::RecordedSiteTag)
+    {
+        let tag = row.canonical_call.site.as_deref().expect("a tag");
+        assert!(tag.starts_with('k'), "{tag}");
+    }
+}
+
+#[test]
+fn an_external_momentum_that_is_not_the_recordings_is_refused() {
+    refused(
+        "a kptij row called recorded_site_tag",
+        "pbc_r_ri_gw_corpus/sigma.green: canonical_call.external_momentum recorded_site_tag \
+         but the row's is recorded_kptij",
+        |json| {
+            the_row(json, "pbc_r_ri_gw_corpus/sigma.green")["canonical_call"]
+                ["external_momentum"] = "recorded_site_tag".into();
+        },
+    );
+    refused(
+        "the recorder's kptij removed from sigma.green's recording",
+        "pbc_r_ri_gw_corpus/sigma.green: canonical_call.external_momentum recorded_kptij but \
+         the row's is unknown_fixed_representative",
+        |json| {
+            json["recordings"]["pyscf"]["gw@diamond333.005"]["kptij"] = serde_json::json!([]);
+        },
+    );
+    refused(
+        "the GW screened.left called not_applicable",
+        "pbc_r_ri_gw_corpus/screened.left: canonical_call.external_momentum not_applicable \
+         but the row's is unknown_fixed_representative",
+        |json| {
+            the_row(json, "pbc_r_ri_gw_corpus/screened.left")["canonical_call"]
+                ["external_momentum"] = "not_applicable".into();
+        },
+    );
+    refused(
+        "response.static called not_applicable",
+        "pbc_r_ri_bse_corpus/response.static: canonical_call.external_momentum \
+         not_applicable but the row's is unknown_fixed_representative",
+        |json| {
+            the_row(json, "pbc_r_ri_bse_corpus/response.static")["canonical_call"]
+                ["external_momentum"] = "not_applicable".into();
+        },
+    );
+    refused(
+        "a periodic call made once called recorded_site_tag",
+        "pbc_r_ri_gdf_hf_corpus/coulomb.matrix: canonical_call.external_momentum \
+         recorded_site_tag but the row's is not_applicable",
+        |json| {
+            the_row(json, "pbc_r_ri_gdf_hf_corpus/coulomb.matrix")["canonical_call"]
+                ["external_momentum"] = "recorded_site_tag".into();
+        },
+    );
+    refused(
+        "a molecular row's call called recorded_site_tag",
+        "complex_ri_ghf_gks_corpus/coulomb.metric: canonical_call.external_momentum \
+         recorded_site_tag but the row's is not_applicable",
+        |json| {
+            the_row(json, "complex_ri_ghf_gks_corpus/coulomb.metric")["canonical_call"]
+                ["external_momentum"] = "recorded_site_tag".into();
+        },
+    );
 }
 
 /// The row `corpus/case` of the manifest's JSON, to alter.

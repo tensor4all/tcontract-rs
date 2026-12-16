@@ -160,9 +160,15 @@ For any future imported file, record: upstream project, URL, version or commit, 
 port** (use 2 above) of the ZQCBench seed package:
 [chenningyuan/tcontract-qcbench](https://github.com/chenningyuan/tcontract-qcbench)
 (Ning-Yuan Chen), `corpus/seed_generator/`, at commit
-`41d5a13e0a9c7059e5abb1c131ed5377bd6b053c`. (The first pin was
-`1b629338cff4605285800198a741fe6bcccf42cf`; `rng.py`, `generator.py` and
-`scope.py`, the modules translated below, are the same bytes at both commits.)
+`576d0783fa351fb7ea7a4fc6e3b8ac665b23d1fd`, the head of the corpus's
+`zqcbench-canonical-call` pull request, a history rebased onto its `main`.
+(The first pin was `1b629338cff4605285800198a741fe6bcccf42cf`, rebased in
+that history as `7e5e3424a9383ebc7a3a67387b67a5990cc94349`. `scope.py` and
+the golden fixture are the same bytes at both commits; `rng.py` and
+`generator.py` changed since only in their docstrings, which
+`179b49cd660b059e4d2e371c5c8ad1ea76b57b0e` corrected to state the normative
+evaluation order and the `exp2` error bound. The reference vectors the tests
+compare against are computed by the package at the pinned commit.)
 
 | Here | There | Relationship |
 | --- | --- | --- |
@@ -179,14 +185,18 @@ port** (use 2 above) of the ZQCBench seed package:
 
 **License: MIT.** The corpus repository is MIT-licensed: its root `LICENSE`
 (copyright (c) 2026 Ning-Yuan Chen, `SPDX-License-Identifier: MIT`) was added
-on 2026-12-15 at commit `41d5a13f…` (rebased from `33e5717f…`); the earlier
-seed commits, including `9d29023…`, carried no license file. The license covers the seed generator
-and normative Python code in `corpus/seed_generator/`, the seed manifest, the
-golden fixture, `call_realizations.json`, and the related seed data and
-documentation. The port and the three vendored files are therefore a close
-translation and a verbatim copy of an MIT-licensed package; keep the upstream
-copyright and permission notice in copies or substantial portions. The corpus
-`LICENSE` is the license text to reproduce.
+on 2026-12-15 (commit `400a8d1da5c8201799d6bdf5a60242ca2265b85a` in the pull
+request's history; `41d5a13f…` before its rebase, `33e5717f…` before the
+history cleanup); the earlier seed commits, the canonical-call commit
+`b829954…` included, carried no license file. At the pinned commit
+`576d078…` the license covers every file of the repository unless a file or
+directory says otherwise, `corpus/` with the seed generator and its data
+included; material that is not the author's own states its license in place,
+and the papers a corpus cites are not copied into the repository. The port
+and the three vendored files are therefore a close translation and a verbatim
+copy of an MIT-licensed package; keep the upstream copyright and permission
+notice in copies or substantial portions. The corpus `LICENSE` is the
+license text to reproduce.
 
 ## Intel oneMKL distinction
 
