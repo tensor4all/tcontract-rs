@@ -44,6 +44,10 @@ pub enum DType {
     C32,
     /// Interleaved double-precision complex.
     C64,
+    /// Homogeneous double-double real ([`DoubleDouble`](crate::api::DoubleDouble),
+    /// two `f64` limbs). Rust-only: no TAPP or DLPack encoding.
+    #[cfg(feature = "xprec")]
+    F64x2,
 }
 
 impl DType {
@@ -53,6 +57,8 @@ impl DType {
             DType::F32 => 4,
             DType::F64 | DType::C32 => 8,
             DType::C64 => 16,
+            #[cfg(feature = "xprec")]
+            DType::F64x2 => 16,
         }
     }
 
@@ -61,13 +67,16 @@ impl DType {
         matches!(self, DType::C32 | DType::C64)
     }
 
-    /// The type's name (`"f32"`, `"f64"`, `"c32"`, `"c64"`).
+    /// The type's name (`"f32"`, `"f64"`, `"c32"`, `"c64"`, and `"f64x2"`
+    /// with the `xprec` feature).
     pub const fn name(self) -> &'static str {
         match self {
             DType::F32 => "f32",
             DType::F64 => "f64",
             DType::C32 => "c32",
             DType::C64 => "c64",
+            #[cfg(feature = "xprec")]
+            DType::F64x2 => "f64x2",
         }
     }
 }

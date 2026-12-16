@@ -188,6 +188,16 @@ pub unsafe extern "C" fn TAPP_create_tensor_product(
             DType::F64 => Prepared::F64(build(&problem)?),
             DType::C32 => Prepared::C32(build(&problem)?),
             DType::C64 => Prepared::C64(build(&problem)?),
+            // INVARIANT: feature unification can enable `tcontract/xprec`
+            // without this crate's own features; the wildcard arm is live in
+            // that build and refuses `DType::F64x2` before planning.
+            #[allow(unreachable_patterns)]
+            _ => {
+                return Err(fail(
+                    TCONTRACT_ERR_UNSUPPORTED,
+                    "unsupported datatype for the C ABI",
+                ));
+            }
         };
         // SAFETY: non-null and writable per the contract.
         unsafe { *plan_out = Box::into_raw(Box::new(Product { plan })) as isize };

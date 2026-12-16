@@ -162,6 +162,8 @@ fn portable_families() -> Vec<(&'static str, DType)> {
             DType::F32 => available::<f32>(id),
             DType::C64 => available::<tcontract_kernel::C64>(id),
             DType::C32 => available::<tcontract_kernel::C32>(id),
+            #[cfg(feature = "xprec")]
+            DType::F64x2 => false,
         };
         assert!(runnable, "{id} is portable and must run on every target");
         out.push((id, dtype));
@@ -198,6 +200,8 @@ macro_rules! for_each_family {
                 DType::F32 => $body::<f32>(id),
                 DType::C64 => $body::<Complex64>(id),
                 DType::C32 => $body::<num_complex::Complex32>(id),
+                #[cfg(feature = "xprec")]
+                DType::F64x2 => {}
             }
         }
     };

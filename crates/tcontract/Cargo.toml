@@ -25,6 +25,7 @@ t4a-desc = { workspace = true }
 tcontract-exec = { workspace = true, features = ["faer"] }
 threadteam = { workspace = true }
 tcontract-kernel = { workspace = true, features = ["std"] }
+xprec = { workspace = true, optional = true }
 
 [features]
 # Per-dtype features. Each one enables the built-in kernel families of
@@ -38,6 +39,9 @@ dtype-f64 = ["tcontract-kernel/dtype-f64"]
 dtype-f32 = ["tcontract-kernel/dtype-f32"]
 dtype-c64 = ["dtype-f64", "tcontract-kernel/dtype-c64"]
 dtype-c32 = ["dtype-f32", "tcontract-kernel/dtype-c32"]
+# Homogeneous double-double (`DoubleDouble`, `DType::F64x2`) on the portable
+# packed driver. Additive only; off by default (issue #220).
+xprec = ["dep:xprec"]
 # Optional per-phase timing of the packed driver, for measurement. Off by default
 # and free when off: every call site is `#[cfg]`-gated.
 phase-timing = []
@@ -48,6 +52,9 @@ phase-timing = []
 pulp = { workspace = true, features = ["x86-v4"] }
 rand = { workspace = true }
 rand_chacha = "0.3"
+# Independent pure-Rust 256-bit oracle for the double-double execution tests
+# (no C toolchain, so cross-target `cargo check --all-targets` stays clean).
+astro-float = { version = "0.9.6", default-features = false, features = ["std"] }
 threadteam = { workspace = true, features = ["ledger"] }
 tcontract-testkit = { workspace = true }
 

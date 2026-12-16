@@ -3,6 +3,8 @@
 
 mod backend;
 mod dot_general;
+#[cfg(feature = "xprec")]
+mod double_double;
 mod error;
 mod fusion;
 mod labels;
@@ -16,6 +18,8 @@ pub use backend::{
     PreparedContraction, Requirements,
 };
 pub use dot_general::{DotGeneral, DotShape};
+#[cfg(feature = "xprec")]
+pub use double_double::DoubleDouble;
 pub use error::{
     AliasError, ConfigError, Error, LayoutError, OperandId, Result, ShapeError, Unsupported,
     ValueError,
@@ -27,7 +31,5 @@ pub use problem::{
     ProblemRef, RoleAxis, Roles, Span,
 };
 pub use rank_k::{RankK, RankKOp, RankKProblem, Triangle};
-#[doc(hidden)]
-pub use scalar::FaerGemm;
 pub use scalar::Scalar;
 pub use validate::is_injective_layout;

@@ -12,7 +12,7 @@ use crate::api::Scalar;
 use tcontract_kernel::{Blocking, KernelChoice, C32, C64};
 use tcontract_kernel::{Element, Real};
 
-fn cplx_ids<T: Scalar>() -> Vec<&'static str> {
+fn cplx_ids<T: Scalar + tcontract_kernel::Families>() -> Vec<&'static str> {
     let ids: Vec<_> = all_families::<T>()
         .into_iter()
         .filter(|id| id.starts_with("avx2.") && id.contains(".native."))
@@ -45,7 +45,7 @@ fn eps<T: Element>() -> f64 {
 fn every_conjugation_orientation_and_scalar_combination_matches_the_oracle() {
     fn run<T>(tol: f64)
     where
-        T: Scalar,
+        T: Scalar + tcontract_kernel::Families,
     {
         let ids = cplx_ids::<T>();
         if ids.is_empty() {
@@ -480,7 +480,7 @@ fn cases<'a>(id: &'static str, mr: usize, nr: usize) -> Vec<(String, Case<'a>)> 
 fn strided_scatter_and_batched_cases_meet_the_k_scaled_residual_bound() {
     fn run<T>(mr_nr: impl Fn(&str) -> (usize, usize))
     where
-        T: Scalar,
+        T: Scalar + tcontract_kernel::Families,
     {
         for id in cplx_ids::<T>() {
             let (mr, nr) = mr_nr(id);
@@ -520,7 +520,7 @@ fn case_clone<'a>(c: &Case<'a>) -> Case<'a> {
 fn one_family_is_bitwise_identical_across_worker_counts() {
     fn run<T>()
     where
-        T: Scalar,
+        T: Scalar + tcontract_kernel::Families,
     {
         for id in cplx_ids::<T>() {
             let shape = Shape {

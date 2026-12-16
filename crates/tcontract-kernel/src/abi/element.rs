@@ -22,6 +22,9 @@ use num_complex::Complex;
 /// the contraction planner are sealed to the four storage types: a downstream
 /// scalar (extended precision, dual numbers for forward-mode AD, `bf16`, ...)
 /// no longer gets a contraction engine by implementing a kernel-set trait.
+/// `tcontract` itself binds its feature-gated double-double newtype through
+/// [`ResolvedGemm::from_static_family`](crate::ResolvedGemm::from_static_family)
+/// without opening that registry (issue #220).
 ///
 /// The supertrait list is the whole arithmetic requirement, and it is
 /// deliberately short: the engine never divides and never compares for
