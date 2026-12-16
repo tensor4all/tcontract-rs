@@ -481,14 +481,19 @@ fn row_of(engine: &str) -> Row {
     }
 }
 
-/// A measurement of every engine, as the runner reports one: `plan` having
+/// The two engines the fixtures report, whether or not this binary was built
+/// with TBLIS: what the gate refuses is what a runner reported, not what was
+/// compiled.
+const REPORTED: [&str; 2] = ["plan", "tblis"];
+
+/// A measurement of both engines, as the runner reports one: `plan` having
 /// written its output at `plan_at`, `tblis` at `tblis_at`.
 fn as_written(plan_at: usize, tblis_at: usize) -> Measured<Complex<f64>> {
     Measured {
-        rows: ENGINES.iter().map(|engine| row_of(engine)).collect(),
+        rows: REPORTED.iter().map(|engine| row_of(engine)).collect(),
         outputs: Vec::new(),
         agreement: Vec::new(),
-        written: ENGINES
+        written: REPORTED
             .iter()
             .zip([plan_at, tblis_at])
             .map(|(engine, at)| (engine.to_string(), at))
@@ -790,7 +795,11 @@ fn the_last_engine_hands_back_the_buffer_it_wrote_and_no_arm_twice() {
         engines.push("ttgt");
     }
     let orders = selections(&engines);
-    assert_eq!(orders.len(), [4, 15][usize::from(cfg!(feature = "blas"))]);
+    // Every sequence of them without repetition, one engine to all in any
+    // order: 1 of `plan` alone, 4 of two engines, 15 of three.
+    let n = engines.len();
+    let expected: usize = (1..=n).map(|k| (n - k + 1..=n).product::<usize>()).sum();
+    assert_eq!(orders.len(), expected);
     with_exec(|exec| {
         for engines in &orders {
             let shown = engines.join(",");

@@ -47,15 +47,17 @@ fn standard_defaults_cover_the_whole_manifest_at_tier_one() {
 
 #[test]
 fn standard_options_follow_the_timing_v2_recorder_contract() {
+    // The recorder's rows, as a binary with this binary's engines takes them.
+    let rows = crate::ENGINE_ORDER.join(",");
     let opts = options(&[
         "--rows",
-        "plan,tblis",
+        rows.as_str(),
         "--dtype",
         "c64,f64",
         "--family",
         "pbc_r_ri_gdf_hf_corpus/coulomb.matrix",
     ]);
-    assert_eq!(opts.bench.engines, ["plan", "tblis"]);
+    assert_eq!(opts.bench.engines, crate::ENGINE_ORDER.to_vec());
     assert_eq!(opts.bench.dtypes, ["c64", "f64"]);
     assert!(opts.bench.case_selected(
         "pbc_r_ri_gdf_hf_corpus/coulomb.matrix",
@@ -71,11 +73,12 @@ fn standard_options_follow_the_timing_v2_recorder_contract() {
 fn standard_run_times_one_canonical_call_per_row() {
     let manifest = SeedManifest::vendored().expect("the vendored manifest");
     let csv = output("one-call-per-row");
+    let rows = crate::ENGINE_ORDER.join(",");
     let mut opts = options(&[
         "--family",
         "pbc_r_ri_bse_corpus/response.static",
         "--rows",
-        "plan,tblis",
+        rows.as_str(),
         "--csv",
     ]);
     opts.csv = Some(csv.clone());
@@ -85,14 +88,15 @@ fn standard_run_times_one_canonical_call_per_row() {
     let text = std::fs::read_to_string(&csv).expect("the standard run CSV");
     assert!(text.starts_with("case,group,dtype,engine,"));
     let lines: Vec<_> = text.lines().skip(1).collect();
+    let engines = crate::ENGINE_ORDER.len();
     assert_eq!(
         lines.len(),
-        4,
+        2 * engines,
         "the declared grid carries the skipped f64 cells"
     );
     assert_eq!(
         lines.iter().filter(|line| line.contains(",ok,")).count(),
-        2,
+        engines,
         "one timed call through each engine, not one per recorded site"
     );
     assert_eq!(
@@ -100,7 +104,7 @@ fn standard_run_times_one_canonical_call_per_row() {
             .iter()
             .filter(|line| line.contains(",skipped,"))
             .count(),
-        2
+        engines
     );
     assert!(lines
         .iter()
