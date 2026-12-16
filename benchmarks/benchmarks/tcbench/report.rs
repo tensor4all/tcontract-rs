@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::fs;
 
-use crate::corpus::Case;
+use crate::corpus::Declared;
 use crate::engines::Statistic;
 
 /// One measurement.
@@ -32,6 +32,11 @@ pub struct Row {
     pub reg_a: f64,
     pub reg_b: f64,
     pub notes: String,
+    /// The layout variant this row measured: `base`, or the axis-order tag.
+    pub layout: String,
+    /// The corpus case id the layout belongs to, so a variant's row can still
+    /// be grouped with its case.
+    pub base_case: String,
     /// Every timed call's wall time in seconds, in chronological order. The
     /// evidence CSV reports these so a consumer can re-derive `secs` and see the
     /// spread a single summary would hide.
@@ -61,6 +66,9 @@ pub struct Results {
 /// the spec is what the declared grid names; the resolved extents are the
 /// harness's own report and are not the toolkit's identity.
 fn declared_shape(spec: &str, family: &str) -> (String, String, String) {
+    // A layout variant's family is `case@A=...;B=...;C=...`; the shape identity
+    // belongs to the case, not the variant.
+    let family = family.split('@').next().unwrap_or(family);
     let dims: Vec<&str> = spec.split('x').collect();
     match dims[..] {
         [m, k, n] => (m.to_string(), n.to_string(), k.to_string()),
@@ -102,7 +110,7 @@ impl Results {
     /// emitted in the census order, which is the declared rotation.
     pub fn write_csv(&self, path: &str, census: &Census) -> std::io::Result<()> {
         let mut s = String::from(
-            "case,group,dtype,engine,threads,m,n,k,macs,seconds,spread,prepare_s,gflops,regular_a,regular_b,notes,regime,family,order,batch,row,status,note,total_ms,per_item_us,samples_ms,rayon_threads,vendor_threads,case_m,case_n,case_k\n",
+            "case,group,dtype,engine,threads,m,n,k,macs,seconds,spread,prepare_s,gflops,regular_a,regular_b,notes,regime,family,order,batch,row,status,note,total_ms,per_item_us,samples_ms,rayon_threads,vendor_threads,case_m,case_n,case_k,layout,base_case\n",
         );
         let batch: f64 = self.batch.parse().unwrap_or(1.0);
         for c in &census.rows {
@@ -178,6 +186,8 @@ impl Results {
                     case_m,
                     case_n,
                     case_k,
+                    r.layout.clone(),
+                    r.base_case.clone(),
                 ]);
             } else {
                 // A skipped cell carries no timing: `samples_ms` stays empty
@@ -207,6 +217,8 @@ impl Results {
                     case_m,
                     case_n,
                     case_k,
+                    c.layout.clone(),
+                    c.base_case.clone(),
                 ]);
             }
             let _ = writeln!(
@@ -224,6 +236,11 @@ struct CensusRow {
     regime: String,
     family: String,
     group: String,
+    /// `base`, or the variant's axis-order tag. Not emitted in the census CSV,
+    /// whose `family` already carries the tag; the timed CSV needs it.
+    layout: String,
+    /// The corpus case id behind a variant.
+    base_case: String,
     dtype: String,
     batch: String,
     row: String,
@@ -256,7 +273,7 @@ impl Census {
         n_spec: &str,
         batch: &str,
         threads: usize,
-        cases: &[Case],
+        cases: &[Declared],
         dtypes: &[String],
         rows: &[String],
     ) -> Census {
@@ -267,8 +284,10 @@ impl Census {
                 for row in rows {
                     cells.push(CensusRow {
                         regime: regime.to_string(),
-                        family: case.name.to_string(),
-                        group: case.group.to_string(),
+                        family: case.id(),
+                        group: case.group().to_string(),
+                        layout: case.layout_name().to_string(),
+                        base_case: case.case.name.to_string(),
                         dtype: dtype.clone(),
                         batch: batch.to_string(),
                         row: row.clone(),
@@ -590,7 +609,18 @@ impl Table {
     pub fn row(&mut self, cells: Vec<String>) {
         self.rows.push(cells);
     }
+    /// Write the table to standard output and nothing after it: the last line
+    /// is the last row. A blank line before the table that follows is printed
+    /// by whoever prints that next thing.
     pub fn print(&self) {
+        print!("{}", self.render());
+    }
+    /// The table as [`Table::print`] writes it: the header, a rule, then one
+    /// line per row, each ended by a newline, and nothing after the last. Cells
+    /// line up by position, so a row shorter than the header leaves its last
+    /// columns blank, and what a cell means depends on the row having one cell
+    /// per column.
+    pub fn render(&self) -> String {
         let ncol = self.headers.len();
         let mut w: Vec<usize> = self.headers.iter().map(|h| h.len()).collect();
         for r in &self.rows {
@@ -612,10 +642,12 @@ impl Table {
                 .collect::<Vec<_>>()
                 .join("|")
         };
-        println!("{}", fmt(&self.headers));
-        println!("{line}");
+        let mut out = String::new();
+        let _ = writeln!(out, "{}", fmt(&self.headers));
+        let _ = writeln!(out, "{line}");
         for r in &self.rows {
-            println!("{}", fmt(r));
+            let _ = writeln!(out, "{}", fmt(r));
         }
+        out
     }
 }

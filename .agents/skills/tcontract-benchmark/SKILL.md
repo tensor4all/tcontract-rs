@@ -124,6 +124,46 @@ Before the first timed run, record this protocol in a work log:
   inspecting the results. A failed validity gate makes the paired comparison
   inconclusive; retain failed observations and rerun the entire pair.
 
+### Layout comparison (`--permute`)
+
+The axis-order knob is a separate regime, not a replacement for the contiguous
+arm: record it under its own `--regime` and never mix it into the contiguous
+comparison. `--permute none|reverse|grouped|canonical|interleaved|all` expands
+each case into the declared families. `canonical` is one named order
+(A = m,k; B = k,n; C = m,n), not a neutral baseline: it is the order a
+GEMM-based engine is written for, so it favours those engines, and a
+canonical-relative penalty is read beside the engine's own best; the layout
+effect is the engine's range over the declared layouts. `reverse` is
+the classic transpose (and the only non-base order a rank-2 operand has),
+`grouped` is the role-grouped `2^3` grid, and `interleaved` rotates one operand
+at a time. The base variant keeps the bare case id; a permuted variant is
+`case@A=...;B=...;C=...`. Without the flag a `--family` entry is an exact id,
+the bare name being the base cell and a tagged id one variant (which implies
+`permute=all`); that is how a suite declares layout cells, since the campaign
+recorder never passes the flag. With `--permute <mode>` a bare case name is
+the whole family under that mode, and `--permute` is obeyed as given, `none`
+included. A `--family` entry that names no case and
+no variant the mode declares stops `run` and `verify` with exit 2 before
+anything is measured, so a mistyped id cannot shorten a grid; an empty
+selection and `run --reps 0` are refused at the same point, before a thread
+pool is built; `qcbench` and
+`zqcbench` refuse an unknown case id the same way.
+
+Run `verify` on the same grid first. It runs the known-value GEMM, the
+cross-engine checks, and the **layout invariance** of every declared variant:
+the same logical data is moved between the layouts and the logical output
+compared, which is what catches a label/stride mismatch that all engines would
+otherwise agree on. The pass covers `ijkl-imjn-lnkm` at every order of `all`
+whatever the selection, and each other selected case at the variants it
+declared, under the planner's configuration and with the packed driver forced
+(one configuration when `TCBENCH_PARTITION` already pins a partition; a cell
+that cannot be planned at the pass's small size is `SKIPPED` with its reason
+and is cross-checked at the run's size only if the run's grid holds it).
+A permuted run is author-level until a suite declares its
+families; `--permute none` is the default and its 49-case census is unchanged,
+so adding the knob does not invalidate the existing suite. `--permute all` over
+49 cases is a pilot grid, not a publish grid.
+
 ## Where a campaign result is published
 
 This skill owns the **library-level** protocol and the host preparation that

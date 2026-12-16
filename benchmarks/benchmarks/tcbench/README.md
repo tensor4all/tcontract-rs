@@ -101,3 +101,88 @@ identity columns name the declared grid; without `--n` those identity columns ke
 extents they carried before the census existed. None of it changes the harness's behaviour when the
 flags are absent. The samples are serial observations
 within one process, not replicates.
+
+## Layout knob (`--permute`)
+
+`--permute` expands each case into declared **axis orders** before the layouts
+are built. It is a separate regime from the contiguous corpus, and the default
+`--permute none` is the pre-knob grid: a default run's census is still the 49
+case ids and no suite/page changes. A layout variant keeps the case's extents
+(the TCCG sizing is solved once from the base case), so the comparison changes
+the axis order and nothing else.
+
+| mode | what it adds |
+| --- | --- |
+| `none` | the case's own column-major order (default) |
+| `reverse` | every operand fully reversed; the classic transpose, and the only non-base order a rank-2 operand has |
+| `grouped` | role-grouped orders (A: m\|k, B: k\|n, C: m\|n), up to `2³` combinations |
+| `canonical` | one named order, A = m,k; B = k,n; C = m,n: what a GEMM wants, but a layout like any other and not a neutral baseline. It is the order a GEMM-based engine is written for, so it favours those engines and says nothing about which order suits another |
+| `interleaved` | one operand at a time rotated, then all three: for rank 2 that is "which operand is transposed" |
+| `all` | the pilot grid: every family above, de-duplicated |
+
+The base variant keeps the bare case id. A permuted variant is recorded as
+`case@A=...;B=...;C=...` (semicolons, because `--family` is comma-separated).
+Without `--permute`, every `--family` entry is an exact id: the bare case name
+is the base cell, and a tagged id selects that one variant and implies
+`permute=all` for the run. That is the form a campaign suite declares, so the
+recorder needs no new argument, and a tagged entry beside a bare name changes
+nothing about what the bare name selects. With `--permute <mode>`, a bare case
+name selects every variant the mode declares for that case, which is how a
+screen takes one case at all its layouts. `--permute` is obeyed as given,
+`--permute none` included: a tagged entry beside it is refused, not promoted to
+`all`. The timed CSV appends `layout,base_case`; `case`/`family` carry the
+tagged id. A `--family` entry that names no case and no variant the run's
+`--permute` mode declares is refused before a thread pool is built (`run` and
+`verify` exit 2 and name the entry), so a mistyped id beside a valid one cannot
+silently shorten a grid. A selection that then names no case at all, and
+`run --reps 0`, are refused there too: exit 2, the message on stderr and
+nothing on stdout, no pool built.
+The same refusal stands in `qcbench` and `zqcbench`, whose `--family` entries
+are case ids.
+
+Every `verify` runs a **layout invariance** check beside the known-value GEMM:
+it moves the same logical data from the base layout into each variant's layout,
+runs both, and compares the logical output. Cross-engine agreement alone cannot
+catch a layout/label mismatch (the mismatch is another valid contraction all
+four engines would agree on). The pass runs at a small nominal size (256 bytes),
+in f64 and c64, on two grids: `ijkl-imjn-lnkm` at every order of `all`, whatever
+the selection, and each other selected case at exactly the non-base variants it
+declared. Each grid is checked under the planner's configuration, `plan`, and
+again with the packed driver forced, `packed`, since the two can route the same
+layout differently. The forced configuration is the planner's plus a default
+grid partition, so the two are one configuration, named `plan`, when the knobs
+already pin a partition (`TCBENCH_PARTITION=<m>x<n>`); a knob that forces the
+packed driver without pinning one (`TCBENCH_MC`, `TCBENCH_WRITEBACK`, ...)
+leaves two, both on the packed driver and differing only in the partition, and
+`plan` is then the planner's configuration as the knobs make it. The table has a
+`config` column. A cell that cannot be planned at that size prints `SKIPPED`
+with the reason instead of failing; it is cross-checked at the run's size in the
+table that follows only when the run's grid holds that variant. Every variant
+the run declares is there; a fixture variant is only when the selection declares
+it, and nothing else checks the fixture's base layout when the fixture is not
+selected.
+
+Author-level pilot (not the fixed protocol in `run.sh`; no suite is needed):
+
+```sh
+# `blas` links the system OpenBLAS or a BLAS_ROOT prefix; `tblis` needs a prefix.
+export TBLIS_ROOT=/path/to/tblis
+export LD_LIBRARY_PATH="$TBLIS_ROOT/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+RUSTFLAGS="-C target-cpu=native" cargo build --release -p tcontract-bench \
+  --bin tcbench --features blas,tblis
+python3 benchmarks/scripts/idle_cpus.py pick 4
+benchmarks/scripts/pinned.sh 4 -- target/release/tcbench verify \
+  --size 16 --dtype f64,c64 --threads 1 \
+  --permute grouped --rows plan,packed,ttgt,tblis \
+  --regime pilot-layout --csv out/pilot/verify.csv
+benchmarks/scripts/pinned.sh 4 -- target/release/tcbench run \
+  --size 16 --dtype f64,c64 --threads 1 \
+  --permute grouped --rows plan,packed,ttgt,tblis \
+  --reps 5 --prime-ms 1500 --regime pilot-layout --csv out/pilot/run.csv
+```
+
+`--permute all` over 49 cases is an author grid, not a publish grid; the
+publication route is a separate suite (`tcbench-layout`) whose families are the
+tagged ids, generated from this harness's census. Keep the raw CSV and the
+manifest (commit, binary hash, `TBLIS_ROOT` PROVENANCE, `lscpu`, exact argv)
+with the pilot; it is not published evidence.

@@ -13,7 +13,7 @@ use tcontract_exec::Exec;
 use tcontract_kernel::Element;
 
 use super::{gflops, problem_of, rel_error, timed, timed_prepare, BenchElem};
-use crate::corpus::{self, Sized};
+use crate::corpus::{self, Declared, Sized};
 use crate::report::{Results, Row, Table};
 #[cfg(feature = "blas")]
 use crate::ttgt::{ttgt, TtgtPlan, TtgtScratch};
@@ -34,22 +34,16 @@ pub const ENGINE_ORDER: &[&str] = &[
     "tblis",
 ];
 
+/// The TCCG corpus run. `main` has already refused what the arguments alone
+/// refute — `--reps 0`, a selection that names no case — before a thread pool
+/// was built.
 pub fn run(opts: &Options, exec: &mut Exec<'_>) -> ExitCode {
-    if opts.reps == 0 {
-        eprintln!(
-            "tcbench: --reps 0 leaves nothing to time and skips priming for every arm; \
-             use `tcbench verify` for a correctness pass without timing"
-        );
-        return ExitCode::from(2);
-    }
     crate::report::print_environment();
     println!();
 
     let mut results = Results::default();
-    let cases: Vec<_> = corpus::corpus()
-        .into_iter()
-        .filter(|c| opts.case_selected(c.name))
-        .collect();
+    let mode = opts.effective_permute();
+    let cases = opts.selected_cases();
 
     // The evidence identity every row carries, and the declared grid the census
     // enumerates. `--rotate-rows` moves execution order only, so the census
@@ -72,16 +66,22 @@ pub fn run(opts: &Options, exec: &mut Exec<'_>) -> ExitCode {
     });
 
     println!(
-        "running {} cases at {} MiB nominal tensor size, {} reps, {} ms priming, stress={}\n",
+        "running {} declared cases at {} MiB nominal tensor size, {} reps, {} ms priming, stress={}, permute={}\n",
         cases.len(),
         opts.size_mib,
         opts.reps,
         opts.prime_ms,
-        opts.stress.name()
+        opts.stress.name(),
+        mode.name()
     );
 
-    for case in &cases {
-        let s = corpus::size_case_stressed(case, opts.tensor_bytes(), opts.stress);
+    for declared in &cases {
+        let s = corpus::size_variant(
+            &declared.case,
+            opts.tensor_bytes(),
+            opts.stress,
+            &declared.order,
+        );
         if opts.wants("f32") {
             run_case::<f32>(&s, opts, exec, &mut results, census.as_mut());
         }
@@ -96,7 +96,7 @@ pub fn run(opts: &Options, exec: &mut Exec<'_>) -> ExitCode {
         }
     }
 
-    print_tables(&results, opts);
+    print_tables(&results, opts, &cases);
     if let Some(path) = &opts.csv {
         let census = census
             .as_ref()
@@ -135,10 +135,10 @@ pub fn run_case<T>(
     let problem = match problem_of::<T>(s) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("{} [{}]: description failed: {e}", s.case.name, T::NAME);
+            eprintln!("{} [{}]: description failed: {e}", s.case_id(), T::NAME);
             if let Some(c) = census.as_deref_mut() {
                 for name in &order {
-                    c.mark_skipped(s.case.name, T::NAME, name, "description failed");
+                    c.mark_skipped(&s.case_id(), T::NAME, name, "description failed");
                 }
             }
             return;
@@ -148,7 +148,7 @@ pub fn run_case<T>(
     let plan_for = |config: &PlanConfig| match Plan::<T>::new(&problem, config) {
         Ok(p) => Some(p),
         Err(e) => {
-            eprintln!("{} [{}]: planning failed: {e}", s.case.name, T::NAME);
+            eprintln!("{} [{}]: planning failed: {e}", s.case_id(), T::NAME);
             None
         }
     };
@@ -205,7 +205,9 @@ pub fn run_case<T>(
         // the evidence's `total_ms` and the human table always agree.
         let secs = opts.statistic.of(&samples);
         results.push(Row {
-            case: s.case.name.to_string(),
+            case: s.case_id(),
+            base_case: s.case.name.to_string(),
+            layout: s.layout_name().to_string(),
             dtype: T::NAME.to_string(),
             engine: engine.to_string(),
             threads,
@@ -223,7 +225,7 @@ pub fn run_case<T>(
             samples,
         });
         if let Some(c) = census {
-            c.mark_ok(s.case.name, T::NAME, engine);
+            c.mark_ok(&s.case_id(), T::NAME, engine);
         }
     };
 
@@ -253,7 +255,7 @@ pub fn run_case<T>(
                 let (p, prepare) = timed_prepare(3, || plan_for(&config));
                 let Some(p) = p else {
                     if let Some(c) = census.as_deref_mut() {
-                        c.mark_skipped(s.case.name, T::NAME, name, "planning failed");
+                        c.mark_skipped(&s.case_id(), T::NAME, name, "planning failed");
                     }
                     continue;
                 };
@@ -364,9 +366,9 @@ pub fn run_case<T>(
                 use crate::tblis as tb;
                 let ((mut oa, mut ob, mut oc), prepare) = timed_prepare(3, || {
                     (
-                        tb::Operand::new(s.la.extents(), s.la.strides(), s.case.a),
-                        tb::Operand::new(s.lb.extents(), s.lb.strides(), s.case.b),
-                        tb::Operand::new(s.lc.extents(), s.lc.strides(), s.case.c),
+                        tb::Operand::new(s.la.extents(), s.la.strides(), &s.labels_a),
+                        tb::Operand::new(s.lb.extents(), s.lb.strides(), &s.labels_b),
+                        tb::Operand::new(s.lc.extents(), s.lc.strides(), &s.labels_c),
                     )
                 });
                 // Reuse the plan arm's output buffer: its result is already
@@ -422,13 +424,13 @@ pub fn run_case<T>(
     if comparisons == 0 {
         eprintln!(
             "warning: {} {}: one arm was measured, so nothing cross-checked its output              (the first arm measured is the reference for the others)",
-            s.case.name,
+            s.case_id(),
             T::NAME
         );
     }
 }
 
-fn print_tables(results: &Results, opts: &Options) {
+fn print_tables(results: &Results, opts: &Options, declared: &[Declared]) {
     // The reported row order is the selection order (`--rows`/`--engines`);
     // `--rotate-rows` moves execution order only, not what is printed.
     let engines: Vec<&str> = opts
@@ -444,6 +446,7 @@ fn print_tables(results: &Results, opts: &Options) {
         }
         let mut headers = vec![
             "case".to_string(),
+            "layout".into(),
             "m".into(),
             "n".into(),
             "k".into(),
@@ -456,14 +459,16 @@ fn print_tables(results: &Results, opts: &Options) {
         let hrefs: Vec<&str> = headers.iter().map(|s| s.as_str()).collect();
         let mut t = Table::new(&hrefs);
         let mut any = false;
-        for case in crate::corpus::corpus() {
-            let Some(first) = results.get(case.name, dtype, engines.first().copied().unwrap_or(""))
+        for case in declared {
+            let id = case.id();
+            let Some(first) = results.get(&id, dtype, engines.first().copied().unwrap_or(""))
             else {
                 continue;
             };
             any = true;
             let mut cells = vec![
-                case.name.to_string(),
+                case.case.name.to_string(),
+                case.layout_name().to_string(),
                 first.m.to_string(),
                 first.n.to_string(),
                 first.k.to_string(),
@@ -473,7 +478,7 @@ fn print_tables(results: &Results, opts: &Options) {
             for e in &engines {
                 cells.push(
                     results
-                        .get(case.name, dtype, e)
+                        .get(&id, dtype, e)
                         .map(|r| format!("{:.1}", r.gflops))
                         .unwrap_or_else(|| "-".into()),
                 );
@@ -486,15 +491,44 @@ fn print_tables(results: &Results, opts: &Options) {
         }
     }
 
-    print_ratio_table(results, opts, "f64", "c64");
-    print_ratio_table(results, opts, "f32", "c32");
+    print_ratio_table(results, opts, declared, "f64", "c64");
+    print_ratio_table(results, opts, declared, "f32", "c32");
 }
 
 /// The headline metric: complex GFLOP/s divided by real GFLOP/s for the same
 /// contraction. A value of 1.0 means the engine extracts the same fraction of
 /// the machine's FMA throughput from complex data as from real data; anything
 /// below that is the complex penalty.
-fn print_ratio_table(results: &Results, opts: &Options, real: &str, cplx: &str) {
+fn print_ratio_table(
+    results: &Results,
+    opts: &Options,
+    declared: &[Declared],
+    real: &str,
+    cplx: &str,
+) {
+    if let Some(t) = ratio_table(results, opts, declared, real, cplx) {
+        println!(
+            "\n=== complex efficiency ratio ({cplx} GF/s over {real} GF/s; 1.0 = no penalty) ==="
+        );
+        t.print();
+    }
+}
+
+/// The complex-efficiency ratio table of `results`: one row per declared case
+/// that has a real and a complex time from any engine, then a `MEAN` row with
+/// every engine's average ratio. `None` when there is no such row.
+///
+/// The mean row is laid out like the others, a blank under `layout`, so that
+/// each engine's mean stays under that engine's column. `pub(crate)` for the
+/// tests in `main.rs`: this module is compiled into the QC benches too, whose
+/// engines and corpus differ, so its own tests are the selection's only.
+pub(crate) fn ratio_table(
+    results: &Results,
+    opts: &Options,
+    declared: &[Declared],
+    real: &str,
+    cplx: &str,
+) -> Option<Table> {
     let engines: Vec<&str> = opts
         .engines
         .iter()
@@ -502,22 +536,23 @@ fn print_ratio_table(results: &Results, opts: &Options, real: &str, cplx: &str) 
         .filter(|e| results.rows.iter().any(|r| &r.engine == e))
         .collect();
     if engines.is_empty() {
-        return;
+        return None;
     }
-    let mut headers = vec!["case".to_string()];
+    let mut headers = vec!["case".to_string(), "layout".to_string()];
     for e in &engines {
         headers.push(format!("{e} {cplx}/{real}"));
     }
-    let hrefs: Vec<&str> = headers.iter().map(|s| s.as_str()).collect();
+    let hrefs: Vec<&str> = headers.iter().map(String::as_str).collect();
     let mut t = Table::new(&hrefs);
     let mut sums = vec![(0.0f64, 0usize); engines.len()];
     let mut any = false;
-    for case in crate::corpus::corpus() {
-        let mut cells = vec![case.name.to_string()];
+    for case in declared {
+        let id = case.id();
+        let mut cells = vec![case.case.name.to_string(), case.layout_name().to_string()];
         let mut has = false;
         for (i, e) in engines.iter().enumerate() {
-            let r = results.get(case.name, real, e);
-            let c = results.get(case.name, cplx, e);
+            let r = results.get(&id, real, e);
+            let c = results.get(&id, cplx, e);
             match (r, c) {
                 (Some(r), Some(c)) if r.gflops > 0.0 => {
                     let ratio = c.gflops / r.gflops;
@@ -535,9 +570,9 @@ fn print_ratio_table(results: &Results, opts: &Options, real: &str, cplx: &str) 
         }
     }
     if !any {
-        return;
+        return None;
     }
-    let mut mean = vec!["MEAN".to_string()];
+    let mut mean = vec!["MEAN".to_string(), "-".to_string()];
     for (s, n) in &sums {
         mean.push(if *n > 0 {
             format!("{:.3}", s / *n as f64)
@@ -546,6 +581,5 @@ fn print_ratio_table(results: &Results, opts: &Options, real: &str, cplx: &str) 
         });
     }
     t.row(mean);
-    println!("\n=== complex efficiency ratio ({cplx} GF/s over {real} GF/s; 1.0 = no penalty) ===");
-    t.print();
+    Some(t)
 }
