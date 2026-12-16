@@ -65,6 +65,20 @@ jobs:
       - run: python3 scripts/check-agent-skills.py
       - run: python3 benchmarks/scripts/test_idle_cpus.py
       - run: python3 benchmarks/scripts/test_tblis_decision.py
+      - run: python3 benchmarks/scripts/test_zqcbench_seed_sync.py
+      - run: python3 benchmarks/scripts/test_zqcbench_gate_summary.py
+      # The readers of the seed-align protocol (benchmarks/scripts/zqcbench-seed-alignment/).
+      - run: python3 benchmarks/scripts/test_zqcbench_align_summary.py
+      - run: python3 benchmarks/scripts/test_zqcbench_shift_summary.py
+      - run: python3 benchmarks/scripts/test_zqcbench_check_placement.py
+      - run: python3 benchmarks/scripts/test_zqcbench_plans_compare.py
+      - run: python3 benchmarks/scripts/test_zqcbench_symbols.py
+      - run: python3 benchmarks/scripts/test_zqcbench_disasm_compare.py
+      # The vendored ZQCBench seed package against the pins in its README (there is no
+      # corpus checkout in CI, so the bytes of the pinned commit are not compared here).
+      - run: python3 benchmarks/scripts/zqcbench_seed_sync.py --check
+      # Compiles only: the reference vectors need the corpus package and numpy to run.
+      - run: python3 -m py_compile benchmarks/scripts/zqcbench_reference_vectors.py
       - run: bash -n benchmarks/scripts/pinned.sh benchmarks/scripts/paired.sh benchmarks/scripts/build_tblis.sh benchmarks/benchmarks/tcontract/contract/run.sh benchmarks/c/run.sh
 
   clippy:

@@ -154,6 +154,40 @@ with its own provenance record.
 
 For any future imported file, record: upstream project, URL, version or commit, path, relationship (verbatim/ported/adapted/test fixture), applicable license, retained copyright headers, and the distribution path for license texts. Review package artifacts before publication.
 
+## ZQCBench seed generator (2026-12-10)
+
+`tcontract-bench`'s `seed` module (`benchmarks/src/seed/`) is a **code
+port** (use 2 above) of the ZQCBench seed package:
+[chenningyuan/tcontract-qcbench](https://github.com/chenningyuan/tcontract-qcbench)
+(Ning-Yuan Chen), `corpus/seed_generator/`, at commit
+`33e5717f8b688a11c204370ffc2ece147aa52419`. (The first pin was
+`1b629338cff4605285800198a741fe6bcccf42cf`; `rng.py`, `generator.py` and
+`scope.py`, the modules translated below, are the same bytes at both commits.)
+
+| Here | There | Relationship |
+| --- | --- | --- |
+| `seed/philox.rs` | `rng.py`: `philox_reference`, `tensor_key`, `_indices` | close translation. The Philox4x64-10 constants are the reference implementation's (Random123 v1.14.0, `philox.h`); the algorithm is Salmon, Moraes, Dror and Shaw, "Parallel random numbers: as easy as 1, 2, 3", SC11, doi:10.1145/2063384.2063405 |
+| `seed/exp2.rs` | `rng.py`: `exp2` | close translation, operation for operation, no fused multiply-add |
+| `seed/scope.rs` | `scope.py`: `ScopeSpec`, `effective_zero_frac`, `QLEV`, `FLOOR_EXP` | close translation |
+| `seed/generator.rs` | `generator.py`: `generate`, `generate_range`, `generate_operands`, `_modulus`, `_disk` | close translation. The source's slab scheme (`_slabs`) is replaced by contiguous segments of the output array, which the value-at-an-index rule leaves unobservable |
+| `seed/sha256.rs` | none | written here from FIPS 180-4: the workspace lock file holds no hash crate |
+| `seed/manifest.rs`, `seed/golden.rs`, `seed/bundle.rs` | what `build_manifest.py`, `build_anchor_bundle.py` and the golden fixture's writer produce | readers of those formats; no code translated |
+| `seed/record.rs` | `verify_call_realizations.py`'s record, `call_realizations.json` | a reader of that format; no code translated |
+| `seed/realize.rs` | `registry.py`'s declaration of how one call of a periodic CCSD or (T) row reads its parent tensors (the k-point table and the reads of Rule 2A) | written here from the declaration. The application's own code (the PySCF fork's routes) is neither translated nor called: the module is checked against the calls those routes made and the record captured |
+| `benchmarks/benchmarks/zqcbench/seed/` | `corpus/seed_generator/` | three files vendored verbatim; `benchmarks/scripts/zqcbench_seed_sync.py` checks them against the commit and refreshes them |
+| the tests' vectors | `golden_generator.json`, and digests `benchmarks/scripts/zqcbench_reference_vectors.py` computes with the package's own generator | test fixtures. The SHA-256 and Philox vectors are also checked against the published FIPS 180-4 and Random123 values |
+
+**License: MIT.** The corpus repository is MIT-licensed: its root `LICENSE`
+(copyright (c) 2026 Ning-Yuan Chen, `SPDX-License-Identifier: MIT`) was added
+on 2026-12-15 at commit `33e5717f…`; the earlier seed commits, including
+`9d29023…`, carried no license file. The license covers the seed generator
+and normative Python code in `corpus/seed_generator/`, the seed manifest, the
+golden fixture, `call_realizations.json`, and the related seed data and
+documentation. The port and the three vendored files are therefore a close
+translation and a verbatim copy of an MIT-licensed package; keep the upstream
+copyright and permission notice in copies or substantial portions. The corpus
+`LICENSE` is the license text to reproduce.
+
 ## Intel oneMKL distinction
 
 The [Intel oneMKL product](https://www.intel.com/content/www/us/en/docs/oneapi/programming-guide/2025-0/intel-oneapi-math-kernel-library-onemkl.html) and the open-source oneMKL/oneMath interface project are distinct. Public oneMKL APIs and academic papers can inform an independent implementation; do not assume optimized product internals are available as open-source implementation material. Check the applicable terms before using any Intel source or binary.

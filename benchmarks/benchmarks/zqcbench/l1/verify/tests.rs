@@ -1,0 +1,288 @@
+//! The outputs of a call's arms that [`super::measure`] keeps: one per arm,
+//! in the order the arms ran, each what its arm writes when it runs alone,
+//! and the first of them what the rest are compared with.
+
+use std::collections::BTreeMap;
+
+use num_complex::Complex;
+use tcontract_bench::seed::manifest::{Realization, SeedManifest};
+use tcontract_bench::seed::record::Record;
+use tcontract_exec::Exec;
+
+use super::super::call::{self, Source};
+use super::{agreement, measure, Agreement, TOLERANCE};
+use crate::engines::distance;
+use crate::Options as BenchOptions;
+
+/// The engines this binary has, in their declared order.
+const ENGINES: &[&str] = crate::ENGINE_ORDER;
+
+/// Runs `f` with an `Exec` of one thread.
+fn with_exec<R>(f: impl FnOnce(&mut Exec<'_>) -> R) -> R {
+    tcontract_bench::threads::BenchThreads::new(1, |_| ()).with_exec(|exec, _| f(exec))
+}
+
+/// One execution of each of `engines`, in the order a rotation by `rotate`
+/// gives.
+fn options(engines: &[&str], rotate: usize) -> BenchOptions {
+    BenchOptions {
+        size_mib: 0.0,
+        n_spec: String::new(),
+        reps: 1,
+        prime_ms: 0,
+        dtypes: Vec::new(),
+        case_filter: None,
+        families: Vec::new(),
+        engines: engines.iter().map(|engine| engine.to_string()).collect(),
+        rotate,
+        statistic: crate::Statistic::Best,
+        regime: "zqcbench-seed-test".to_string(),
+        batch: "1".to_string(),
+        csv: None,
+        census_csv: None,
+        stress: crate::corpus::Stress::None,
+        permute: crate::corpus::Permute::None,
+    }
+}
+
+/// A seeded call of a small row, with its rounding allowance evaluated.
+fn seeded() -> call::Call<Complex<f64>> {
+    let manifest = SeedManifest::vendored().expect("the vendored manifest");
+    let index = manifest
+        .rows
+        .iter()
+        .position(|row| row.name() == "pbc_r_ri_gdf_hf_corpus/coulomb.matrix")
+        .expect("a row of the manifest");
+    let row = &manifest.rows[index];
+    let site = manifest.canonical_site(index);
+    let plan = manifest
+        .plan(&site)
+        .expect("a row that plans at the reference extents");
+    let made = with_exec(|exec| {
+        call::seeded::<Complex<f64>>(
+            &manifest,
+            manifest.base_seed_default,
+            row,
+            &site,
+            &plan,
+            &[],
+            exec,
+            None,
+        )
+    })
+    .and_then(|call| with_exec(|exec| call.with_rounding_bound(exec)));
+    let call = made.expect("the call is made");
+    assert_eq!(call.source, Source::Seeded);
+    call
+}
+
+/// The engines of what a run kept, in order.
+fn kept<T>(measured: &crate::engines::Measured<T>) -> Vec<&str> {
+    measured
+        .outputs
+        .iter()
+        .map(|(engine, _)| engine.as_str())
+        .collect()
+}
+
+#[test]
+fn a_kept_output_is_what_its_arm_writes_when_it_runs_alone() {
+    let call = seeded();
+    let both = with_exec(|exec| measure(&call, &options(ENGINES, 0), exec));
+    assert_eq!(kept(&both), ENGINES);
+    assert_eq!(both.outputs.len(), both.rows.len());
+    for (engine, output) in &both.outputs {
+        let alone = with_exec(|exec| measure(&call, &options(&[engine], 0), exec));
+        assert_eq!(kept(&alone), [engine.as_str()]);
+        assert_eq!(alone.agreement.len(), 0, "one arm alone compares nothing");
+        assert_eq!(alone.outputs[0].1.len(), call.sized.elems_c());
+        assert_eq!(
+            alone.outputs[0].1, *output,
+            "{engine}: the output kept with the other arms is not what it writes alone"
+        );
+    }
+}
+
+#[test]
+fn the_first_arm_run_is_what_the_rest_are_compared_with() {
+    let call = seeded();
+    let allowance = call.allowance.as_deref();
+    let declared = with_exec(|exec| measure(&call, &options(ENGINES, 0), exec));
+    for (engine, output) in &declared.outputs {
+        let apart = distance(output, &declared.outputs[0].1, allowance);
+        let reported = declared
+            .agreement
+            .iter()
+            .find(|(other, _)| other == engine)
+            .map(|(_, apart)| apart.relative);
+        if engine == &declared.outputs[0].0 {
+            assert_eq!(reported, None, "the first arm is not compared with itself");
+        } else {
+            assert_eq!(reported, Some(apart.relative));
+            assert!(apart.relative <= TOLERANCE, "{engine}: {apart:?}");
+        }
+    }
+
+    // The other order: the last arm of each order keeps the buffer it wrote,
+    // and neither order changes what an arm's output is.
+    if ENGINES.len() < 2 {
+        return;
+    }
+    let rotated = with_exec(|exec| measure(&call, &options(ENGINES, 1), exec));
+    let order = options(ENGINES, 1).exec_order();
+    assert_eq!(kept(&rotated), order);
+    for (engine, output) in &rotated.outputs {
+        let declared = &declared
+            .outputs
+            .iter()
+            .find(|(other, _)| other == engine)
+            .expect("an arm of the declared order")
+            .1;
+        assert_eq!(
+            output, declared,
+            "{engine}: its output depends on the order"
+        );
+    }
+    let compared = rotated
+        .agreement
+        .iter()
+        .map(|(engine, _)| engine.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(compared, order[1..]);
+    assert_eq!(
+        rotated.agreement[0].1.relative,
+        distance(&rotated.outputs[1].1, &rotated.outputs[0].1, allowance).relative
+    );
+}
+
+/// An array of the record, `[re, im, ...]`, as the engines take it.
+fn values(held: &[f64]) -> Vec<Complex<f64>> {
+    assert_eq!(held.len() % 2, 0, "[re, im, ...]");
+    held.chunks_exact(2)
+        .map(|pair| Complex::new(pair[0], pair[1]))
+        .collect()
+}
+
+#[test]
+fn the_engines_find_the_route_s_output_on_the_route_s_operands() {
+    // The record's fixture holds the two operands of 20 captured calls and
+    // what the application's route found on them: every call of every
+    // realized periodic CCSD row on a small system, and one call of each (T)
+    // row.  Given an operand as the route stored it, an engine must find the
+    // route's output.  That is what says a realization's labels are stored
+    // in the order of its equation, with the conjugate the route handed, and
+    // that its equation is the contraction the route made.
+    let manifest = SeedManifest::vendored().expect("the vendored manifest");
+    let record = Record::vendored().expect("the vendored record");
+    let (checked, worst) = with_exec(|exec| {
+        let (mut checked, mut worst) = (0usize, 0f64);
+        for (name, held) in [("ccsd-nk2", 17), ("he2-112", 3)] {
+            let system = record.system(name).expect("a fixture system");
+            let extents = [
+                ("nk", u64::try_from(system.nk).expect("k-points")),
+                ("o", system.o),
+                ("v", system.v),
+            ]
+            .into_iter()
+            .map(|(domain, extent)| (domain.to_string(), extent))
+            .collect::<BTreeMap<_, _>>();
+            let with_output: Vec<_> = system
+                .calls
+                .iter()
+                .filter(|call| call.c.is_some())
+                .collect();
+            assert_eq!(with_output.len(), held, "{name}");
+            for captured in with_output {
+                let index = manifest
+                    .rows
+                    .iter()
+                    .position(|row| row.name() == captured.row)
+                    .unwrap_or_else(|| panic!("{}: no row of the manifest", captured.row));
+                let row = &manifest.rows[index];
+                let Some(Realization::Realized(realized)) = &row.realization else {
+                    panic!("{} is not realized", captured.row)
+                };
+                let plan = manifest
+                    .plan_realized_at(index, &extents)
+                    .unwrap_or_else(|problems| panic!("{} {}: {problems:?}", name, captured.row));
+                let held = |held: &Option<Vec<f64>>| {
+                    values(held.as_deref().unwrap_or_else(|| {
+                        panic!("{} {}: the record holds no operand", name, captured.row)
+                    }))
+                };
+                let output = values(captured.c.as_deref().expect("an output was held"));
+                let call = format!("{}@{}", captured.row, realized.tag(&captured.metadata));
+                let call = call::given(
+                    &call,
+                    &plan,
+                    [held(&captured.a), held(&captured.b)],
+                    Some(output.clone()),
+                )
+                .and_then(|call| call.with_rounding_bound(exec))
+                .unwrap_or_else(|error| panic!("{name} {}: {error}", captured.row));
+                let measured = measure(&call, &options(ENGINES, 0), exec);
+                assert_eq!(kept(&measured), ENGINES, "{name} {}", captured.row);
+                for (arm, (_, got)) in measured.rows.iter().zip(&measured.outputs) {
+                    let apart = distance(got, &output, call.allowance.as_deref());
+                    assert_eq!(
+                        agreement(apart),
+                        Agreement::Tight,
+                        "{name} {} {}: {} ({})",
+                        captured.row,
+                        arm.engine,
+                        arm.notes,
+                        apart.apart()
+                    );
+                    worst = worst.max(apart.relative);
+                }
+                checked += 1;
+            }
+        }
+        (checked, worst)
+    });
+    assert_eq!(checked, 20);
+    println!(
+        "{checked} captured calls with their output, {ENGINES:?}: the engines are at worst \
+         {worst:.2e} from the route"
+    );
+    assert!(
+        worst <= TOLERANCE,
+        "the engines are {worst:.2e} from the route"
+    );
+}
+
+#[test]
+fn every_arm_is_compared_with_the_recorded_output() {
+    let mut call = seeded();
+    let both = with_exec(|exec| measure(&call, &options(ENGINES, 0), exec));
+    call.recorded = Some(both.outputs[0].1.clone());
+    let compared = with_exec(|exec| measure(&call, &options(ENGINES, 0), exec));
+    assert_eq!(compared.rows.len(), ENGINES.len());
+    for row in &compared.rows {
+        assert!(
+            row.notes.contains("recorded="),
+            "{}: {}",
+            row.engine,
+            row.notes
+        );
+        assert!(
+            !row.notes.contains("MISMATCH"),
+            "{}: {}",
+            row.engine,
+            row.notes
+        );
+    }
+    // An output that is not the call's is refused, by every arm.
+    let mut other = both.outputs[0].1.clone();
+    other[0] += Complex::new(1.0, 0.0);
+    call.recorded = Some(other);
+    let refused = with_exec(|exec| measure(&call, &options(ENGINES, 0), exec));
+    for row in &refused.rows {
+        assert!(
+            row.notes.contains("MISMATCH(recorded)"),
+            "{}: {}",
+            row.engine,
+            row.notes
+        );
+    }
+}

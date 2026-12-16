@@ -2,6 +2,7 @@
 //! per-engine runners.
 
 pub mod run;
+#[allow(dead_code)]
 pub mod verify;
 
 #[cfg(feature = "tblis")]
@@ -10,7 +11,7 @@ use std::time::Instant;
 
 use num_complex::Complex;
 use rand::Rng;
-use tcontract::api::{CSpec, Labels, LayoutSpec, OperandSpec, Problem, Scalar};
+use tcontract::api::{CSpec, Labels, LayoutSpec, Op, OperandSpec, Problem, Scalar};
 use tcontract_kernel::Element;
 
 use crate::blas::GemmScalar;
@@ -19,10 +20,16 @@ use crate::corpus::{Layout, Sized};
 /// The binary the shared engines were built into. The three benches compile
 /// this module by path, so a message that is not `tcbench`'s alone names the
 /// binary that prints it.
+// INVARIANT: the shared module is compiled into every QC bench; only the TCCG
+// binary prints its own name.
+#[allow(dead_code)]
 pub const BIN_NAME: &str = env!("CARGO_BIN_NAME");
 
 /// The refusal of `run --reps 0`, under this binary's name: nothing would be
 /// timed, and priming is skipped for every arm.
+// INVARIANT: used by the TCCG main's argument validation; the QC benches parse
+// their own options.
+#[allow(dead_code)]
 pub fn reps_zero_error() -> String {
     format!(
         "{BIN_NAME}: --reps 0 leaves nothing to time and skips priming for every arm; \
@@ -123,15 +130,135 @@ fn operand(l: &Layout) -> OperandSpec {
 
 /// The validated problem of a sized corpus case in storage type `T`: `D` is
 /// overwritten (`beta = 0`), so there is no `C`.
+#[allow(dead_code)]
 pub fn problem_of<T: BenchElem>(s: &Sized) -> Result<Problem, tcontract::Error> {
+    problem_with::<T>(s, Op::Identity, Op::Identity)
+}
+
+/// [`problem_of`] with the element-wise operation each input is read
+/// through: a row whose second operand is the conjugate of a stored tensor
+/// reads that buffer through [`Op::Conjugate`].
+pub fn problem_with<T: BenchElem>(
+    s: &Sized,
+    op_a: Op,
+    op_b: Op,
+) -> Result<Problem, tcontract::Error> {
+    let input = |l: &Layout, op: Op| operand(l).with_op(op);
     Problem::from_labels(
         T::STORAGE,
-        operand(&s.la),
-        operand(&s.lb),
+        input(&s.la, op_a),
+        input(&s.lb, op_b),
         CSpec::Absent,
         operand(&s.lc),
         &Labels::new(&s.idx_a, &s.idx_b, &s.idx_c),
     )
+}
+
+/// How far apart two outputs of one call are.
+///
+/// The relative Frobenius error is the first word.  A contraction whose sums
+/// cancel cannot bring two binary64 evaluations of it to one fixed relative
+/// error, however exact each is; for those the caller gives an elementwise
+/// rounding allowance ([`Inputs::allowance`]) and `excess` says how much of
+/// it the two outputs use.
+#[derive(Clone, Copy, Debug)]
+pub struct Distance {
+    /// `||got - want|| / ||want||`.
+    pub relative: f64,
+    /// The largest elementwise `|got_i - want_i| / allowance_i`; `None` when
+    /// the caller gave no allowance.  At most 1 is within it.
+    pub excess: Option<f64>,
+}
+
+impl Distance {
+    /// Whether the outputs agree: within `tolerance` relatively, or within
+    /// the allowance.
+    pub fn within(self, tolerance: f64) -> bool {
+        self.relative.is_finite()
+            && (self.relative <= tolerance || self.excess.is_some_and(|excess| excess <= 1.0))
+    }
+
+    /// The error for a note, of outputs that agree.
+    pub fn agreed(self) -> String {
+        match self.excess {
+            Some(excess) => format!("{:.2e} bound={excess:.2e}", self.relative),
+            None => format!("{:.2e}", self.relative),
+        }
+    }
+
+    /// The error for a note, of outputs that do not.
+    pub fn apart(self) -> String {
+        match self.excess {
+            Some(excess) => format!("rel_err={:.2e} bound={excess:.2e}", self.relative),
+            None => format!("rel_err={:.2e}", self.relative),
+        }
+    }
+}
+
+/// The distance of `got` from `want`, against `allowance` when it is given.
+pub fn distance<T: Element>(got: &[T], want: &[T], allowance: Option<&[f64]>) -> Distance {
+    Distance {
+        relative: rel_error(got, want),
+        excess: allowance.map(|allowance| {
+            debug_assert_eq!(allowance.len(), want.len());
+            got.iter()
+                .zip(want)
+                .zip(allowance)
+                .map(|((&got, &want), &allow)| {
+                    let apart = Element::sub(got, want).norm();
+                    if apart == 0.0 {
+                        0.0
+                    } else {
+                        apart / allow
+                    }
+                })
+                .fold(0.0, f64::max)
+        }),
+    }
+}
+
+/// What [`run::run_operands`] measured for one call.
+pub struct Measured<T> {
+    /// The row of every arm measured, in execution order.
+    pub rows: Vec<crate::report::Row>,
+    /// Each arm's output, in execution order, when the caller asked for them.
+    pub outputs: Vec<(String, Vec<T>)>,
+    /// `(engine, how far its output is from the first arm measured)` for
+    /// every arm after the first.
+    pub agreement: Vec<(String, Distance)>,
+    /// `(engine, the address of the buffer the engine wrote its output
+    /// into)`, in execution order: where the output of each row was written,
+    /// whether or not that output is among `outputs`.
+    pub written: Vec<(String, usize)>,
+}
+
+impl<T> Default for Measured<T> {
+    fn default() -> Self {
+        Measured {
+            rows: Vec::new(),
+            outputs: Vec::new(),
+            agreement: Vec::new(),
+            written: Vec::new(),
+        }
+    }
+}
+
+/// The operands of one call beyond what its [`Sized`] says
+/// ([`run::run_operands`]).
+pub struct Inputs<'a, T> {
+    pub a: &'a [T],
+    pub b: &'a [T],
+    /// Whether B is read conjugated.  In an alias row A and B are then one
+    /// buffer, the same array and its conjugate view.
+    pub conj_b: bool,
+    /// The output the application recorded for the call, compared against
+    /// beside the engines' agreement with each other.
+    pub recorded: Option<&'a [T]>,
+    /// An elementwise rounding allowance for every output element: two
+    /// outputs are taken to agree when they are this close elementwise, if
+    /// they are not close relatively (see [`Distance`]).  `None` for the
+    /// relative error alone.
+    pub allowance: Option<&'a [f64]>,
 }
 
 /// Which summary of an arm's chronological per-call samples is reported as that

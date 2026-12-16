@@ -26,6 +26,9 @@ use crate::Options;
 
 /// The TCCG corpus verify. `main` has already refused a selection that names
 /// no case, before a thread pool was built.
+// INVARIANT: used by the TCCG binary; the zqcbench seed path has its own
+// verify.
+#[allow(dead_code)]
 pub fn run(opts: &Options, exec: &mut Exec<'_>) -> ExitCode {
     crate::report::print_environment();
 

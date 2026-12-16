@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Reference vectors for the ZQCBench seed generator, from the normative package itself.
+
+The Rust port (`benchmarks/src/seed/generator.rs`) is compared with the
+package's own bytes when `ZQCBENCH_REFERENCE_VECTORS` names the file this
+script writes:
+
+    python3 benchmarks/scripts/zqcbench_reference_vectors.py vectors.json
+    ZQCBENCH_REFERENCE_VECTORS=vectors.json cargo test --release -p tcontract-bench --lib seed::
+
+The package is read and never written: the script imports `rng`, `generator`
+and `scope` from `corpus/seed_generator/` of the corpus repository, which
+needs numpy, and records what they produced:
+
+  package  the SHA-256 of the package's manifest and golden fixture and its
+           default base seed, so a vectors file is compared only with the
+           vendored files it was made from;
+  windows  of every tensor that has reference extents (119), the SHA-256 of
+           a first, a middle and a last window of 4096 elements, in
+           complex128 and in float64, each from `generate_range`;
+  full     of every tensor of at most 128 MiB in complex128 (68), the
+           SHA-256 of the whole tensor generated row-major in both storages,
+           and of the same tensor with its axes stored reversed: in memory
+           order, and in logical order.
+
+The package directory is `../tcontract-qcbench/corpus/seed_generator` unless
+`--package DIR` or `$ZQCBENCH_CORPUS` (the corpus repository) names another.
+
+Exit status: 0 written, 1 the package cannot be read, 2 usage.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+SOURCE_DIR = "corpus/seed_generator"
+WINDOW = 4096
+WHOLE_LIMIT_BYTES = 128 * 2**20
+
+FILES = ("zqcbench_seed_manifest.json", "golden_generator.json")
+STORAGES = ("complex128", "float64")
+
+
+def digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def vectors(package: Path) -> dict:
+    """Runs the package's generator over the manifest's tensors and hashes what it wrote."""
+    sys.path.insert(0, str(package))
+    import generator  # noqa: E402  (the package is imported from where it is)
+
+    manifest_path, golden_path = (package / name for name in FILES)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    base = manifest["base_seed_default"]
+
+    out = {
+        "package": {
+            "manifest_sha256": digest(manifest_path.read_bytes()),
+            "golden_sha256": digest(golden_path.read_bytes()),
+            "base_seed": "%d" % base,
+        },
+        "windows": [],
+        "full": [],
+    }
+    for tid, tensor in manifest["tensors"].items():
+        extents = tensor["reference_extents"]
+        if extents is None:
+            continue
+        scope = tensor["scope"]
+        elements = 1
+        for extent in extents:
+            elements *= extent
+
+        windows = []
+        for j0 in (0, elements * 618 // 1000, max(0, elements - WINDOW)):
+            take = min(WINDOW, elements - j0)
+            row = {"j0": j0, "take": take}
+            for storage in STORAGES:
+                values = generator.generate_range(tid, scope, base, j0, take, dtype=storage)
+                row[storage] = digest(values.tobytes())
+            windows.append(row)
+        out["windows"].append({"tid": tid, "extents": extents, "windows": windows})
+
+        if elements * 16 > WHOLE_LIMIT_BYTES:
+            continue
+        whole = {"tid": tid, "extents": extents, "elements": elements}
+        for storage in STORAGES:
+            values = generator.generate(
+                tid, extents, scope, base, None, storage, chunk_elems=1 << 18)
+            whole[storage] = digest(values.tobytes())
+        # The axes stored slowest first, through a small slab: another memory
+        # order of the same tensor.
+        layout = list(reversed(range(len(extents))))
+        stored = generator.allocate(extents, layout)
+        generator.generate(
+            tid, extents, scope, base, layout, "complex128", chunk_elems=1009, out=stored)
+        whole["rev_layout_logical"] = digest(stored.tobytes())
+        whole["rev_layout_memory"] = digest(stored.base.tobytes())
+        out["full"].append(whole)
+    return out
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
+    parser.add_argument("output", type=Path, help="the JSON file to write")
+    parser.add_argument(
+        "--package",
+        help="the package directory (default: ../tcontract-qcbench/%s, or $ZQCBENCH_CORPUS/%s)"
+             % (SOURCE_DIR, SOURCE_DIR),
+    )
+    args = parser.parse_args(argv)
+    if args.package:
+        package = Path(args.package)
+    else:
+        named = os.environ.get("ZQCBENCH_CORPUS")
+        corpus = Path(named) if named else REPO.parent / "tcontract-qcbench"
+        package = corpus / SOURCE_DIR
+    try:
+        if not (package / "generator.py").is_file():
+            raise FileNotFoundError("no generator.py in %s" % package)
+        out = vectors(package)
+    except (ImportError, OSError, RuntimeError, ValueError, KeyError) as exc:
+        print("error: %s: %s" % (type(exc).__name__, exc), file=sys.stderr)
+        return 1
+    args.output.write_text(json.dumps(out, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    print(
+        "wrote %s: %d windows of %d tensors, %d whole tensors; manifest %s"
+        % (
+            args.output,
+            sum(len(t["windows"]) for t in out["windows"]),
+            len(out["windows"]),
+            len(out["full"]),
+            out["package"]["manifest_sha256"][:16],
+        )
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

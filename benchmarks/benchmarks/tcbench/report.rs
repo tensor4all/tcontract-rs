@@ -81,7 +81,7 @@ fn declared_shape(spec: &str, family: &str) -> (String, String, String) {
 
 /// One CSV field, quoted when it carries a comma or a quote so a note or a JSON
 /// sample list cannot shift the columns.
-fn csv_field(v: impl AsRef<str>) -> String {
+pub fn csv_field(v: impl AsRef<str>) -> String {
     let v = v.as_ref();
     if v.contains(',') || v.contains('"') {
         format!("\"{}\"", v.replace('"', "\"\""))
@@ -91,6 +91,7 @@ fn csv_field(v: impl AsRef<str>) -> String {
 }
 
 impl Results {
+    #[allow(dead_code)]
     pub fn push(&mut self, r: Row) {
         self.rows.push(r);
     }

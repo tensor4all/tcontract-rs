@@ -25,7 +25,10 @@ num-traits = { workspace = true }
 rand = { workspace = true }
 rand_chacha = "0.3"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# `float_roundtrip`: the ZQCBench scope tables are read with correctly rounded
+# decimal-to-binary conversion, so every platform parses the same doubles.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+thiserror = { workspace = true }
 
 [features]
 # Count pool entries per case in `exec_entry` through the threadteam ledger.
