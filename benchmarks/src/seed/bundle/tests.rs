@@ -450,21 +450,24 @@ fn the_anchor_bundle_is_the_manifest_s() {
     }
     assert_eq!(bytes, index.total_bytes);
 
-    // The alias row: A and B are one array and its conjugate view, so at
-    // each site the two files hold the same bytes.
-    for site in ["k0", "k1"] {
-        let files: Vec<&BundleFile> = index
-            .files_of("pbc_r_ri_gdf_hf_corpus/exchange.matrix", Some(site))
-            .collect();
-        assert_eq!(files.len(), 3, "{site}");
-        let a = files.iter().find(|file| file.role == Role::A).expect("A");
-        let b = files.iter().find(|file| file.role == Role::B).expect("B");
-        assert_eq!(b.view, Some(View::Conj));
-        assert_eq!(a.tensor, b.tensor);
-        assert_eq!(bundle.load(a).unwrap(), bundle.load(b).unwrap(), "{site}");
-        // A recorded complex tensor: the conjugate is another array.
-        let values: Vec<C> = bundle.load_values(a).unwrap();
-        assert_eq!(values.len(), a.shape.iter().product::<u64>() as usize);
-        assert!(values.iter().any(|value| value.im != 0.0), "{site}");
-    }
+    // The alias row: A and B are one array and its conjugate view, so the
+    // two files hold the same bytes. The row's canonical call is `k0`; its
+    // recorded `k1` site is retired and owns no anchor file.
+    let row = "pbc_r_ri_gdf_hf_corpus/exchange.matrix";
+    let files: Vec<&BundleFile> = index.files_of(row, Some("k0")).collect();
+    assert_eq!(files.len(), 3);
+    let a = files.iter().find(|file| file.role == Role::A).expect("A");
+    let b = files.iter().find(|file| file.role == Role::B).expect("B");
+    assert_eq!(b.view, Some(View::Conj));
+    assert_eq!(a.tensor, b.tensor);
+    assert_eq!(bundle.load(a).unwrap(), bundle.load(b).unwrap());
+    // A recorded complex tensor: the conjugate is another array.
+    let values: Vec<C> = bundle.load_values(a).unwrap();
+    assert_eq!(values.len(), a.shape.iter().product::<u64>() as usize);
+    assert!(values.iter().any(|value| value.im != 0.0));
+    assert_eq!(
+        index.files_of(row, Some("k1")).count(),
+        0,
+        "a retired site owns no anchor file"
+    );
 }

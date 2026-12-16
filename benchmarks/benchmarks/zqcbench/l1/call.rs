@@ -518,13 +518,17 @@ fn sized(name: &str, plan: &SitePlan, extents: [&[u64]; 3], b_order: Option<&[us
     }
     let shape = |extents: &[u64]| -> Vec<i64> { extents.iter().map(|&n| n as i64).collect() };
     let case = case(name, plan);
+    #[cfg(feature = "tblis")]
     let (labels_a, labels_b, labels_c) =
         (case.a.to_string(), case.b.to_string(), case.c.to_string());
     Sized {
         case,
         layout: None,
+        #[cfg(feature = "tblis")]
         labels_a,
+        #[cfg(feature = "tblis")]
         labels_b,
+        #[cfg(feature = "tblis")]
         labels_c,
         labels,
         extents: sizes,

@@ -147,8 +147,15 @@ impl CaseAxes for Case {
 pub struct Sized {
     pub case: Case,
     pub layout: Option<String>,
+    /// The operand labels as text, read only by the shared TBLIS baseline's
+    /// `Operand::new`. This corpus declares the base order only, so each is
+    /// always equal to `case.a` / `case.b` / `case.c`; the plan engine takes
+    /// its labels from `case` and `idx_*`, its strides from `la`/`lb`/`lc`.
+    #[cfg(feature = "tblis")]
     pub labels_a: String,
+    #[cfg(feature = "tblis")]
     pub labels_b: String,
+    #[cfg(feature = "tblis")]
     pub labels_c: String,
     pub labels: Vec<char>,
     pub extents: Vec<i64>,
@@ -327,8 +334,11 @@ pub fn size_case_stressed(case: &Case, tensor_bytes: f64, stress: Stress) -> Siz
     Sized {
         case: case.clone(),
         layout: None,
+        #[cfg(feature = "tblis")]
         labels_a: case.a.to_string(),
+        #[cfg(feature = "tblis")]
         labels_b: case.b.to_string(),
+        #[cfg(feature = "tblis")]
         labels_c: case.c.to_string(),
         labels,
         extents,
