@@ -2,6 +2,11 @@
 //!
 //! Engines: `plan` (the planner's own choice under the knobs), `packed` (the
 //! packed driver, forced), and the external baselines `ttgt` and `tblis`.
+//!
+//! Every entry point goes through one engine loop ([`run_engines`]): the
+//! fixed corpora on operands the harness samples ([`run_case`]), a caller's
+//! own operands with every arm's output kept ([`run_operands`]), or written
+//! into an output view the caller keeps ([`run_operands_into`]).
 
 use std::process::ExitCode;
 
@@ -13,10 +18,7 @@ use tcontract::{Plan, PlanConfig};
 use tcontract_exec::Exec;
 use tcontract_kernel::Element;
 
-use super::{
-    distance, gflops, problem_of, problem_with, rel_error, timed, timed_prepare, BenchElem, Inputs,
-    Measured,
-};
+use super::{distance, gflops, problem_with, timed, timed_prepare, BenchElem, Inputs, Measured};
 use crate::corpus::{self, Declared, Sized};
 use crate::report::{Results, Row, Table};
 #[cfg(feature = "blas")]
@@ -129,315 +131,44 @@ pub fn run(opts: &Options, exec: &mut Exec<'_>) -> ExitCode {
 
 /// Measure one case for one element type across all requested engines, in the
 /// order [`Options::exec_order`] gives (the declared rows rotated per process
-/// start).
-// INVARIANT: used by the TCCG run; the zqcbench seed path uses run_operands_into.
+/// start), on operands the harness samples itself, through
+/// [`run_operands_into`]: the one engine loop ([`run_engines`]) that
+/// [`run_operands`] runs too.
+// INVARIANT: used by the TCCG and QC runs; the zqcbench seed path has its
+// operands made for it and calls `run_operands`.
 #[allow(dead_code)]
 pub fn run_case<T>(
     s: &Sized,
     opts: &Options,
     exec: &mut Exec<'_>,
     results: &mut Results,
-    mut census: Option<&mut crate::report::Census>,
+    census: Option<&mut crate::report::Census>,
 ) where
     T: BenchElem,
 {
-    let order = opts.exec_order();
-    let problem = match problem_of::<T>(s) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("{} [{}]: description failed: {e}", s.case_id(), T::NAME);
-            if let Some(c) = census.as_deref_mut() {
-                for name in &order {
-                    c.mark_skipped(&s.case_id(), T::NAME, name, "description failed");
-                }
-            }
-            return;
-        }
+    let (a, b, mut d) = sample_operands::<T>(s);
+    let inputs = Inputs {
+        a: &a,
+        b: &b,
+        conj_b: false,
+        recorded: None,
+        allowance: None,
     };
-    let knobs = crate::knobs::get();
-    let plan_for = |config: &PlanConfig| match Plan::<T>::new(&problem, config) {
-        Ok(p) => Some(p),
-        Err(e) => {
-            eprintln!("{} [{}]: planning failed: {e}", s.case_id(), T::NAME);
-            None
-        }
-    };
+    let measured = run_operands_into(s, opts, exec, &inputs, census, &mut d);
+    results.rows.extend(measured.rows);
+}
 
-    let (m, n, k) = s.mnk();
-    let macs = s.macs();
-
+/// The operands of a fixed-corpus case: A and B sampled from one fixed seed,
+/// so every run of a case sees the same values, and the output zeroed.
+pub(crate) fn sample_operands<T>(s: &Sized) -> (Vec<T>, Vec<T>, Vec<T>)
+where
+    T: BenchElem,
+{
     let mut rng = ChaCha8Rng::seed_from_u64(0x5EED);
     let a: Vec<T> = (0..s.elems_a()).map(|_| T::sample(&mut rng)).collect();
     let b: Vec<T> = (0..s.elems_b()).map(|_| T::sample(&mut rng)).collect();
-    let mut d: Vec<T> = vec![<T as Element>::zero(); s.elems_c()];
-
-    let mut reference: Option<Vec<T>> = None;
-    // The first arm measured for a case becomes the reference the rest are compared
-    // against, so a case measured by one arm alone has nothing checking its output;
-    // this counts the comparisons that actually happened.
-    let mut comparisons = 0usize;
-    let mut check = |name: &str, d: &Vec<T>, reference: &mut Option<Vec<T>>| -> String {
-        match reference {
-            None => {
-                *reference = Some(d.clone());
-                String::new()
-            }
-            Some(r) => {
-                comparisons += 1;
-                let err = rel_error(d, r);
-                let tol = if core::mem::size_of::<T::Real>() == 4 {
-                    1e-3
-                } else {
-                    1e-10
-                };
-                if !err.is_finite() || err > tol {
-                    format!("MISMATCH({name}) rel_err={err:.2e}")
-                } else {
-                    String::new()
-                }
-            }
-        }
-    };
-
-    // The budget is fixed for the run; read it once so the row closure below
-    // does not hold the (mutably lent) context.
-    let threads = exec.budget();
-    let push = |engine: &str,
-                samples: Vec<f64>,
-                spread: f64,
-                prepare: f64,
-                reg_a: f64,
-                reg_b: f64,
-                notes: String,
-                results: &mut Results,
-                census: Option<&mut crate::report::Census>| {
-        // The arm's reported time is the requested statistic of its samples, so
-        // the evidence's `total_ms` and the human table always agree.
-        let secs = opts.statistic.of(&samples);
-        results.push(Row {
-            case: s.case_id(),
-            base_case: s.case.name.to_string(),
-            layout: s.layout_name().to_string(),
-            dtype: T::NAME.to_string(),
-            engine: engine.to_string(),
-            threads,
-            m,
-            n,
-            k,
-            macs,
-            secs,
-            spread,
-            prepare_s: prepare,
-            gflops: gflops::<T>(macs, secs),
-            reg_a,
-            reg_b,
-            notes,
-            samples,
-        });
-        if let Some(c) = census {
-            c.mark_ok(&s.case_id(), T::NAME, engine);
-        }
-    };
-
-    // ---- every engine, in the requested execution order ---------------------
-    //
-    // Regularity is reported against the orientation the packed engine actually
-    // executes in, which is not necessarily `A`-rows / `B`-columns; a strategy
-    // that does not use the packed driver reports no regularity (0, 0).
-    let mut regularity = (0.0f64, 0.0f64);
-    // BenchThreads owns the warm arena/pool outside the timed region.
-    for name in &order {
-        if !opts.engine(name) {
-            continue;
-        }
-        match name.as_str() {
-            // ---- this library: the planner's choice, and the packed driver ---
-            "plan" | "packed" => {
-                let config = if name == "packed" {
-                    knobs.packed_config()
-                } else {
-                    knobs.config()
-                };
-                // The plan is the work this arm does before the timed call, and the
-                // policy that excludes it is why the harness builds one at all;
-                // recording it keeps the exclusion legible, since the reference has
-                // no equivalent to hoist.
-                let (p, prepare) = timed_prepare(3, || plan_for(&config));
-                let Some(p) = p else {
-                    if let Some(c) = census.as_deref_mut() {
-                        c.mark_skipped(&s.case_id(), T::NAME, name, "planning failed");
-                    }
-                    continue;
-                };
-                let report = p.report();
-                let (reg_a, reg_b) = report
-                    .packed
-                    .as_ref()
-                    .map_or((0.0, 0.0), |r| (r.regular_rows, r.regular_cols));
-                if report.packed.is_some() && regularity == (0.0, 0.0) {
-                    regularity = (reg_a, reg_b);
-                }
-                let (_, spread, samples) = timed(opts.reps, opts.prime_ms, || {
-                    // SAFETY: the buffers are sized by the layouts, `D` is exclusive
-                    // and `beta = 0` reads no previous value.
-                    unsafe {
-                        p.execute_raw(
-                            exec,
-                            <T as Element>::one(),
-                            a.as_ptr(),
-                            b.as_ptr(),
-                            <T as Element>::zero(),
-                            std::ptr::null(),
-                            d.as_mut_ptr(),
-                        )
-                    }
-                    .expect("a validated plan runs")
-                });
-                // `MR x NR`, the orientation and the blocking go in the notes because
-                // they are not constants per dtype: a CSV without them cannot be
-                // re-read later.
-                let notes = match &report.packed {
-                    Some(r) => format!(
-                        "{} {}x{} {} {}x{}x{} {} {}",
-                        r.family_id,
-                        r.mr,
-                        r.nr,
-                        if r.swapped { "BA" } else { "AB" },
-                        r.mc,
-                        r.kc,
-                        r.nc,
-                        tcontract_bench::partition::describe(r),
-                        check(name, &d, &mut reference)
-                    ),
-                    None => format!(
-                        "{} {}",
-                        report.algorithm.name(),
-                        check(name, &d, &mut reference)
-                    ),
-                }
-                .trim()
-                .to_string();
-                push(
-                    name,
-                    samples,
-                    spread,
-                    prepare,
-                    reg_a,
-                    reg_b,
-                    notes,
-                    results,
-                    census.as_deref_mut(),
-                );
-            }
-
-            // ---- TTGT ----------------------------------------------------
-            #[cfg(feature = "blas")]
-            "ttgt" => {
-                let ((tp, mut scratch), prepare) = timed_prepare(3, || {
-                    let tp = TtgtPlan::new(&problem);
-                    let scratch = TtgtScratch::<T>::new(&tp);
-                    (tp, scratch)
-                });
-                let mut dt: Vec<T> = vec![<T as Element>::zero(); s.elems_c()];
-                // `beta = 0` reads no C, so the timed call passes none. This used to
-                // pass `&dt.clone()`, to satisfy the borrow checker: one allocation
-                // and one full copy of the output *inside* every timed call (up to
-                // 37.7 MB at c64), which the timing policy excludes and which the
-                // verify path never paid -- it passes an empty slice.
-                let (_, spread, samples) = timed(opts.reps, opts.prime_ms, || {
-                    ttgt(
-                        &tp,
-                        <T as Element>::one(),
-                        &a,
-                        &b,
-                        <T as Element>::zero(),
-                        &[],
-                        &mut dt,
-                        &mut scratch,
-                    )
-                });
-                let notes = check("ttgt", &dt, &mut reference);
-                push(
-                    "ttgt",
-                    samples,
-                    spread,
-                    prepare,
-                    regularity.0,
-                    regularity.1,
-                    notes,
-                    results,
-                    census.as_deref_mut(),
-                );
-            }
-
-            // ---- TBLIS ---------------------------------------------------
-            #[cfg(feature = "tblis")]
-            "tblis" => {
-                use crate::tblis as tb;
-                let ((mut oa, mut ob, mut oc), prepare) = timed_prepare(3, || {
-                    (
-                        tb::Operand::new(s.la.extents(), s.la.strides(), &s.labels_a),
-                        tb::Operand::new(s.lb.extents(), s.lb.strides(), &s.labels_b),
-                        tb::Operand::new(s.lc.extents(), s.lc.strides(), &s.labels_c),
-                    )
-                });
-                // Reuse the plan arm's output buffer: its result is already
-                // cloned into `reference`, and `check` compares against that,
-                // so a second output-sized allocation here would raise the
-                // case peak by one C for nothing.
-                let ta = oa.tensor(
-                    T::TBLIS_TYPE,
-                    T::tblis_scalar(1.0),
-                    a.as_ptr() as *mut std::ffi::c_void,
-                );
-                let tbv = ob.tensor(
-                    T::TBLIS_TYPE,
-                    T::tblis_scalar(1.0),
-                    b.as_ptr() as *mut std::ffi::c_void,
-                );
-                let (_, spread, samples) = timed(opts.reps, opts.prime_ms, || {
-                    let mut tc = oc.tensor(
-                        T::TBLIS_TYPE,
-                        T::tblis_scalar(0.0),
-                        d.as_mut_ptr() as *mut std::ffi::c_void,
-                    );
-                    unsafe {
-                        tb::tblis_tensor_mult(
-                            std::ptr::null(),
-                            std::ptr::null(),
-                            &ta,
-                            oa.labels(),
-                            &tbv,
-                            ob.labels(),
-                            &mut tc,
-                            oc.labels(),
-                        )
-                    }
-                });
-                let notes = check("tblis", &d, &mut reference);
-                push(
-                    "tblis",
-                    samples,
-                    spread,
-                    prepare,
-                    regularity.0,
-                    regularity.1,
-                    notes,
-                    results,
-                    census.as_deref_mut(),
-                );
-            }
-            _ => {}
-        }
-    }
-
-    if comparisons == 0 {
-        eprintln!(
-            "warning: {} {}: one arm was measured, so nothing cross-checked its output              (the first arm measured is the reference for the others)",
-            s.case_id(),
-            T::NAME
-        );
-    }
+    let d: Vec<T> = vec![<T as Element>::zero(); s.elems_c()];
+    (a, b, d)
 }
 
 // INVARIANT: used by the TCCG run; the zqcbench seed path has its own report.
@@ -649,8 +380,7 @@ where
 /// caller reads that from [`Measured::written`].  A view of another size is
 /// refused: nothing runs, every arm is skipped in the census, and the rows
 /// are empty.
-// INVARIANT: used by the zqcbench seed path; the fixed-corpus benches do not
-// call it.
+// INVARIANT: used by `run_case`; the zqcbench seed path calls `run_operands`.
 #[allow(dead_code)]
 pub fn run_operands_into<T>(
     s: &Sized,
@@ -755,7 +485,7 @@ where
     let problem = match problem_with::<T>(s, Op::Identity, op_b) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("{} [{}]: description failed: {e}", s.case.name, T::NAME);
+            eprintln!("{} [{}]: description failed: {e}", s.case_id(), T::NAME);
             if let Some(c) = census.as_deref_mut() {
                 for name in &order {
                     c.mark_skipped(&s.case_id(), T::NAME, name, "description failed");
@@ -768,7 +498,7 @@ where
     let plan_for = |config: &PlanConfig| match Plan::<T>::new(&problem, config) {
         Ok(p) => Some(p),
         Err(e) => {
-            eprintln!("{} [{}]: planning failed: {e}", s.case.name, T::NAME);
+            eprintln!("{} [{}]: planning failed: {e}", s.case_id(), T::NAME);
             None
         }
     };
@@ -875,7 +605,9 @@ where
         // the evidence's `total_ms` and the human table always agree.
         let secs = opts.statistic.of(&samples);
         rows.push(Row {
-            case: s.case.name.to_string(),
+            // The variant's identity: the bare case id, or the case and its
+            // layout tag.
+            case: s.case_id(),
             layout: s.layout_name().to_string(),
             base_case: s.case.name.to_string(),
             dtype: T::NAME.to_string(),
@@ -1031,13 +763,15 @@ where
             #[cfg(feature = "tblis")]
             "tblis" => {
                 use crate::tblis as tb;
+                // The labels in the order the strides give the axes: the
+                // storage order of each operand, as `Sized` was built with it.
                 let ((mut oa, mut ob, mut oc), prepare) = timed_prepare(3, || {
-                    let b = tb::Operand::new(s.lb.extents(), s.lb.strides(), s.case.b);
+                    let b = tb::Operand::new(s.lb.extents(), s.lb.strides(), &s.labels_b);
                     (
-                        tb::Operand::new(s.la.extents(), s.la.strides(), s.case.a),
+                        tb::Operand::new(s.la.extents(), s.la.strides(), &s.labels_a),
                         // The conjugate is TBLIS's own view of the buffer.
                         if inputs.conj_b { b.conjugate() } else { b },
-                        tb::Operand::new(s.lc.extents(), s.lc.strides(), s.case.c),
+                        tb::Operand::new(s.lc.extents(), s.lc.strides(), &s.labels_c),
                     )
                 });
                 // Reuse the plan arm's output buffer: its result is already
@@ -1093,7 +827,7 @@ where
     if comparisons == 0 {
         eprintln!(
             "warning: {} {}: one arm was measured, so nothing cross-checked its output              (the first arm measured is the reference for the others)",
-            s.case.name,
+            s.case_id(),
             T::NAME
         );
     }

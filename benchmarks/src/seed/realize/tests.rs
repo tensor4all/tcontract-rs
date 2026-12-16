@@ -12,7 +12,8 @@ use tcontract_exec::Exec;
 
 use super::{call_metadata, fill, operands, Generated, Mapping};
 use crate::seed::generator::{element, to_le_bytes, TensorRequest, DEFAULT_CHUNK_ELEMS};
-use crate::seed::manifest::{parse_domains, KConserv, Read, Realization, SeedManifest};
+use crate::seed::manifest::{parse_domains, Read, Realization, SeedManifest};
+use crate::seed::momentum::Mesh;
 use crate::seed::record::{Call, Record, System};
 use crate::seed::sha256::{hex, sha256};
 use crate::seed::SeedError;
@@ -70,13 +71,13 @@ fn built(
     exec: &mut Exec<'_>,
     read: &Read,
     metadata: &[u64],
-    table: &KConserv,
+    mesh: &Mesh,
     parent: &[C],
     granularity: usize,
     call: &Call,
     role: &str,
 ) -> Vec<C> {
-    let mapping = Mapping::new(read, metadata, table).expect("the read maps");
+    let mapping = Mapping::new(read, metadata, mesh).expect("the read maps");
     let mut out = vec![C::new(0.0, 0.0); mapping.total()];
     let values = |out: &mut [C], from: u64| -> Result<(), SeedError> {
         let from = usize::try_from(from).expect("an index");
@@ -97,7 +98,7 @@ fn built(
             Some(order) => run.parent + order[within] as u64,
         };
         assert_eq!(
-            mapping.parent_of(at, metadata, table),
+            mapping.parent_of(at, metadata, mesh),
             said,
             "{role} of {} at {at}",
             call.row
@@ -119,7 +120,7 @@ fn check_calls(exec: &mut Exec<'_>, manifest: &SeedManifest, record: &Record) ->
     let mut checked = 0;
     for (name, calls, held) in SYSTEMS {
         let system = record.system(name).expect("a fixture system");
-        let table = system.table().expect("the system's k-point table");
+        let mesh = system.mesh().expect("the system's mesh");
         assert_eq!(system.calls.len(), calls, "{name}");
         assert_eq!(
             system.calls.iter().filter(|call| call.a.is_some()).count(),
@@ -137,7 +138,7 @@ fn check_calls(exec: &mut Exec<'_>, manifest: &SeedManifest, record: &Record) ->
             };
             assert_eq!(call.equation, row.equation, "{}", call.row);
             assert_eq!(call.metadata.len(), realized.metadata.len(), "{}", call.row);
-            call_metadata(realized, &call.metadata, &table).expect("the call conserves momentum");
+            call_metadata(realized, &call.metadata, &mesh).expect("the call conserves momentum");
             let domains = parse_domains(&row.index_domains).expect("the row's domains");
             for (role, read, wanted, held) in [
                 ("A", &realized.a, &call.a_sha256, &call.a),
@@ -147,7 +148,7 @@ fn check_calls(exec: &mut Exec<'_>, manifest: &SeedManifest, record: &Record) ->
                 let parent = parent_of(system, &read.tensor);
                 // Every fibre cut as fine as it can be, then whole: the same
                 // operand, and the route's.
-                let operand = built(exec, &read, &call.metadata, &table, &parent, 1, call, role);
+                let operand = built(exec, &read, &call.metadata, &mesh, &parent, 1, call, role);
                 assert_eq!(
                     digest(&operand),
                     *wanted,
@@ -159,7 +160,7 @@ fn check_calls(exec: &mut Exec<'_>, manifest: &SeedManifest, record: &Record) ->
                     exec,
                     &read,
                     &call.metadata,
-                    &table,
+                    &mesh,
                     &parent,
                     usize::MAX,
                     call,
@@ -206,11 +207,11 @@ fn check_generated(
     exec: &mut Exec<'_>,
     read: &Read,
     metadata: &[u64],
-    table: &KConserv,
+    mesh: &Mesh,
     manifest: &SeedManifest,
     base_seed: u64,
 ) {
-    let mapping = Mapping::new(read, metadata, table).expect("the read maps");
+    let mapping = Mapping::new(read, metadata, mesh).expect("the read maps");
     let spec = &manifest.tensors[&read.tensor].spec;
     let generated = Generated::new(manifest, base_seed, &read.tensor).expect("a tensor");
     let mut out = vec![C::new(0.0, 0.0); mapping.total()];
@@ -228,7 +229,7 @@ fn check_generated(
             &read.tensor,
             spec,
             base_seed,
-            mapping.parent_of(at, metadata, table),
+            mapping.parent_of(at, metadata, mesh),
         )
         .expect("an element");
         if read.conj {
@@ -259,7 +260,7 @@ fn a_generated_operand_is_its_parents_elements() {
         // called the row with there.
         for (name, ..) in SYSTEMS {
             let system = record.system(name).expect("a fixture system");
-            let table = system.table().expect("the system's k-point table");
+            let mesh = system.mesh().expect("the system's mesh");
             for row in manifest.rows.iter().filter(|row| {
                 row.realization
                     .as_ref()
@@ -273,14 +274,14 @@ fn a_generated_operand_is_its_parents_elements() {
                 for call in system.calls_of(&row.name()) {
                     for read in [&realized.a, &realized.b] {
                         let read = at_system(read, &domains, system);
-                        check_generated(exec, &read, &call.metadata, &table, &manifest, base_seed);
+                        check_generated(exec, &read, &call.metadata, &mesh, &manifest, base_seed);
                     }
                 }
             }
         }
         // At the reference extents, for every operand small enough to hold
         // here: the whole mesh at the Gamma point's channels.
-        let table = &manifest.momentum.kconserv;
+        let mesh = &manifest.momentum.mesh;
         let mut at_reference = 0;
         for row in manifest.rows.iter().filter(|row| row.tier == 1) {
             let Some(Realization::Realized(realized)) = &row.realization else {
@@ -291,7 +292,7 @@ fn a_generated_operand_is_its_parents_elements() {
                 if read.elements > 1 << 20 {
                     continue;
                 }
-                check_generated(exec, read, &metadata, table, &manifest, base_seed);
+                check_generated(exec, read, &metadata, mesh, &manifest, base_seed);
                 at_reference += 1;
             }
         }
@@ -302,7 +303,7 @@ fn a_generated_operand_is_its_parents_elements() {
 #[test]
 fn the_metadata_is_checked_before_anything_is_read() {
     let manifest = SeedManifest::vendored().expect("the vendored manifest");
-    let table = &manifest.momentum.kconserv;
+    let mesh = &manifest.momentum.mesh;
     let realized = |name: &str| match &manifest
         .rows
         .iter()
@@ -315,24 +316,24 @@ fn the_metadata_is_checked_before_anything_is_read() {
     };
     let sector = realized("pbc_rccsd_t_corpus/T.connected.virtual");
     assert_eq!(sector.metadata.len(), 6);
-    let error = call_metadata(sector, &[0, 0, 0, 0, 0], table).expect_err("five of six");
+    let error = call_metadata(sector, &[0, 0, 0, 0, 0], mesh).expect_err("five of six");
     assert!(error.contains("the row names"), "{error}");
-    let error = call_metadata(sector, &[0, 0, 0, 0, 0, 27], table).expect_err("no k-point");
+    let error = call_metadata(sector, &[0, 0, 0, 0, 0, 27], mesh).expect_err("no k-point");
     assert!(error.contains("not one of the mesh's 27"), "{error}");
     // ki + kj + kk = 3 k-points of 3 is the Gamma point: kc = 0, not 2.
-    let error = call_metadata(sector, &[1, 1, 0, 0, 0, 0], table).expect_err("no conservation");
+    let error = call_metadata(sector, &[1, 1, 0, 0, 0, 0], mesh).expect_err("no conservation");
     assert!(error.contains("does not conserve momentum"), "{error}");
-    call_metadata(sector, &[1, 1, 0, 0, 0, 2], table).expect("ki + kj + kk - ka - kb");
-    call_metadata(sector, &[1, 1, 1, 0, 0, 0], table).expect("three of three is the Gamma point");
+    call_metadata(sector, &[1, 1, 0, 0, 0, 2], mesh).expect("ki + kj + kk - ka - kb");
+    call_metadata(sector, &[1, 1, 1, 0, 0, 0], mesh).expect("three of three is the Gamma point");
     let channel = realized("pbc_rccsd_corpus/t1.svovv");
     assert_eq!(channel.metadata, ["ka"]);
-    call_metadata(channel, &[13], table).expect("a channel");
+    call_metadata(channel, &[13], mesh).expect("a channel");
     let whole = realized("pbc_rccsd_corpus/energy.w");
     assert!(whole.metadata.is_empty());
-    call_metadata(whole, &[], table).expect("the whole mesh is one call");
+    call_metadata(whole, &[], mesh).expect("the whole mesh is one call");
 
     // A read at metadata it does not have is not mapped.
-    let error = Mapping::new(&sector.a, &[0; 5], table).expect_err("too few names");
+    let error = Mapping::new(&sector.a, &[0; 5], mesh).expect_err("too few names");
     assert!(
         error.to_string().contains("metadata name number 5, of 5"),
         "{error}"
@@ -357,16 +358,13 @@ fn the_operands_of_a_call_read_the_parent() {
     assert!(!realized.alias);
     with_exec(4, |exec| {
         let tensor = &manifest.tensors[&realized.b.tensor];
-        let parent = TensorRequest::new(
-            &realized.b.tensor,
-            tensor.reference_extents.as_deref().expect("extents"),
-            &tensor.spec,
-        )
-        .generate::<C>(base_seed, exec, DEFAULT_CHUNK_ELEMS)
-        .expect("the parent");
+        let parent =
+            TensorRequest::new(&realized.b.tensor, tensor.extents.as_slice(), &tensor.spec)
+                .generate::<C>(base_seed, exec, DEFAULT_CHUNK_ELEMS)
+                .expect("the parent");
         let (o, v) = (4usize, 54usize);
         for (kk, metadata) in [(0, [0, 0, 0, 0, 0, 0]), (5, [1, 1, 5, 1, 1, 5])] {
-            call_metadata(realized, &metadata, &manifest.momentum.kconserv)
+            call_metadata(realized, &metadata, &manifest.momentum.mesh)
                 .expect("a conserving sextuple");
             let made = operands::<C>(realized, &metadata, &manifest, base_seed, exec)
                 .expect("the operands");

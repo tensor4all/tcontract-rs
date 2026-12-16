@@ -9,7 +9,7 @@
 //! differs.
 //!
 //! Element mapping (the definition a port implements; `words` are
-//! [`crate::seed::philox::words`]):
+//! [`crate::seed::philox::Parameters::words`], the contract's parameters):
 //!
 //! ```text
 //! u  = (w0 >> 11) 2**-53                        uniform in [0, 1)
@@ -78,8 +78,8 @@ use num_complex::Complex;
 use tcontract_exec::Exec;
 
 use crate::seed::exp2::exp2;
-use crate::seed::philox::{tensor_key, words, Key, Words};
-use crate::seed::scope::{ScopeSpec, FLOOR_EXP, QLEV};
+use crate::seed::philox::{tensor_key, Key, Parameters, Words};
+use crate::seed::scope::ScopeSpec;
 use crate::seed::SeedError;
 
 /// Size of the segments the threads take, in elements, unless a caller
@@ -575,7 +575,7 @@ impl<L: Iterator, R: Iterator<Item = L::Item>> Iterator for Either<L, R> {
 }
 
 /// The storage bytes of `values`, little-endian: real part, then imaginary
-/// part.  The form the golden fixture and the anchor bundle use.
+/// part.  The form the golden fixture uses.
 pub fn to_le_bytes<T: SeedElem>(values: &[T]) -> Vec<u8> {
     let mut out = Vec::with_capacity(values.len() * T::DTYPE.size());
     for &value in values {
@@ -654,12 +654,12 @@ fn uniform(word: u64) -> f64 {
     (word >> 11) as f64 * TWO_POW_MINUS_53
 }
 
-/// `searchsorted(QLEV, p, 'right') - 1` clipped to the last segment: the
+/// `searchsorted(levels, p, 'right') - 1` clipped to the last segment: the
 /// segment of a coordinate below the top level.
 #[inline]
-fn segment(p: f64) -> usize {
+fn segment(levels: &[f64; 21], p: f64) -> usize {
     let mut seg = 0;
-    while seg < 20 && QLEV[seg + 1] <= p {
+    while seg < 20 && levels[seg + 1] <= p {
         seg += 1;
     }
     seg
@@ -667,15 +667,15 @@ fn segment(p: f64) -> usize {
 
 /// The drawn modulus (0 where the element is zero) and its zero flag.
 #[inline]
-fn modulus(w0: u64, zero_frac: f64, quantile_log2: &[f64; 21], slope: &[f64; 20]) -> (f64, bool) {
+fn modulus(w0: u64, spec: &ScopeSpec, quantile_log2: &[f64; 21], slope: &[f64; 20]) -> (f64, bool) {
     let u = uniform(w0);
-    if u < zero_frac {
+    if u < spec.zero_frac {
         return (0.0, true);
     }
-    let p = (u - zero_frac) / (1.0 - zero_frac);
-    let seg = segment(p);
-    let y = quantile_log2[seg] + slope[seg] * (p - QLEV[seg]);
-    if y < FLOOR_EXP {
+    let p = (u - spec.zero_frac) / (1.0 - spec.zero_frac);
+    let seg = segment(&spec.qlev, p);
+    let y = quantile_log2[seg] + slope[seg] * (p - spec.qlev[seg]);
+    if y < spec.floor_exp {
         (0.0, true)
     } else {
         (exp2(y), false)
@@ -685,7 +685,7 @@ fn modulus(w0: u64, zero_frac: f64, quantile_log2: &[f64; 21], slope: &[f64; 20]
 /// `(a, b)`: a uniform point of the open unit disk, by rejection from the
 /// square, redrawn from the words of attempts 1, 2, ...
 #[inline]
-fn disk_point(key: Key, j: u64, first: Words) -> Result<(f64, f64), SeedError> {
+fn disk_point(philox: Parameters, key: Key, j: u64, first: Words) -> Result<(f64, f64), SeedError> {
     let mut drawn = first;
     let mut attempt = 0u32;
     loop {
@@ -703,7 +703,7 @@ fn disk_point(key: Key, j: u64, first: Words) -> Result<(f64, f64), SeedError> {
                  corrupted: check the Philox port"
             )));
         }
-        drawn = words(key, j, attempt);
+        drawn = philox.words(key, j, attempt);
     }
 }
 
@@ -722,16 +722,19 @@ pub(crate) fn fill_words<T: SeedElem>(
     // `None` only for an all-zero scope, returned above.
     let quantile_log2 = spec.quantile_log2().expect("a table with quantiles");
     let slope = spec.slope().expect("a table with quantiles");
+    // The Philox parameters are the contract's, resolved once for the whole
+    // range: the loop below never reaches for the contract.
+    let philox = Parameters::of_contract();
     let mut j = j0;
     for slot in out.iter_mut() {
-        let first = words(key, j, 0);
-        let (modulus, zero) = modulus(first.0[0], spec.zero_frac, quantile_log2, slope);
+        let first = philox.words(key, j, 0);
+        let (modulus, zero) = modulus(first.0[0], spec, quantile_log2, slope);
         *slot = if zero {
             T::parts(0.0, 0.0)
         } else if real_path {
             T::parts(modulus * (1.0 - 2.0 * ((first.0[1] & 1) as f64)), 0.0)
         } else {
-            let (a, b) = disk_point(key, j, first)?;
+            let (a, b) = disk_point(philox, key, j, first)?;
             let scaled = spec.imag_weight * b;
             let norm = (a * a + scaled * scaled).sqrt();
             T::parts(modulus * (a / norm), modulus * (scaled / norm))

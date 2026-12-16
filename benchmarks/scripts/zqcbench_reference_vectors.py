@@ -15,13 +15,17 @@ needs numpy, and records what they produced:
   package  the SHA-256 of the package's manifest and golden fixture and its
            default base seed, so a vectors file is compared only with the
            vendored files it was made from;
-  windows  of every tensor that has reference extents (119), the SHA-256 of
-           a first, a middle and a last window of 4096 elements, in
-           complex128 and in float64, each from `generate_range`;
-  full     of every tensor of at most 128 MiB in complex128 (68), the
+  windows  of every tensor of the manifest (121), the SHA-256 of a first,
+           a middle and a last window of 4096 elements, in complex128 and in
+           float64, each from `generate_range`;
+  full     of every tensor of at most 128 MiB in complex128 (69), the
            SHA-256 of the whole tensor generated row-major in both storages,
            and of the same tensor with its axes stored reversed: in memory
            order, and in logical order.
+
+A tensor's extents are its index domains on its system's extents, or the
+explicit extents of a side file without domains, as the runtime manifest
+(schema 2) gives them and its reader derives them.
 
 The package directory is `../tcontract-qcbench/corpus/seed_generator` unless
 `--package DIR` or `$ZQCBENCH_CORPUS` (the corpus repository) names another.
@@ -50,6 +54,16 @@ def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def runtime_extents(runtime: dict, tid: str) -> list:
+    """A runtime tensor's extents: its index domains on its system's extents, or
+    the explicit extents of a side file without domains."""
+    tensor = runtime["tensors"][tid]
+    if "index_domains" not in tensor:
+        return list(tensor["extents"])
+    base = runtime["systems"][tid.split(":", 1)[0]]["extents"]
+    return [base[part.split(":", 1)[1]] for part in tensor["index_domains"].split(",")]
+
+
 def vectors(package: Path) -> dict:
     """Runs the package's generator over the manifest's tensors and hashes what it wrote."""
     sys.path.insert(0, str(package))
@@ -69,9 +83,7 @@ def vectors(package: Path) -> dict:
         "full": [],
     }
     for tid, tensor in manifest["tensors"].items():
-        extents = tensor["reference_extents"]
-        if extents is None:
-            continue
+        extents = runtime_extents(manifest, tid)
         scope = tensor["scope"]
         elements = 1
         for extent in extents:

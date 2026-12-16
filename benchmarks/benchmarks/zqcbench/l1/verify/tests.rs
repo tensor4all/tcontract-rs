@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use num_complex::Complex;
 use tcontract_bench::seed::manifest::{Realization, SeedManifest};
+use tcontract_bench::seed::provenance::Provenance;
 use tcontract_bench::seed::record::Record;
 use tcontract_exec::Exec;
 
@@ -54,20 +55,21 @@ fn seeded() -> call::Call<Complex<f64>> {
         .position(|row| row.name() == "pbc_r_ri_gdf_hf_corpus/coulomb.matrix")
         .expect("a row of the manifest");
     let row = &manifest.rows[index];
-    let site = manifest.canonical_site(index);
     let plan = manifest
-        .plan(&site)
+        .plan(index)
         .expect("a row that plans at the reference extents");
+    let provenance = Provenance::vendored(&manifest).expect("the vendored provenance");
+    let evidence = call::Evidence::of(row, &provenance, &[]);
     let made = with_exec(|exec| {
         call::seeded::<Complex<f64>>(
             &manifest,
             manifest.base_seed_default,
             row,
-            &site,
             &plan,
             &[],
             exec,
             None,
+            &evidence,
         )
     })
     .and_then(|call| with_exec(|exec| call.with_rounding_bound(exec)));
@@ -171,7 +173,8 @@ fn the_engines_find_the_route_s_output_on_the_route_s_operands() {
     // row.  Given an operand as the route stored it, an engine must find the
     // route's output.  That is what says a realization's labels are stored
     // in the order of its equation, with the conjugate the route handed, and
-    // that its equation is the contraction the route made.
+    // that its equation is the contraction the route made.  The fixture is
+    // the one place the harness hands an engine arrays it did not generate.
     let manifest = SeedManifest::vendored().expect("the vendored manifest");
     let record = Record::vendored().expect("the vendored record");
     let (checked, worst) = with_exec(|exec| {
@@ -285,4 +288,55 @@ fn every_arm_is_compared_with_the_recorded_output() {
             row.notes
         );
     }
+}
+
+#[test]
+fn every_arm_keeps_its_output_and_names_the_buffer_it_wrote() {
+    // With the outputs kept: one per arm in execution order, the last of them
+    // the caller's buffer itself (moved, not copied), and `written` naming,
+    // for every arm, the address of the buffer it wrote: the one buffer the
+    // arms share.  Into a view the caller keeps: nothing is kept, the
+    // addresses are, and the view holds the last arm's output.
+    let call = seeded();
+    let both = with_exec(|exec| measure(&call, &options(ENGINES, 0), exec));
+    let names: Vec<&str> = both
+        .outputs
+        .iter()
+        .map(|(engine, _)| engine.as_str())
+        .collect();
+    assert_eq!(names, ENGINES);
+    for (engine, output) in &both.outputs {
+        assert_eq!(output.len(), call.sized.elems_c(), "{engine}");
+    }
+    let written: Vec<&str> = both
+        .written
+        .iter()
+        .map(|(engine, _)| engine.as_str())
+        .collect();
+    assert_eq!(written, ENGINES);
+    let last = &both.outputs[ENGINES.len() - 1].1;
+    for (engine, at) in &both.written {
+        assert_eq!(*at, last.as_ptr() as usize, "{engine}: the shared buffer");
+    }
+
+    let mut d = vec![Complex::new(0.0, 0.0); call.sized.elems_c()];
+    let given = with_exec(|exec| {
+        crate::engines::run::run_operands_into(
+            &call.sized,
+            &options(ENGINES, 0),
+            exec,
+            &call.inputs(),
+            None,
+            &mut d,
+        )
+    });
+    assert!(given.outputs.is_empty());
+    let ran: Vec<&str> = given.rows.iter().map(|row| row.engine.as_str()).collect();
+    assert_eq!(ran, ENGINES);
+    assert_eq!(given.written.len(), ENGINES.len());
+    assert!(given
+        .written
+        .iter()
+        .all(|(_, at)| *at == d.as_ptr() as usize));
+    assert_eq!(d, *last, "the view holds the last arm's output");
 }

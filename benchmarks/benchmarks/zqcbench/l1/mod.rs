@@ -1,41 +1,39 @@
 //! The manifest-driven ZQCBench path through this binary's engines.
 //!
-//! An anchor row runs on the operands the application recorded (the anchor
-//! bundle); every other row runs on the tensors the seed generator makes from
-//! the row's scope tables. Both end in the same [`crate::corpus::Sized`] and
-//! the same engine arms ([`crate::engines::run::run_operands`]), so an engine
-//! sees the shapes, labels and strides the row names; only where the values
-//! come from differs, and the report says which.
+//! Every row runs on the tensors the seed generator makes from the row's
+//! scope tables at the mesh the manifest names. They end in the same
+//! [`crate::corpus::Sized`] and the same engine arms
+//! ([`crate::engines::run::run_operands`]), so an engine sees the shapes,
+//! labels and strides the row names. The operands the application recorded
+//! are external evidence this harness never loads; what it says of a row --
+//! its recording status, its recorded site, its scope provenance, how many
+//! calls the route makes of it -- it reads from the provenance artifact, which
+//! is bound to the manifest by the manifest's SHA-256.
 //!
 //! - `verify`: correctness over the manifest rows, and the timing-v2 census.
 //! - `run`: one timed canonical call per selected manifest row.
 //! - `seed-accept`: the generator against its golden fixture, the manifest's
-//!   accepted counts, and the anchor bundle.
-//! - `seed-gate`: the timing gate, real against seeded operands on the
-//!   anchor rows, with a real-against-real null.
+//!   accepted counts, and the provenance artifact against the record of the
+//!   realizations.
 //! - `seed-gen`: one tensor at caller extents, with its throughput and peak
 //!   memory.
-//! - `seed-align`: an experiment, not part of the gate -- does where a call's
-//!   output is written change its time? ([`gate::align`].)
 //!
 //! Nothing here shrinks a row to make it runnable. A tier-2 row is listed
 //! with its footprint and not run; a row whose tensors do not fit its
 //! equation at the reference extents is listed with that reason and not
-//! generated with any extents; an anchor row without the bundle is not
-//! regenerated in place of its recorded operands.
+//! generated with any extents.
 
 pub mod call;
-pub mod gate;
 pub mod gen;
 pub mod run;
 pub mod verify;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
-use tcontract_bench::seed::bundle::AnchorBundle;
 use tcontract_bench::seed::generator::DType;
 use tcontract_bench::seed::manifest::SeedManifest;
+use tcontract_bench::seed::provenance::Provenance;
 use tcontract_bench::seed::{sha256, vendored};
 use tcontract_exec::Exec;
 
@@ -56,12 +54,8 @@ pub struct SeedOptions {
     pub tiers: Vec<u8>,
     /// A call whose A+B+C is above `--max-gib` is listed and not run.
     pub max_gib: f64,
-    /// `--anchor-bundle DIR`, or `ZQCBENCH_ANCHOR_BUNDLE`.
-    pub anchor_bundle: Option<PathBuf>,
     /// `--base-seed`: the manifest's default when `None`.
     pub base_seed: Option<u64>,
-    /// `--seeded`: an anchor row on generated operands, not its recorded ones.
-    pub seeded: bool,
     /// `--l2 FACTOR`: every label's extent, scaled: the L2 path's shapes.
     pub l2: Option<f64>,
     pub csv: Option<PathBuf>,
@@ -78,8 +72,6 @@ pub struct SeedOptions {
     /// `--call name=k, ...`: the k-points of the names of a realized call's
     /// metadata; a name not given is the Gamma point.
     pub call: Vec<(String, u64)>,
-    /// `--rounds`: how many times the gate measures a call in one process.
-    pub rounds: usize,
 }
 
 impl SeedOptions {
@@ -93,9 +85,7 @@ impl SeedOptions {
             rows: Vec::new(),
             tiers: vec![1],
             max_gib: 2.0,
-            anchor_bundle: None,
             base_seed: None,
-            seeded: false,
             l2: None,
             csv: None,
             threads,
@@ -104,7 +94,6 @@ impl SeedOptions {
             layout: Vec::new(),
             dtype: DType::C128,
             call: Vec::new(),
-            rounds: 1,
         };
         let mut i = 0;
         while i < args.len() {
@@ -188,15 +177,10 @@ impl SeedOptions {
                     o.max_gib = number("--max-gib", next(i));
                     i += 1;
                 }
-                "--anchor-bundle" => {
-                    o.anchor_bundle = Some(PathBuf::from(next(i)));
-                    i += 1;
-                }
                 "--base-seed" => {
                     o.base_seed = Some(whole("--base-seed", next(i)));
                     i += 1;
                 }
-                "--seeded" => o.seeded = true,
                 "--call" => {
                     o.call = split_list(&next(i))
                         .into_iter()
@@ -214,10 +198,6 @@ impl SeedOptions {
                             (name.to_string(), whole("--call", value.to_string()))
                         })
                         .collect();
-                    i += 1;
-                }
-                "--rounds" => {
-                    o.rounds = whole("--rounds", next(i)) as usize;
                     i += 1;
                 }
                 "--l2" => {
@@ -302,9 +282,6 @@ impl SeedOptions {
         if o.bench.reps == 0 && !standard {
             die("--reps 0 leaves nothing to measure");
         }
-        if o.rounds == 0 {
-            die("--rounds 0 leaves nothing to measure");
-        }
         if o.max_gib <= 0.0 || !o.max_gib.is_finite() {
             die("--max-gib must be a positive number");
         }
@@ -312,9 +289,6 @@ impl SeedOptions {
             .is_some_and(|factor| !factor.is_finite() || factor <= 0.0)
         {
             die("--l2 must be a positive factor");
-        }
-        if o.anchor_bundle.is_none() {
-            o.anchor_bundle = std::env::var_os("ZQCBENCH_ANCHOR_BUNDLE").map(PathBuf::from);
         }
         o
     }
@@ -433,10 +407,6 @@ pub fn standard_options(args: &[String], threads: usize) -> SeedOptions {
 
 /// Runs a `seed-*` command.
 pub fn run(cmd: &str, args: &[String], threads: usize, exec: &mut Exec<'_>) -> ExitCode {
-    // The experiment keeps its own options beside the commands'.
-    if cmd == "seed-align" {
-        return gate::align::run(args, threads, exec);
-    }
     let opts = if matches!(cmd, "run" | "verify") {
         standard_options(args, threads)
     } else {
@@ -449,12 +419,18 @@ pub fn run(cmd: &str, args: &[String], threads: usize, exec: &mut Exec<'_>) -> E
             return ExitCode::from(FAILED);
         }
     };
+    let provenance = match Provenance::vendored(&manifest) {
+        Ok(provenance) => provenance,
+        Err(error) => {
+            eprintln!("zqcbench: {error}");
+            return ExitCode::from(FAILED);
+        }
+    };
     match cmd {
-        "verify" => verify::run(&opts, &manifest, exec),
-        "run" => run::run(&opts, &manifest, exec),
-        "seed-accept" => verify::accept(&opts, &manifest, exec),
-        "seed-gate" => gate::run(&opts, &manifest, exec),
-        _ => gen::run(&opts, &manifest, exec),
+        "verify" => verify::run(&opts, &manifest, &provenance, exec),
+        "run" => run::run(&opts, &manifest, &provenance, exec),
+        "seed-accept" => verify::accept(&opts, &manifest, &provenance, exec),
+        _ => gen::run(&opts, &manifest, &provenance, exec),
     }
 }
 
@@ -464,14 +440,9 @@ pub fn usage() -> String {
         "\n\
          \x20 zqcbench seed-accept [options]\n\
          \x20   the generator against its golden fixture, the manifest's accepted\n\
-         \x20   counts, and the anchor bundle (exit {} without a bundle)\n\
-         \x20 zqcbench seed-gate [options]\n\
-         \x20   real against seeded operands on the anchor rows, with a\n\
-         \x20   real-against-real null; needs the anchor bundle\n\
+         \x20   counts, and the provenance artifact against the record of the\n\
+         \x20   realizations\n\
          \x20 zqcbench seed-gen --tensor ID [options]\n\
-         \x20 zqcbench seed-align --calls LIST [options]\n\
-         \x20   (an experiment, not the gate) a call's output at chosen offsets of one\n\
-         \x20   page-aligned block, every offset twice in a row\n\
          \x20   one tensor at caller extents: bytes, throughput, peak memory\n\
          \n\
          options:\n\
@@ -479,9 +450,7 @@ pub fn usage() -> String {
          \x20 --rows <list>       engines for run/verify; manifest rows for seed-* commands\n\
          \x20 --tiers <list>      (verify) 1 (default), 2 or 1,2\n\
          \x20 --max-gib <n>       do not run a call above this A+B+C (standard 48, seed-* 2)\n\
-         \x20 --anchor-bundle <d> the anchor bundle (or ZQCBENCH_ANCHOR_BUNDLE)\n\
          \x20 --base-seed <n>     the manifest's default when omitted\n\
-         \x20 --seeded            run an anchor row on generated operands\n\
          \x20 --call <name=k,...> the k-points of a realized call's metadata;\n\
          \x20                       a name not given is the Gamma point (default)\n\
          \x20 --l2 <factor>       every extent scaled: the L2 path's shapes\n\
@@ -495,49 +464,18 @@ pub fn usage() -> String {
          \x20 --reps <n>          timed repetitions per measurement (default 5)\n\
          \x20 --prime-ms <n>      untimed time-based priming per arm (default 1500)\n\
          \x20 --statistic <s>     best|median of the timed samples (default best)\n\
-         \x20 --rounds <n>        (seed-gate, seed-align) how many times a call's measurements are\
-         \x20                       repeated in one process (default 1)\n\
-         \x20 --calls <list>       (seed-align) the calls measured, exactly: corpus/case@tag\n\
-         \x20 --offsets <list>     (seed-align) offsets of the output in its block, in bytes\n\
-         \x20                       (default 0,16,32,48,64,80,4096,4112)\n\
-         \x20 --process <n>        (seed-align) which process of the run, from 0 (default 0):\n\
-         \x20                       it turns the order of the offsets\n\
-         \x20 --output arena|fresh (seed-align) one block and a chosen offset (default), or a\n\
-         \x20                       zeroed buffer allocated afresh for each measurement\n\
-         \x20 --held <n>           (seed-align) buffers of the output's size kept alive (default 0)\n\
          \x20 --csv <path>        write machine-readable results\n\
          \n\
-         exit status: 0 as asked; 1 a check failed, a gate ratio departed, or \n\
-         (seed-align) the engines disagreed; 2 a bad option; 3 a selected call \n\
-         was not run (a row without a plan, above --max-gib, or of tier 2 \n\
-         under --tiers 2), the bundle is missing, seed-gate found no row with \n\
-         recorded operands, or seed-align measured nothing",
+         exit status: 0 as asked; 1 a check failed; 2 a bad option; {} a selected call \
+         was not run (a row without a plan, above --max-gib, or of tier 2 \
+         under --tiers 2)",
         INCOMPLETE
     )
 }
 
-/// The anchor bundle, when a directory names it: verified against the
-/// manifest before anything is read from it.
-pub fn anchor_bundle(
-    manifest: &SeedManifest,
-    dir: Option<&Path>,
-) -> Result<Option<AnchorBundle>, String> {
-    let Some(dir) = dir else {
-        return Ok(None);
-    };
-    let manifest_sha256 = sha256::hex(&sha256::sha256(vendored::MANIFEST.as_bytes()));
-    AnchorBundle::verify(dir, &manifest.bundle, &manifest_sha256)
-        .map(Some)
-        .map_err(|error| error.to_string())
-}
-
 /// The environment a seed report is read against: the harness's own lines,
 /// then the revisions and the data paths.
-pub fn print_environment(
-    opts: &SeedOptions,
-    manifest: &SeedManifest,
-    bundle: Option<&AnchorBundle>,
-) {
+pub fn print_environment(opts: &SeedOptions, manifest: &SeedManifest, provenance: &Provenance) {
     crate::report::print_environment();
     println!(
         "base seed   : {:#x} (the manifest's default)",
@@ -569,22 +507,17 @@ pub fn print_environment(
         &sha256::hex(&sha256::sha256(vendored::MANIFEST.as_bytes()))[..16],
         vendored::source_commit().unwrap_or("unnamed"),
     );
-    match bundle {
-        Some(bundle) => println!(
-            "anchor bundle: {} verified: {} files, {} bytes, every size and SHA-256 as the manifest indexes them",
-            bundle.dir().display(),
-            bundle.index().files.len(),
-            bundle.index().total_bytes
-        ),
-        None => println!("anchor bundle: not given (anchor rows are not regenerated in its place)"),
-    }
+    println!(
+        "operands    : every row on the seed generator; the application's recorded operands are external evidence ({} anchor files, not loaded)",
+        provenance.anchor_bundle.files
+    );
     println!(
         "engines     : {} at {} thread(s)",
         opts.bench.engines.join(","),
         opts.threads
     );
     println!(
-        "timing      : execute only; {} reps, {} ms priming, statistic {:?}; generation and bundle loading outside",
+        "timing      : execute only; {} reps, {} ms priming, statistic {:?}; operand generation outside the timed region",
         opts.bench.reps, opts.bench.prime_ms, opts.bench.statistic
     );
 }

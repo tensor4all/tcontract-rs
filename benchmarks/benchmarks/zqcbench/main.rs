@@ -71,9 +71,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "usage: zqcbench <run|verify|info|seed-accept|seed-gate|seed-gen|\
-                 \x20       seed-align> [options]\n\
-                 \x20       [options]\n\
+                "usage: zqcbench <run|verify|info|seed-accept|seed-gen> [options]\n\
                  \n\
                  options:\n\
                  \x20 --threads <n>     host/provider thread budget (default 1)\n\

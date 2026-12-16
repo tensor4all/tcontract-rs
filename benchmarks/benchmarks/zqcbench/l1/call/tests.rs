@@ -21,8 +21,7 @@ fn sides(row: &tcontract_bench::seed::manifest::Row) -> (u64, u64, u64, u64) {
     (row.gemm.m, row.gemm.n, row.gemm.k, row.gemm.batch)
 }
 
-/// The `Sized` of a plan at its own extents, as `recorded` and `seeded`
-/// build it.
+/// The `Sized` of a plan at its own extents, as `seeded` builds it.
 fn sized_of(name: &str, plan: &SitePlan, b_order: Option<&[usize]>) -> crate::corpus::Sized {
     let extents = [Role::C, Role::A, Role::B].map(|role| plan.extents(role));
     let [c, a, b] = &extents;
@@ -56,21 +55,19 @@ fn every_call_that_plans_has_the_manifest_s_sides_and_macs() {
     let manifest = SeedManifest::vendored().expect("the vendored manifest");
     let (mut planned, mut refused) = (0, 0);
     for (index, row) in manifest.rows.iter().enumerate() {
-        let site = manifest.canonical_site(index);
-        {
-            let Ok(plan) = manifest.plan(&site) else {
-                refused += 1;
-                continue;
-            };
-            planned += 1;
-            let sized = sized_of(&site.name(row), &plan, None);
-            assert_eq!(gemm(&sized), sides(row), "{}", site.name(row));
-            assert_eq!(sized.macs(), row.gemm.macs(), "{}", site.name(row));
-            // What an engine is given describes the call: every label of
-            // every operand has an axis, the output's among them.
-            problem_with::<Complex<f64>>(&sized, Op::Identity, Op::Identity)
-                .unwrap_or_else(|error| panic!("{}: {error}", site.name(row)));
-        }
+        let name = row.name();
+        let Ok(plan) = manifest.plan(index) else {
+            refused += 1;
+            continue;
+        };
+        planned += 1;
+        let sized = sized_of(&name, &plan, None);
+        assert_eq!(gemm(&sized), sides(row), "{name}");
+        assert_eq!(sized.macs(), row.gemm.macs(), "{name}");
+        // What an engine is given describes the call: every label of
+        // every operand has an axis, the output's among them.
+        problem_with::<Complex<f64>>(&sized, Op::Identity, Op::Identity)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
     }
     assert_eq!((planned, refused), (68, 2));
 }
@@ -84,7 +81,7 @@ fn plan_of(row_name: &str) -> (SitePlan, usize) {
         .position(|row| row.name() == row_name)
         .expect("a row of the manifest");
     let plan = manifest
-        .plan(&manifest.canonical_site(index))
+        .plan(index)
         .expect("a row that plans at the reference extents");
     (plan, index)
 }
@@ -199,7 +196,7 @@ fn the_rounding_allowance_is_the_textbook_bound_over_the_moduli() {
         b: 1,
         conj_b: false,
         recorded: None,
-        provenance: "measured_reference",
+        provenance: "measured_reference".to_string(),
         bytes: 6 * 8,
         allowance: None,
         generation: None,

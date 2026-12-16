@@ -3,12 +3,14 @@
 //!
 //! The corpus package's `verify_call_realizations.py` runs the fork's routes
 //! on small systems with every binary call captured and writes this record:
-//! whether every check passed, the commit of the fork it ran, the k-point
-//! table of the reference mesh, how many calls the route makes of each row
-//! there, and a fixture.  The fixture holds, for two of the systems, the
-//! parent tensors as the routes formed them and, for every captured call,
-//! its metadata and the SHA-256 of the route's two operands; of some calls
-//! it holds the operands and the output as well.
+//! whether every check passed, the commit of the fork it ran, the reference
+//! mesh (and the digest of the k-point table derived from it), how many calls
+//! the route makes of each row there, and a fixture.  The fixture holds, for
+//! two of the systems, their meshes, the parent tensors as the routes formed
+//! them and, for every captured call, its metadata and the SHA-256 of the
+//! route's two operands; of some calls it holds the operands and the output
+//! as well.  No k-point table is stored: each system names its mesh, and
+//! kconserv is derived from it ([`crate::seed::momentum`]).
 //!
 //! The fixture is what the port of a realization is read against.  The
 //! routes are not here, so a realization is checked by building each
@@ -19,18 +21,18 @@
 //!
 //! [`Record::parse`] reads a record and refuses one that did not pass.
 //! [`Record::vendored`] reads the one vendored with the manifest; the
-//! manifest names its digest
-//! ([`crate::seed::manifest::SeedManifest::check_record`]).
+//! provenance artifact names its digest
+//! ([`crate::seed::provenance::Provenance::check_record`]).
 
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use crate::seed::manifest::KConserv;
+use crate::seed::momentum::Mesh;
 use crate::seed::SeedError;
 
 /// The schema line of a record.
-pub const SCHEMA: &str = "zqcbench-call-realizations/1";
+pub const SCHEMA: &str = "zqcbench-call-realizations/2";
 
 /// The record, as the verifier wrote it.
 #[derive(Debug, Deserialize)]
@@ -39,7 +41,7 @@ pub struct Record {
     pub fork: Fork,
     pub pyscf: String,
     pub passed: bool,
-    pub reference_mesh: Mesh,
+    pub reference_mesh: ReferenceMesh,
     pub calls: Calls,
     /// `corpus/case` of every row the registry realizes, in its order.
     pub realized: Vec<String>,
@@ -55,13 +57,14 @@ pub struct Fork {
     pub branch: String,
 }
 
-/// The k-points of the reference mesh.
+/// The reference mesh: its extents, its size, the Gamma point, and the
+/// digest of the k-point table the mesh gives.
 #[derive(Debug, Deserialize)]
-pub struct Mesh {
+pub struct ReferenceMesh {
     pub nk: usize,
     pub mesh: Vec<usize>,
     pub gamma_index: usize,
-    pub kconserv: Vec<usize>,
+    pub kconserv_sha256: String,
 }
 
 /// How many calls the route makes of each row at the reference mesh, as the
@@ -86,11 +89,11 @@ pub struct Stated {
 #[derive(Debug, Deserialize)]
 pub struct System {
     pub name: String,
+    /// The mesh the system's routes ran on; kconserv is derived from it.
+    pub mesh: Vec<usize>,
     pub nk: usize,
     pub o: u64,
     pub v: u64,
-    /// The k-point table of the system's own mesh.
-    pub kconserv: Vec<usize>,
     /// The parents, as the routes formed them.
     pub tensors: BTreeMap<String, Parent>,
     /// Every call of a realized row the route made, in its order.
@@ -170,15 +173,28 @@ impl Record {
 }
 
 impl System {
-    /// The system's k-point table.
+    /// The mesh the system ran on, checked: three positive extents of
+    /// `nk` k-points, the Gamma point at 0.
     ///
     /// # Errors
     ///
-    /// [`SeedError::Manifest`] when the table is not `nk**3` entries below
-    /// `nk`.
-    pub fn table(&self) -> Result<KConserv, SeedError> {
-        KConserv::new(self.nk, self.kconserv.clone())
-            .map_err(|problem| SeedError::Manifest(format!("{}: {problem}", self.name)))
+    /// [`SeedError::Manifest`] when the mesh is not three positive extents,
+    /// has more k-points than a `usize` holds, or does not have `nk`
+    /// k-points.
+    pub fn mesh(&self) -> Result<Mesh, SeedError> {
+        let mesh = Mesh::new(&self.mesh).map_err(|error| {
+            SeedError::Manifest(format!("{}: mesh {:?} {error}", self.name, self.mesh))
+        })?;
+        if mesh.nk() != self.nk {
+            return Err(SeedError::Manifest(format!(
+                "{}: mesh {:?} has {} k-points, not {}",
+                self.name,
+                self.mesh,
+                mesh.nk(),
+                self.nk
+            )));
+        }
+        Ok(mesh)
     }
 
     /// The calls of the row `corpus/case`, in their order.

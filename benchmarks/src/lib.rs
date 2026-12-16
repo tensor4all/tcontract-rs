@@ -6,8 +6,8 @@
 //! printed and asserted at startup.
 //!
 //! [`seed`] is the ZQCBench seed generator, a port of the corpus package's
-//! normative generator, with the readers of its manifest, golden fixture and
-//! anchor bundle.
+//! normative generator, with the readers of its manifest, golden fixture,
+//! record, generator contract and provenance artifact.
 pub mod corpus;
 pub mod partition;
 pub mod seed;

@@ -16,6 +16,7 @@ use tcontract_bench::seed::generator::{
     to_le_bytes, DType, SeedElem, TensorRequest, DEFAULT_CHUNK_ELEMS,
 };
 use tcontract_bench::seed::manifest::SeedManifest;
+use tcontract_bench::seed::provenance::Provenance;
 use tcontract_bench::seed::{sha256, SeedError};
 use tcontract_exec::Exec;
 
@@ -33,7 +34,12 @@ struct Made {
 }
 
 /// `seed-gen`.
-pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> ExitCode {
+pub fn run(
+    opts: &SeedOptions,
+    manifest: &SeedManifest,
+    provenance: &Provenance,
+    exec: &mut Exec<'_>,
+) -> ExitCode {
     let Some(id) = opts.tensor.as_deref() else {
         die("seed-gen needs --tensor ID: a tensor of the manifest")
     };
@@ -45,12 +51,7 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
     let axes = tensor.labels.chars().count();
     let extents: Vec<u64> = match opts.extents.as_slice() {
         // The reference extents: the manifest's own, never a guess.
-        [] => match &tensor.reference_extents {
-            Some(extents) => extents.clone(),
-            None => die(&format!(
-                "--tensor {id:?} has no reference extents; --extents must name {axes}"
-            )),
-        },
+        [] => tensor.extents.clone(),
         extents => {
             if extents.len() != axes {
                 die(&format!(
@@ -82,14 +83,13 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
             opts.max_gib
         ));
     }
-    let at_reference = Some(extents.as_slice()) == tensor.reference_extents.as_deref();
+    let at_reference = extents == tensor.extents;
     let base_seed = opts.base_seed(manifest);
+    let scope = scope_of(provenance, id);
 
     println!(
-        "tensor       : {id} ({}), {} scope, system {}",
-        tensor.labels,
-        tensor.provenance.kind.name(),
-        tensor.system
+        "tensor       : {id} ({}), {scope} scope, system {}",
+        tensor.labels, tensor.system
     );
     println!(
         "extents      : {:?}, {}",
@@ -180,7 +180,7 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
             rss_before.unwrap_or(0).to_string(),
             rss_after.unwrap_or(0).to_string(),
             made.digest,
-            tensor.provenance.kind.name().to_string(),
+            scope,
             if at_reference { "yes" } else { "no" }.to_string(),
             opts.threads.to_string(),
             if cfg!(debug_assertions) {
@@ -194,6 +194,20 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
         write(path, &format!("{head}\n{}\n", cells.join(",")));
     }
     ExitCode::SUCCESS
+}
+
+/// The scope provenance of a tensor as the evidence records it: the kind,
+/// and for a declared scope its basis and confidence.
+fn scope_of(provenance: &Provenance, id: &str) -> String {
+    let record = provenance
+        .tensor(id)
+        .unwrap_or_else(|| panic!("the artifact holds no record of tensor {id}"));
+    let scope = &record.provenance;
+    match (&scope.basis_kind, &scope.confidence) {
+        (Some(basis), Some(confidence)) => format!("{} ({basis}, {confidence})", scope.kind),
+        (Some(basis), None) => format!("{} ({basis})", scope.kind),
+        _ => scope.kind.clone(),
+    }
 }
 
 /// The tensor generated, its stored bytes hashed in chunks (no second array),

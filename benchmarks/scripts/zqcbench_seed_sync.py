@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Check or refresh the vendored ZQCBench seed package against its corpus repository.
 
-`benchmarks/benchmarks/zqcbench/seed/` holds verbatim copies of three files of
-the corpus repository (tcontract-qcbench); its README records the source commit
-and the SHA-256 of each file. This script keeps them in step mechanically:
+`benchmarks/benchmarks/zqcbench/seed/` holds verbatim copies of five files of
+the corpus repository (tcontract-qcbench): the runtime manifest, the golden
+fixture, the call realizations, the generator contract and the provenance
+artifact; its README records the source commit and the SHA-256 of each file.
+This script keeps them in step mechanically:
 
     zqcbench_seed_sync.py --check                  # vendored files == README pins
                                                    # == the bytes of the pinned commit
@@ -31,6 +33,8 @@ FILES = (
     "zqcbench_seed_manifest.json",
     "golden_generator.json",
     "call_realizations.json",
+    "generator_contract.json",
+    "zqcbench_seed_provenance.json",
 )
 SOURCE_DIR = "corpus/seed_generator"
 REPO = Path(__file__).resolve().parents[2]

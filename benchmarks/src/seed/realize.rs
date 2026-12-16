@@ -36,7 +36,8 @@ use std::sync::{Mutex, OnceLock};
 use tcontract_exec::Exec;
 
 use crate::seed::generator::{fill_words, Operands, SeedElem, DEFAULT_CHUNK_ELEMS};
-use crate::seed::manifest::{Expr, KConserv, Read, Realized, SeedManifest};
+use crate::seed::manifest::{Expr, Read, Realized, SeedManifest};
+use crate::seed::momentum::Mesh;
 use crate::seed::philox::{tensor_key, Key};
 use crate::seed::scope::ScopeSpec;
 use crate::seed::SeedError;
@@ -77,8 +78,8 @@ pub struct Mapping {
 
 impl Mapping {
     /// The read at a call: `metadata` are the k-points of the call's
-    /// metadata names, in their order, and `table` the k-point table of the
-    /// mesh they are k-points of.
+    /// metadata names, in their order, and `mesh` the mesh they are k-points
+    /// of (kconserv is derived from it).
     ///
     /// # Errors
     ///
@@ -86,7 +87,7 @@ impl Mapping {
     /// or a k-point that is not there, when the operand's momentum labels
     /// are not a leading part of it, or when the operand or its parent does
     /// not fit the address space.
-    pub fn new(read: &Read, metadata: &[u64], table: &KConserv) -> Result<Mapping, SeedError> {
+    pub fn new(read: &Read, metadata: &[u64], mesh: &Mesh) -> Result<Mapping, SeedError> {
         let refused = |what: String| {
             SeedError::Manifest(format!(
                 "{} cannot be read as realized: {what}",
@@ -155,10 +156,10 @@ impl Mapping {
                     .to_string(),
             ));
         }
-        if let Some(&k) = metadata.iter().find(|&&k| k >= table.nk() as u64) {
+        if let Some(&k) = metadata.iter().find(|&&k| k >= mesh.nk() as u64) {
             return Err(refused(format!(
                 "k-point {k} of the call's metadata is not one of the mesh's {}",
-                table.nk()
+                mesh.nk()
             )));
         }
         let block: Vec<usize> = axes
@@ -184,7 +185,7 @@ impl Mapping {
             momenta
                 .iter()
                 .enumerate()
-                .map(|(axis, expr)| eval(expr, &coords, metadata, table) * strides[axis])
+                .map(|(axis, expr)| eval(expr, &coords, metadata, mesh) * strides[axis])
                 .sum()
         };
         let runs: Vec<Run> = (0..fibres)
@@ -231,7 +232,7 @@ impl Mapping {
     /// # Panics
     ///
     /// When `at` is not a position of the operand.
-    pub fn parent_of(&self, at: usize, metadata: &[u64], table: &KConserv) -> u64 {
+    pub fn parent_of(&self, at: usize, metadata: &[u64], mesh: &Mesh) -> u64 {
         assert!(at < self.total(), "{at} is not a position of the operand");
         let mut coords = vec![0usize; self.extents.len()];
         let mut rest = at;
@@ -244,7 +245,7 @@ impl Mapping {
             .iter()
             .enumerate()
             .map(|(axis, expr)| {
-                eval(expr, &coords[..self.head], metadata, table) * self.strides[axis]
+                eval(expr, &coords[..self.head], metadata, mesh) * self.strides[axis]
             })
             .sum();
         let block: usize = self
@@ -306,15 +307,15 @@ fn gather(tail: &[usize], block: &[usize], strides: &[usize], head: usize) -> Ve
 /// The k-point an expression gives at the coordinates `coords` of the
 /// operand's leading positions and the k-points `metadata` of the call's
 /// metadata names.
-fn eval(expr: &Expr, coords: &[usize], metadata: &[u64], table: &KConserv) -> usize {
+fn eval(expr: &Expr, coords: &[usize], metadata: &[u64], mesh: &Mesh) -> usize {
     match expr {
         Expr::Gamma => 0,
         Expr::Label(position) => coords[*position],
         Expr::Meta(position) => metadata[*position] as usize,
-        Expr::K(a, b, c) => table.get(
-            eval(a, coords, metadata, table),
-            eval(b, coords, metadata, table),
-            eval(c, coords, metadata, table),
+        Expr::K(a, b, c) => mesh.kpoint_of(
+            eval(a, coords, metadata, mesh),
+            eval(b, coords, metadata, mesh),
+            eval(c, coords, metadata, mesh),
         ),
     }
 }
@@ -326,11 +327,7 @@ fn eval(expr: &Expr, coords: &[usize], metadata: &[u64], table: &KConserv) -> us
 /// # Errors
 ///
 /// Every problem, in a message.
-pub fn call_metadata(
-    realized: &Realized,
-    values: &[u64],
-    table: &KConserv,
-) -> Result<Vec<u64>, String> {
+pub fn call_metadata(realized: &Realized, values: &[u64], mesh: &Mesh) -> Result<Vec<u64>, String> {
     if values.len() != realized.metadata.len() {
         return Err(format!(
             "the call's metadata is {} k-point(s) {:?}; the row names {:?}",
@@ -339,10 +336,10 @@ pub fn call_metadata(
             realized.metadata
         ));
     }
-    if let Some(&k) = values.iter().find(|&&k| k >= table.nk() as u64) {
+    if let Some(&k) = values.iter().find(|&&k| k >= mesh.nk() as u64) {
         return Err(format!(
             "k-point {k} of the call's metadata is not one of the mesh's {}",
-            table.nk()
+            mesh.nk()
         ));
     }
     if let Some(sector) = &realized.sector {
@@ -351,7 +348,7 @@ pub fn call_metadata(
             .iter()
             .position(|name| *name == sector.name)
             .expect("the reader refused a sector that is not a metadata name");
-        let k = eval(&sector.of, &[], values, table);
+        let k = eval(&sector.of, &[], values, mesh);
         if k as u64 != values[at] {
             return Err(format!(
                 "the call does not conserve momentum: {} is k-point {}, where its other k-points \
@@ -510,10 +507,10 @@ pub fn operands<T: SeedElem>(
     base_seed: u64,
     exec: &mut Exec<'_>,
 ) -> Result<Operands<T>, SeedError> {
-    let table = &manifest.momentum.kconserv;
-    let metadata = call_metadata(realized, metadata, table).map_err(SeedError::Manifest)?;
+    let mesh = &manifest.momentum.mesh;
+    let metadata = call_metadata(realized, metadata, mesh).map_err(SeedError::Manifest)?;
     let mut one = |read: &Read| -> Result<Vec<T>, SeedError> {
-        let mapping = Mapping::new(read, &metadata, table)?;
+        let mapping = Mapping::new(read, &metadata, mesh)?;
         let generated = Generated::new(manifest, base_seed, &read.tensor).ok_or_else(|| {
             SeedError::Manifest(format!("{} is not a tensor of the manifest", read.tensor))
         })?;

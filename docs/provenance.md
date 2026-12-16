@@ -154,49 +154,59 @@ with its own provenance record.
 
 For any future imported file, record: upstream project, URL, version or commit, path, relationship (verbatim/ported/adapted/test fixture), applicable license, retained copyright headers, and the distribution path for license texts. Review package artifacts before publication.
 
-## ZQCBench seed generator (2026-12-10)
+## ZQCBench seed generator (2026-12-10; repinned 2026-12-16)
 
 `tcontract-bench`'s `seed` module (`benchmarks/src/seed/`) is a **code
 port** (use 2 above) of the ZQCBench seed package:
 [chenningyuan/tcontract-qcbench](https://github.com/chenningyuan/tcontract-qcbench)
 (Ning-Yuan Chen), `corpus/seed_generator/`, at commit
-`576d0783fa351fb7ea7a4fc6e3b8ac665b23d1fd`, the head of the corpus's
-`zqcbench-canonical-call` pull request, a history rebased onto its `main`.
-(The first pin was `1b629338cff4605285800198a741fe6bcccf42cf`, rebased in
-that history as `7e5e3424a9383ebc7a3a67387b67a5990cc94349`. `scope.py` and
-the golden fixture are the same bytes at both commits; `rng.py` and
-`generator.py` changed since only in their docstrings, which
+`8841da2153f4dea35ec6c64d00508d71f5dad603` ("corpus: split the seed runtime
+contract from evidence"), the head of the corpus's `zqcbench-canonical-call`
+branch. (The first pin was `1b629338cff4605285800198a741fe6bcccf42cf`,
+rebased in that history as `7e5e3424a9383ebc7a3a67387b67a5990cc94349`, then
+`576d0783fa351fb7ea7a4fc6e3b8ac665b23d1fd`. `scope.py` and the golden fixture
+are the same bytes at every commit; `rng.py` and `generator.py` changed since
+the first only in their docstrings, which
 `179b49cd660b059e4d2e371c5c8ad1ea76b57b0e` corrected to state the normative
-evaluation order and the `exp2` error bound. The reference vectors the tests
-compare against are computed by the package at the pinned commit.)
+evaluation order and the `exp2` error bound. At `8841da21…` the manifest
+became schema 2, the runtime contract alone, the policies, recordings, call
+sites and coverage having moved to the provenance artifact; the k-point
+conservation table is derived from the mesh instead of stored; the
+generator's constants moved into `generator_contract.json`; and the anchor
+bundle, the application's recorded operands, became external evidence the
+harness does not load: every row runs on the generator. The reference vectors
+the tests compare against are computed by the package at the pinned commit.)
 
 | Here | There | Relationship |
 | --- | --- | --- |
-| `seed/philox.rs` | `rng.py`: `philox_reference`, `tensor_key`, `_indices` | close translation. The Philox4x64-10 constants are the reference implementation's (Random123 v1.14.0, `philox.h`); the algorithm is Salmon, Moraes, Dror and Shaw, "Parallel random numbers: as easy as 1, 2, 3", SC11, doi:10.1145/2063384.2063405 |
+| `seed/philox.rs` | `rng.py`: `philox_reference`, `tensor_key`, `_indices`; the Philox constants and the stream label read from `generator_contract.json` | close translation. The Philox4x64-10 constants are the reference implementation's (Random123 v1.14.0, `philox.h`); the algorithm is Salmon, Moraes, Dror and Shaw, "Parallel random numbers: as easy as 1, 2, 3", SC11, doi:10.1145/2063384.2063405 |
 | `seed/exp2.rs` | `rng.py`: `exp2` | close translation, operation for operation, no fused multiply-add |
-| `seed/scope.rs` | `scope.py`: `ScopeSpec`, `effective_zero_frac`, `QLEV`, `FLOOR_EXP` | close translation |
+| `seed/scope.rs` | `scope.py`: `ScopeSpec`, `effective_zero_frac`; the quantile levels and the denormal floor read from the contract | close translation |
 | `seed/generator.rs` | `generator.py`: `generate`, `generate_range`, `generate_operands`, `_modulus`, `_disk` | close translation. The source's slab scheme (`_slabs`) is replaced by contiguous segments of the output array, which the value-at-an-index rule leaves unobservable |
+| `seed/contract.rs` | `contract.py`: the reader of `generator_contract.json` | close translation; the constants are read from the vendored file at run time and never copied into code |
+| `seed/momentum.rs` | `momentum.py`: `nk_of`, `coords`, `index`, `kpoint_of`, `table`, `digest` | close translation: kconserv of a Gamma-centred mesh from the mesh itself, last axis fastest, nothing stored. Checked against the table the previous pin's manifest stored, all 19,683 entries, and against the record's fixture meshes |
 | `seed/sha256.rs` | none | written here from FIPS 180-4: the workspace lock file holds no hash crate |
-| `seed/manifest.rs`, `seed/golden.rs`, `seed/bundle.rs` | what `build_manifest.py`, `build_anchor_bundle.py` and the golden fixture's writer produce | readers of those formats; no code translated |
-| `seed/record.rs` | `verify_call_realizations.py`'s record, `call_realizations.json` | a reader of that format; no code translated |
+| `seed/manifest.rs`, `seed/golden.rs` | what `build_manifest.py` (schema 2) and the golden fixture's writer produce | readers of those formats; a row's extents, GEMM sides and bytes are derived here as `derive.py` derives them there, and checked against the selection's numbers in the provenance artifact; no code translated |
+| `seed/record.rs` | `verify_call_realizations.py`'s record, `call_realizations.json` | a reader of that format (schema 2: the reference mesh, its k-point count and the digest of the kconserv table the mesh gives); no code translated |
 | `seed/realize.rs` | `registry.py`'s declaration of how one call of a periodic CCSD or (T) row reads its parent tensors (the k-point table and the reads of Rule 2A) | written here from the declaration. The application's own code (the PySCF fork's routes) is neither translated nor called: the module is checked against the calls those routes made and the record captured |
-| `benchmarks/benchmarks/zqcbench/seed/` | `corpus/seed_generator/` | three files vendored verbatim; `benchmarks/scripts/zqcbench_seed_sync.py` checks them against the commit and refreshes them |
+| `seed/provenance.rs` | `zqcbench_seed_provenance.json` | a narrow reader for the reports and `seed-accept`: the artifact's pin, its binding to the manifest by SHA-256, its rows and tensors as the manifest's, and the record it names; no code translated |
+| `benchmarks/benchmarks/zqcbench/seed/` | `corpus/seed_generator/` | five files vendored verbatim; `benchmarks/scripts/zqcbench_seed_sync.py` checks them against the commit and refreshes them |
 | the tests' vectors | `golden_generator.json`, and digests `benchmarks/scripts/zqcbench_reference_vectors.py` computes with the package's own generator | test fixtures. The SHA-256 and Philox vectors are also checked against the published FIPS 180-4 and Random123 values |
 
 **License: MIT.** The corpus repository is MIT-licensed: its root `LICENSE`
 (copyright (c) 2026 Ning-Yuan Chen, `SPDX-License-Identifier: MIT`) was added
 on 2026-12-15 (commit `400a8d1da5c8201799d6bdf5a60242ca2265b85a` in the pull
 request's history; `41d5a13f…` before its rebase, `33e5717f…` before the
-history cleanup); the earlier seed commits, the canonical-call commit
-`b829954…` included, carried no license file. At the pinned commit
-`576d078…` the license covers every file of the repository unless a file or
-directory says otherwise, `corpus/` with the seed generator and its data
-included; material that is not the author's own states its license in place,
-and the papers a corpus cites are not copied into the repository. The port
-and the three vendored files are therefore a close translation and a verbatim
-copy of an MIT-licensed package; keep the upstream copyright and permission
-notice in copies or substantial portions. The corpus `LICENSE` is the
-license text to reproduce.
+history cleanup), and `576d0783…` made it cover the whole repository; the
+earlier seed commits, the canonical-call commit `b829954…` included, carried
+no license file. At the pinned commit `8841da21…` the license covers every
+file of the repository unless a file or directory says otherwise, `corpus/`
+with the seed generator and its data included; material that is not the
+author's own states its license in place, and the papers a corpus cites are
+not copied into the repository. The port and the five vendored files are
+therefore a close translation and a verbatim copy of an MIT-licensed package;
+keep the upstream copyright and permission notice in copies or substantial
+portions. The corpus `LICENSE` is the license text to reproduce.
 
 ## Intel oneMKL distinction
 

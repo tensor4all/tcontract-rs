@@ -8,48 +8,32 @@
 //!
 //! The tables keep what was measured, tiny tail included.  The generator
 //! does not reproduce that tail: it writes an exact zero for every drawn
-//! modulus below [`FLOOR_EXP`], so no product of two generated values is
+//! modulus below [`floor_exp`], so no product of two generated values is
 //! denormal.  [`ScopeSpec::floor_zero_mass`] says how much of a table that
 //! rule turns into zeros.
 //!
-//! Port provenance: a close translation of `ScopeSpec`,
-//! `effective_zero_frac`, `QLEV` and `FLOOR_EXP` of
-//! `corpus/seed_generator/scope.py`; see the module docs.  Its checks are the
-//! source's, in the source's order.
+//! Port provenance: a close translation of `ScopeSpec` and
+//! `effective_zero_frac` of `corpus/seed_generator/scope.py`; see the module
+//! docs.  Its checks are the source's, in the source's order.  The quantile
+//! levels and the denormal floor are the vendored generator contract's
+//! ([`crate::seed::contract`]), read through [`qlev`] and [`floor_exp`].
 
 use serde::Deserialize;
 
+use crate::seed::contract;
 use crate::seed::sha256::{hex, Sha256};
 use crate::seed::SeedError;
 
-/// The quantile levels every table is read at.
-pub const QLEV: [f64; 21] = [
-    f64::from_bits(0x0000000000000000),
-    f64::from_bits(0x3ee4f8b588e368f1),
-    f64::from_bits(0x3f1a36e2eb1c432d),
-    f64::from_bits(0x3f50624dd2f1a9fc),
-    f64::from_bits(0x3f847ae147ae147b),
-    f64::from_bits(0x3fa999999999999a),
-    f64::from_bits(0x3fb999999999999a),
-    f64::from_bits(0x3fc999999999999a),
-    f64::from_bits(0x3fd3333333333333),
-    f64::from_bits(0x3fd999999999999a),
-    f64::from_bits(0x3fe0000000000000),
-    f64::from_bits(0x3fe3333333333333),
-    f64::from_bits(0x3fe6666666666666),
-    f64::from_bits(0x3fe999999999999a),
-    f64::from_bits(0x3feccccccccccccd),
-    f64::from_bits(0x3fee666666666666),
-    f64::from_bits(0x3fefae147ae147ae),
-    f64::from_bits(0x3feff7ced916872b),
-    f64::from_bits(0x3fefff2e48e8a71e),
-    f64::from_bits(0x3fefffeb074a771d),
-    f64::from_bits(0x3ff0000000000000),
-];
+/// The quantile levels every table is read at: the generator contract's.
+pub fn qlev() -> [f64; 21] {
+    contract::contract().qlev()
+}
 
-/// `log2` of the denormal floor: a drawn modulus below `2**-511` is an
-/// exact zero.
-pub const FLOOR_EXP: f64 = -511.0;
+/// `log2` of the denormal floor, the generator contract's: a drawn modulus
+/// below `2**floor_exp` is an exact zero.
+pub fn floor_exp() -> f64 {
+    contract::contract().denormal.floor_log2
+}
 
 /// The scope table of one tensor, as the manifest or the golden fixture
 /// stores it.
@@ -81,7 +65,7 @@ pub struct ScopeTable {
 /// A scope table checked and prepared for generation.
 ///
 /// `quantile_log2` and `slope` are the piecewise-linear map from the uniform
-/// coordinate `p` in `[0, 1]` to `log2|x|`: on `[QLEV[i], QLEV[i+1]]` the
+/// coordinate `p` in `[0, 1]` to `log2|x|`: on `[qlev[i], qlev[i+1]]` the
 /// log2 modulus runs linearly from `quantile_log2[i]` to `quantile_log2[i+1]`.
 ///
 /// A complex element is the drawn modulus times the unit vector
@@ -118,6 +102,10 @@ pub struct ScopeSpec {
     pub all_zero: bool,
     quantile_log2: [f64; 21],
     slope: [f64; 20],
+    /// The quantile levels the table is read at, and the denormal floor: the
+    /// contract's, kept here so the generator reads them once per table.
+    pub qlev: [f64; 21],
+    pub floor_exp: f64,
     /// `im_frac**2 / (1 - im_frac**2)`: over the unit disk the mean of
     /// `(Im x / |x|)**2` is `g / (1 + g)`, so the tensor's `||Im x|| / ||x||`
     /// is the table's `im_frac` in expectation.
@@ -166,6 +154,8 @@ impl ScopeSpec {
             )));
         }
         let all_zero = *zero_frac == 1.0;
+        let qlev = qlev();
+        let floor_exp = floor_exp();
         let (quantile_log2, slope, floor_zero_mass) = if all_zero {
             ([0.0; 21], [0.0; 20], 0.0)
         } else {
@@ -175,11 +165,11 @@ impl ScopeSpec {
                      quantiles has a zero_frac below 1"
                 )));
             };
-            if qlog2.len() != QLEV.len() {
+            if qlog2.len() != qlev.len() {
                 return Err(SeedError::Scope(format!(
-                    "abs_quantiles_log2 must hold one value per level of QLEV ({}), not {}; rebuild \
-                     the table with scope.scope_table()",
-                    QLEV.len(),
+                    "abs_quantiles_log2 must hold one value per quantile level of the contract \
+                     ({}), not {}; rebuild the table with scope.scope_table()",
+                    qlev.len(),
                     qlog2.len()
                 )));
             }
@@ -194,9 +184,9 @@ impl ScopeSpec {
                 qlog2.clone().try_into().expect("21 levels, checked above");
             let mut slope = [0.0; 20];
             for i in 0..20 {
-                slope[i] = (quantile_log2[i + 1] - quantile_log2[i]) / (QLEV[i + 1] - QLEV[i]);
+                slope[i] = (quantile_log2[i + 1] - quantile_log2[i]) / (qlev[i + 1] - qlev[i]);
             }
-            let floor = mass_below(&quantile_log2, &slope, FLOOR_EXP);
+            let floor = mass_below(&qlev, &quantile_log2, &slope, floor_exp);
             (quantile_log2, slope, floor)
         };
         Ok(ScopeSpec {
@@ -207,6 +197,8 @@ impl ScopeSpec {
             all_zero,
             quantile_log2,
             slope,
+            qlev,
+            floor_exp,
             imag_weight: if all_zero {
                 0.0
             } else {
@@ -232,7 +224,7 @@ impl ScopeSpec {
         if self.all_zero {
             return 0.0;
         }
-        mass_below(&self.quantile_log2, &self.slope, log2_level)
+        mass_below(&self.qlev, &self.quantile_log2, &self.slope, log2_level)
     }
 
     /// Zero fraction of a generated tensor: the table's zeros plus the
@@ -247,7 +239,7 @@ impl ScopeSpec {
 
 /// Probability that a nonzero draw lands below `2**log2_level`, on a table
 /// with quantiles.
-fn mass_below(q: &[f64; 21], slope: &[f64; 20], log2_level: f64) -> f64 {
+fn mass_below(levels: &[f64; 21], q: &[f64; 21], slope: &[f64; 20], log2_level: f64) -> f64 {
     if log2_level < q[0] {
         return 0.0;
     }
@@ -255,7 +247,7 @@ fn mass_below(q: &[f64; 21], slope: &[f64; 20], log2_level: f64) -> f64 {
         return 1.0;
     }
     let seg = last_at_most(q, log2_level).min(19);
-    QLEV[seg] + (log2_level - q[seg]) / slope[seg]
+    levels[seg] + (log2_level - q[seg]) / slope[seg]
 }
 
 /// SHA-256 over the bits of the numbers the generator reads from the

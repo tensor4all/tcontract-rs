@@ -1,11 +1,13 @@
 //! Standard `zqcbench verify` and `seed-accept`: the rows of the manifest
 //! through the engines and the port against its artifacts.
 //!
-//! An engine's output is compared four ways, each where it exists: against
-//! the first engine's output of the same call, against the output the
-//! application recorded for the call, against the same engine run on the
-//! conjugate written out (a row that reads B conjugated), and against the
-//! same engine run on B stored row-major (a call that stores it reversed).
+//! An engine's output is compared three ways, each where it exists: against
+//! the first engine's output of the same call, against the same engine run
+//! on the conjugate written out (a row that reads B conjugated), and against
+//! the same engine run on B stored row-major (a call that stores it
+//! reversed).  Every call runs on the operands the seed generator makes; the
+//! outputs the application recorded are evidence the corpus keeps, and this
+//! command does not load them.
 //!
 //! Two outputs agree when their relative Frobenius error is at most
 //! [`TOLERANCE`].  A contraction whose sums cancel cannot be held to a
@@ -21,19 +23,19 @@
 //! whole process: one process per call makes it the call's own, and a process
 //! that ran several reports the largest of them.
 
+use std::collections::BTreeMap;
 use std::process::ExitCode;
 
 use num_complex::Complex;
 use tcontract::api::Op;
-use tcontract_bench::seed::bundle::AnchorBundle;
 use tcontract_bench::seed::generator::SeedElem;
 use tcontract_bench::seed::golden::Golden;
-use tcontract_bench::seed::manifest::{
-    Realization, RecordingStatus, Row, SeedManifest, Site, SitePlan,
-};
+use tcontract_bench::seed::manifest::{Realization, Row, SeedManifest, SitePlan};
+use tcontract_bench::seed::provenance::Provenance;
+use tcontract_bench::seed::vendored;
 use tcontract_exec::Exec;
 
-use super::call::{self, conjugate_view_plans, Call, Source, L2};
+use super::call::{self, conjugate_view_plans, Call, Evidence, Source, L2};
 use super::{peak_rss_bytes, print_environment, size, SeedOptions, FAILED, INCOMPLETE};
 use crate::engines::run::run_operands;
 use crate::engines::{distance, problem_with, BenchElem, Distance, Measured};
@@ -48,27 +50,27 @@ const TOLERANCE: f64 = 1e-10;
 const ACCEPTANCE: [(&str, Source, Option<f64>, &str); 7] = [
     (
         "pbc_r_ri_gdf_hf_corpus/exchange.matrix",
-        Source::Recorded,
+        Source::Seeded,
         None,
-        "a real anchor row whose A and B are one array and its conjugate view",
+        "a real row whose A and B are one array and its conjugate view",
     ),
     (
         "pbc_r_ri_gdf_hf_corpus/energy.coulomb",
-        Source::Recorded,
+        Source::Seeded,
         None,
-        "a real anchor row with a scalar output",
+        "a real row with a scalar output",
     ),
     (
         "complex_ri_ghf_gks_corpus/coulomb.metric",
-        Source::Recorded,
+        Source::Seeded,
         None,
-        "a real anchor row that is float64 end to end",
+        "a real row that is float64 end to end",
     ),
     (
         "pbc_r_ri_gdf_hf_corpus/coulomb.matrix",
         Source::Seeded,
         None,
-        "a row that is not an anchor: generated at the reference extents",
+        "a row generated at the reference extents",
     ),
     (
         "pbc_r_ri_gdf_hf_corpus/coulomb.aux_density",
@@ -87,7 +89,7 @@ const ACCEPTANCE: [(&str, Source, Option<f64>, &str); 7] = [
         "complex_ri_ghf_gks_corpus/energy.trace",
         Source::Seeded,
         None,
-        "a generated row of declared scope that reads B conjugated",
+        "a row of declared scope that reads B conjugated",
     ),
 ];
 
@@ -101,16 +103,15 @@ pub(super) struct Entry {
 }
 
 /// `seed-accept`: the port against its golden fixture, the accepted
-/// manifest, and the anchor bundle.
-pub fn accept(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> ExitCode {
-    let bundle = match super::anchor_bundle(manifest, opts.anchor_bundle.as_deref()) {
-        Ok(bundle) => bundle,
-        Err(error) => {
-            eprintln!("zqcbench: {error}");
-            return ExitCode::from(FAILED);
-        }
-    };
-    print_environment(opts, manifest, bundle.as_ref());
+/// manifest, and the provenance artifact against the record of the
+/// realizations.
+pub fn accept(
+    opts: &SeedOptions,
+    manifest: &SeedManifest,
+    provenance: &Provenance,
+    exec: &mut Exec<'_>,
+) -> ExitCode {
+    print_environment(opts, manifest, provenance);
     let mut status = ExitCode::SUCCESS;
 
     println!("\n== golden fixture: the generator against the package's own bytes");
@@ -150,7 +151,7 @@ pub fn accept(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) 
 
     println!("\n== seed manifest: the accepted counts, and what was read");
     match manifest.check_accepted() {
-        Ok(()) => println!("accepted: {}", counts(manifest)),
+        Ok(()) => println!("accepted: {}", counts(manifest, provenance)),
         Err(error) => {
             println!("FAILED: {error}");
             status = ExitCode::from(FAILED);
@@ -158,47 +159,69 @@ pub fn accept(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) 
     }
     println!("  scope floats sha256 {}", manifest.scope_floats_sha256());
     println!("  row integers sha256 {}", manifest.row_integers_sha256());
-    println!("  bundle files sha256 {}", manifest.bundle.files_sha256());
+    println!(
+        "  kconserv       : derived from the mesh {:?}, {} k-points, sha256 {}",
+        manifest.momentum.mesh.as_slice(),
+        manifest.momentum.nk(),
+        manifest
+            .momentum
+            .mesh
+            .digest()
+            .unwrap_or_else(|error| format!("refused: {error}"))
+    );
 
-    println!("\n== anchor bundle: every file's size and SHA-256 against the manifest's index");
-    match &bundle {
-        Some(bundle) => {
-            let bad = bundle
-                .index()
-                .files
-                .iter()
-                .filter(|file| {
-                    !bundle
-                        .load(file)
-                        .is_ok_and(|bytes| bytes.len() as u64 == file.bytes)
-                })
-                .count();
-            println!(
-                "{}: {} files, {} bytes, {bad} not as indexed",
-                bundle.dir().display(),
-                bundle.index().files.len(),
-                bundle.index().total_bytes
-            );
-            if bad > 0 {
-                status = ExitCode::from(FAILED);
-            }
-        }
-        None => {
-            println!(
-                "NOT VERIFIED: no anchor bundle was given (--anchor-bundle DIR, or \
-                 ZQCBENCH_ANCHOR_BUNDLE)"
-            );
-            if status == ExitCode::SUCCESS {
-                status = ExitCode::from(INCOMPLETE);
-            }
+    println!(
+        "\n== provenance artifact: the evidence against the runtime manifest and the record of the \
+         realizations"
+    );
+    match provenance.check_accepted(manifest) {
+        Ok(()) => println!(
+            "accepted: bound to manifest {}; {} rows and {} tensors as the manifest names them; \
+             every row's derived numbers are the selection's",
+            &provenance.runtime_manifest.sha256[..16],
+            provenance.rows.len(),
+            provenance.tensors.len()
+        ),
+        Err(error) => {
+            println!("FAILED: {error}");
+            status = ExitCode::from(FAILED);
         }
     }
+    let record = &provenance.momentum.provenance;
+    match provenance.check_record(vendored::RECORD, manifest) {
+        Ok(()) => println!(
+            "accepted: {} {} is the record the artifact names (sha256 {}); reference mesh {:?}, \
+             kconserv {}",
+            record.file,
+            record.schema,
+            record.sha256,
+            manifest.momentum.mesh.as_slice(),
+            manifest
+                .momentum
+                .mesh
+                .digest()
+                .unwrap_or_else(|error| format!("refused: {error}"))
+        ),
+        Err(error) => {
+            println!("FAILED: {error}");
+            status = ExitCode::from(FAILED);
+        }
+    }
+    println!(
+        "anchor bundle : external evidence ({}: {} files, {}), named by the artifact and not \
+         loaded by this binary; every row runs on the seed generator",
+        provenance.anchor_bundle.index,
+        provenance.anchor_bundle.files,
+        size(provenance.anchor_bundle.total_bytes)
+    );
     status
 }
 
-/// The manifest's account of itself, in the report's words.
-fn counts(manifest: &SeedManifest) -> String {
+/// The manifest's account of itself in the report's words, with what the
+/// evidence says of its rows.
+fn counts(manifest: &SeedManifest, provenance: &Provenance) -> String {
     let rows = |test: fn(&Row) -> bool| manifest.rows.iter().filter(|row| test(row)).count();
+    let by = |map: &BTreeMap<String, usize>, key: &str| map.get(key).copied().unwrap_or(0);
     format!(
         "{} rows ({} tier 1, {} tier 2); {} tensors; rows by scope: {} measured_reference, {} \
          declared; by recording: {} exact_reference, {} other_extents_only, {} none; anchors: {} \
@@ -207,13 +230,16 @@ fn counts(manifest: &SeedManifest) -> String {
         rows(|row| row.tier == 1),
         rows(|row| row.tier == 2),
         manifest.tensors.len(),
-        rows(|row| row.scope_provenance.name() == "measured_reference"),
-        rows(|row| row.scope_provenance.name() == "declared"),
-        rows(|row| row.recording.status == RecordingStatus::ExactReference),
-        rows(|row| row.recording.status == RecordingStatus::OtherExtentsOnly),
-        rows(|row| row.recording.status == RecordingStatus::None),
-        manifest.coverage.anchor_rows,
-        manifest.coverage.anchor_rows_with_every_operand_real
+        by(
+            &provenance.coverage.rows_by_provenance,
+            "measured_reference"
+        ),
+        by(&provenance.coverage.rows_by_provenance, "declared"),
+        by(&provenance.coverage.rows_by_recording, "exact_reference"),
+        by(&provenance.coverage.rows_by_recording, "other_extents_only"),
+        by(&provenance.coverage.rows_by_recording, "none"),
+        provenance.coverage.anchor_rows,
+        provenance.coverage.anchor_rows_with_every_operand_real
     )
 }
 
@@ -307,8 +333,8 @@ impl Blocker {
 /// size.
 pub(super) fn plan_and_blocker(
     manifest: &SeedManifest,
+    index: usize,
     row: &Row,
-    site: &Site,
     opts: &SeedOptions,
 ) -> (Option<SitePlan>, Option<Blocker>) {
     if let Some(Realization::PlanOnly { reason, sites }) = &row.realization {
@@ -321,7 +347,7 @@ pub(super) fn plan_and_blocker(
             }),
         );
     }
-    let plan = manifest.plan(site);
+    let plan = manifest.plan(index);
     if row.tier == 2 {
         let unplanned = match &plan {
             Ok(_) => None,
@@ -349,22 +375,6 @@ pub(super) fn plan_and_blocker(
         );
     }
     (Some(plan), None)
-}
-
-/// What the run does with a row it can run: its recorded operands when the
-/// bundle holds them, generated operands otherwise.
-fn runs_on(row: &Row, bundle: Option<&AnchorBundle>) -> Result<&'static str, String> {
-    if !row.anchor.available {
-        return Ok("generated at the reference extents");
-    }
-    match bundle {
-        Some(_) => Ok("recorded operands (anchor)"),
-        None => Err(
-            "the anchor bundle was not given: an anchor row is not regenerated in place of \
-             its recorded operands"
-                .to_string(),
-        ),
-    }
 }
 
 /// The calls the run selected.
@@ -395,8 +405,7 @@ pub(super) fn selection(manifest: &SeedManifest, opts: &SeedOptions) -> Vec<Entr
         entries.push(Entry {
             source: match opts.l2 {
                 Some(_) => Source::OtherExtents,
-                None if opts.seeded || !row.anchor.available => Source::Seeded,
-                None => Source::Recorded,
+                None => Source::Seeded,
             },
             factor: opts.l2,
             why: String::new(),
@@ -414,19 +423,17 @@ pub(super) fn selection(manifest: &SeedManifest, opts: &SeedOptions) -> Vec<Entr
 }
 
 /// Standard `verify`.
-pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> ExitCode {
-    let bundle = match super::anchor_bundle(manifest, opts.anchor_bundle.as_deref()) {
-        Ok(bundle) => bundle,
-        Err(error) => {
-            eprintln!("zqcbench: {error}");
-            return ExitCode::from(FAILED);
-        }
-    };
+pub fn run(
+    opts: &SeedOptions,
+    manifest: &SeedManifest,
+    provenance: &Provenance,
+    exec: &mut Exec<'_>,
+) -> ExitCode {
     let entries = selection(manifest, opts)
         .into_iter()
         .filter(|entry| opts.bench.case_selected(&entry.row, &entry.row))
         .collect::<Vec<_>>();
-    print_environment(opts, manifest, bundle.as_ref());
+    print_environment(opts, manifest, provenance);
     let cases = entries
         .iter()
         .filter_map(|entry| {
@@ -450,12 +457,9 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
     // Every row of the manifest with what this run does with it, tier by
     // tier: a row is never left out.  A row's calls share one status.
     let shapes: Vec<(Option<SitePlan>, Option<Blocker>)> = (0..manifest.rows.len())
-        .map(|index| {
-            let site = manifest.canonical_site(index);
-            plan_and_blocker(manifest, &manifest.rows[index], &site, opts)
-        })
+        .map(|index| plan_and_blocker(manifest, index, &manifest.rows[index], opts))
         .collect();
-    registry(manifest, &shapes, bundle.as_ref(), |row| {
+    registry(manifest, provenance, &shapes, |row| {
         entries.iter().any(|entry| entry.row == row.name())
     });
 
@@ -492,24 +496,19 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
             Ok(metadata) => metadata,
             Err(error) => crate::die(&error),
         };
+        let evidence = Evidence::of(row, provenance, &metadata);
+        let name = evidence.name.clone();
         let mut engines_ok = Vec::new();
-        let site = manifest.canonical_site(index);
         {
-            println!("\n== {}: {}", site.name(row), entry.why);
+            println!("\n== {name}: {}", entry.why);
             if let Some(blocker) = &shapes[index].1 {
                 let why = format!(
                     "{}, {}",
                     blocker.short().trim_start_matches("NOT RUN: "),
                     blocker.detail()
                 );
-                outcome.not_run(&site.name(row), &why);
+                outcome.not_run(&name, &why);
                 continue;
-            }
-            if entry.source == Source::Recorded {
-                if let Err(why) = runs_on(row, bundle.as_ref()) {
-                    outcome.not_run(&site.name(row), &why);
-                    continue;
-                }
             }
             let plan = shapes[index]
                 .0
@@ -528,10 +527,10 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
             if call::all_real(manifest, plan) {
                 run_call::<f64>(
                     manifest,
-                    &bundle,
+                    provenance,
                     row,
-                    &site,
                     plan,
+                    &evidence,
                     args,
                     &bench,
                     exec,
@@ -541,10 +540,10 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
             } else {
                 run_call::<Complex<f64>>(
                     manifest,
-                    &bundle,
+                    provenance,
                     row,
-                    &site,
                     plan,
+                    &evidence,
                     args,
                     &bench,
                     exec,
@@ -618,10 +617,12 @@ fn skip_other_dtypes(census: &mut Census, row: &Row, opts: &SeedOptions, own: &s
 
 /// Every row of the manifest: its scope, what is recorded of it, its size,
 /// and what this run does with it; then the reasons of the rows not run.
+/// The scope and the recording are the evidence's words, read from the
+/// provenance artifact.
 fn registry(
     manifest: &SeedManifest,
+    provenance: &Provenance,
     shapes: &[(Option<SitePlan>, Option<Blocker>)],
-    bundle: Option<&AnchorBundle>,
     selected: impl Fn(&Row) -> bool,
 ) {
     println!(
@@ -642,6 +643,9 @@ fn registry(
     let mut counted = [[0usize; 2]; 2];
     let mut groups: [Vec<(&Row, &Blocker)>; 3] = Default::default();
     for (row, (_, blocker)) in manifest.rows.iter().zip(shapes) {
+        let record = provenance
+            .row(&row.name())
+            .unwrap_or_else(|| panic!("the artifact holds no record of {}", row.name()));
         let tier = usize::from(row.tier == 2);
         let here = match blocker {
             Some(blocker) => {
@@ -649,23 +653,17 @@ fn registry(
                 groups[blocker.kind()].push((row, blocker));
                 blocker.short().to_string()
             }
-            None => match runs_on(row, bundle) {
-                Ok(what) => {
-                    counted[tier][0] += 1;
-                    what.to_string()
-                }
-                Err(why) => {
-                    counted[tier][1] += 1;
-                    format!("NOT RUN: {why}")
-                }
-            },
+            None => {
+                counted[tier][0] += 1;
+                "seeded at the reference extents".to_string()
+            }
         };
         table.row(vec![
             row.name(),
             row.tier.to_string(),
-            row.scope_provenance.name().to_string(),
-            row.recording.status.name().to_string(),
-            row.calls.to_string(),
+            record.scope_provenance.clone(),
+            record.recording.status.clone(),
+            record.calls.to_string(),
             size(row.footprint_bytes),
             if selected(row) { "yes" } else { "" }.to_string(),
             here,
@@ -736,8 +734,7 @@ struct Outcome {
     calls: usize,
     arms: usize,
     /// Engine arms whose output disagreed with another engine, with the
-    /// recorded output, with the written-out conjugate or with the tensor
-    /// stored row-major.
+    /// written-out conjugate or with the tensor stored row-major.
     mismatches: usize,
     disagreements: Vec<String>,
     /// Comparisons that held only to the contraction's rounding allowance.
@@ -832,13 +829,14 @@ fn measure<T: BenchElem>(call: &Call<T>, bench: &BenchOptions, exec: &mut Exec<'
     run_operands(&call.sized, bench, exec, &call.inputs(), None, true)
 }
 
-/// Run a call and compare what the engines wrote.
+/// Run a call on the operands the seed generator makes for it, and compare
+/// what the engines wrote.
 fn run_call<T>(
     manifest: &SeedManifest,
-    bundle: &Option<AnchorBundle>,
+    provenance: &Provenance,
     row: &Row,
-    site: &Site,
     plan: &SitePlan,
+    evidence: &Evidence,
     args: CallArgs,
     bench: &BenchOptions,
     exec: &mut Exec<'_>,
@@ -847,28 +845,21 @@ fn run_call<T>(
 ) where
     T: BenchElem + SeedElem,
 {
-    let made = match args.source {
-        Source::Recorded => call::recorded(
-            bundle.as_ref().expect("a recorded call has its bundle"),
-            row,
-            site,
-            plan,
-        ),
-        Source::Seeded | Source::OtherExtents => call::seeded(
-            manifest,
-            args.base_seed,
-            row,
-            site,
-            plan,
-            &args.metadata,
-            exec,
-            args.l2,
-        ),
-    };
-    let Some(call) = kept(outcome, &site.name(row), made) else {
+    let name = evidence.name.clone();
+    let made = call::seeded(
+        manifest,
+        args.base_seed,
+        row,
+        plan,
+        &args.metadata,
+        exec,
+        args.l2,
+        evidence,
+    );
+    let Some(call) = kept(outcome, &name, made) else {
         return;
     };
-    let Some(call) = kept(outcome, &site.name(row), call.with_rounding_bound(exec)) else {
+    let Some(call) = kept(outcome, &name, call.with_rounding_bound(exec)) else {
         return;
     };
     let call: Call<T> = call;
@@ -884,14 +875,14 @@ fn run_call<T>(
                 manifest,
                 args.base_seed,
                 row,
-                site,
                 plan,
                 &args.metadata,
                 exec,
                 Some(plain),
+                evidence,
             )
             .and_then(|plain| plain.with_rounding_bound(exec));
-            let Some(plain) = kept(outcome, &site.name(row), made) else {
+            let Some(plain) = kept(outcome, &name, made) else {
                 return;
             };
             let plain: Call<T> = plain;
@@ -899,7 +890,6 @@ fn run_call<T>(
         }
         None => None,
     };
-    let name = call.name.clone();
     let dtype = if T::NAME == "f64" { "f64" } else { "c64" };
     // The manifest's own sides: at the reference extents they are what its
     // `gemm` says, and scaled with the extents otherwise.
@@ -929,9 +919,9 @@ fn run_call<T>(
         );
     }
     if let Some(Realization::Realized(realized)) = &row.realization {
+        let calls = provenance.row(&row.name()).map_or(0, |record| record.calls);
         println!(
-            "   one call of the row's {} ({}); the corpus gives the binary {}: {}",
-            row.calls,
+            "   one call of the row's {calls} ({}); the corpus gives the binary {}: {}",
             realized.calls,
             realized.coefficient,
             realized.tag(&args.metadata)
@@ -1000,15 +990,10 @@ fn run_call<T>(
             .iter()
             .find(|(other, _)| other == engine)
             .map(|(_, apart)| *apart);
-        let recorded = call
-            .recorded
-            .as_ref()
-            .map(|recorded| distance(output, recorded, allowance));
         let mut line = format!("   {engine:<6}");
         let mut apart_from_the_others = false;
         for (what, apart) in [
             ("vs the first engine", first),
-            ("vs the recorded output", recorded),
             (
                 "conjugate view vs the written-out conjugate",
                 of(written_out.as_ref()),

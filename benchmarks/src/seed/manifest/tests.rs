@@ -1,37 +1,13 @@
-//! The seed manifest: the vendored one is the accepted one, every call of
-//! every row is resolved into a plan or into the reason it has none, and a
-//! manifest that is not consistent with itself is refused, naming every
-//! problem.
+//! The manifest reader against the vendored manifest and against manifests
+//! altered from it.
 
 use super::*;
+use crate::seed::provenance::Provenance;
 use crate::seed::sha256::sha256;
 
-/// A measured tensor of the vendored manifest.
 const TENSOR: &str = "periodic:c_occ@k0";
-
-/// A declared tensor of the vendored manifest.
 const DECLARED: &str = "periodic:ccsd.t1";
-
-/// The realized rows, in the registry's order: their calls are made from
-/// parent tensors, the operands slices, gathered sectors and blocks of
-/// tensors larger than they are, as the route makes them.
-const REALIZED: [&str; 12] = [
-    "pbc_rccsd_corpus/t2.wvoov_exchange",
-    "pbc_rccsd_corpus/energy.w",
-    "pbc_rccsd_corpus/t1.svovv",
-    "pbc_rccsd_corpus/t2.lvv",
-    "pbc_rccsd_corpus/wvovo.t1_virtual",
-    "pbc_rccsd_corpus/t2.occupied",
-    "pbc_rccsd_corpus/lac.vovv",
-    "pbc_rccsd_corpus/t1.fov_theta",
-    "pbc_rccsd_corpus/tau.t1_outer",
-    "pbc_rccsd_t_corpus/T.connected.virtual",
-    "pbc_rccsd_t_corpus/T.connected.occupied",
-    "pbc_rccsd_t_corpus/T.disconnected",
-];
-
-/// The two rows of the fourteen that are stated and not realized.
-const PLAN_ONLY: [&str; 2] = ["pbc_rccsd_corpus/t2.vvvv", "pbc_rccsd_corpus/wvvvv.t1"];
+include!("tests_realized.rs");
 
 /// The vendored manifest as JSON text, after `alter`.
 fn altered(alter: impl FnOnce(&mut serde_json::Value)) -> String {
@@ -57,6 +33,12 @@ fn row(json: &serde_json::Value, name: &str) -> usize {
         .unwrap_or_else(|| panic!("no row {name}"))
 }
 
+/// The row `corpus/case` of the manifest's JSON, to alter.
+fn the_row<'a>(json: &'a mut serde_json::Value, name: &str) -> &'a mut serde_json::Value {
+    let index = row(json, name);
+    &mut json["rows"][index]
+}
+
 /// Refuses the vendored manifest after `alter`, for the reason `expected`.
 fn refused(what: &str, expected: &str, alter: impl FnOnce(&mut serde_json::Value)) {
     let text = altered(alter);
@@ -76,53 +58,6 @@ fn the_vendored_manifest_is_the_accepted_one() {
     let count = |test: fn(&Row) -> bool| manifest.rows.iter().filter(|row| test(row)).count();
     assert_eq!(count(|row| row.tier == 1), 63);
     assert_eq!(count(|row| row.tier == 2), 7);
-    assert_eq!(
-        count(|row| row.scope_provenance == ProvenanceKind::MeasuredReference),
-        30
-    );
-    assert_eq!(
-        count(|row| row.scope_provenance == ProvenanceKind::Declared),
-        40
-    );
-    assert_eq!(
-        count(|row| row.recording.status == RecordingStatus::ExactReference),
-        30
-    );
-    assert_eq!(
-        count(|row| row.recording.status == RecordingStatus::OtherExtentsOnly),
-        15
-    );
-    assert_eq!(
-        count(|row| row.recording.status == RecordingStatus::None),
-        25
-    );
-    assert_eq!(count(|row| row.anchor.eligible), 13);
-    assert_eq!(count(|row| row.anchor.available), 12);
-    assert_eq!(manifest.bundle.files.len(), 37);
-    assert_eq!(manifest.bundle.total_bytes, 159_054_256);
-    assert_eq!(
-        manifest.coverage.anchor_footprint_bytes,
-        manifest
-            .rows
-            .iter()
-            .filter(|row| row.anchor.eligible)
-            .map(|row| row.footprint_bytes)
-            .sum::<u64>()
-    );
-    assert_eq!(
-        manifest.coverage.anchor_rows_without_real_operands,
-        ["complex_ri_ghf_gks_corpus/energy.trace"]
-    );
-    assert_eq!(
-        manifest
-            .rows
-            .iter()
-            .filter(|row| row.recording.sites.is_empty())
-            .count(),
-        40
-    );
-    // Every row says its timing was not checked away from the reference
-    // extents, and no tier-2 row fits this or any one host.
     assert!(manifest.rows.iter().all(|row| row.footprint_bytes > 0));
     let smallest_tier2 = manifest
         .rows
@@ -133,8 +68,6 @@ fn the_vendored_manifest_is_the_accepted_one() {
         .unwrap();
     assert_eq!(smallest_tier2, 100_268_036_352);
     manifest.check_accepted().expect("the accepted counts");
-    // The realizations: twelve rows realized, the two tier-2 rows of the
-    // fourteen stated and never generated, on the reference mesh.
     let status = |status: &'static str| {
         manifest
             .rows
@@ -155,53 +88,121 @@ fn the_vendored_manifest_is_the_accepted_one() {
     };
     assert_eq!(status("realized"), names(&REALIZED));
     assert_eq!(status("plan_only"), names(&PLAN_ONLY));
-    assert_eq!(manifest.momentum.nk, 27);
-    assert_eq!(manifest.momentum.mesh, [3, 3, 3]);
-    assert_eq!(manifest.momentum.kconserv.len(), 27usize.pow(3));
+    // The reference mesh, and the kconserv derived from it: the pinned
+    // digest of the 19,683 entries the manifest used to store.
+    assert_eq!(manifest.momentum.nk(), 27);
+    assert_eq!(manifest.momentum.mesh.as_slice(), [3, 3, 3]);
     assert_eq!(manifest.momentum.domain, "nk");
+    assert_eq!(manifest.momentum.gamma_index, 0);
     assert_eq!(
-        manifest.coverage.rows_by_realization,
-        [("plan_only", 2), ("realized", 12)].into()
+        manifest
+            .momentum
+            .mesh
+            .digest()
+            .expect("the reference table"),
+        REFERENCE_KCONSERV_SHA256
     );
-    assert_eq!(manifest.coverage.realized_operand_tensors, 15);
-    // What the record says it checked.
-    let checked = &manifest.momentum.provenance.checked;
-    assert_eq!(checked.systems.len(), 5);
+    // Every operand names a concrete tensor: no template is left.
+    for row in &manifest.rows {
+        for operand in row.operands.iter().flatten() {
+            assert!(
+                !operand.tensor.contains("{site}"),
+                "{}: {}",
+                row.name(),
+                operand.tensor
+            );
+            assert!(
+                manifest.tensors.contains_key(&operand.tensor),
+                "{}: {}",
+                row.name(),
+                operand.tensor
+            );
+        }
+    }
+    // The two side files carry labels and extents; every other tensor's
+    // labels and extents derive from its index domains.
+    let side_files: Vec<&str> = manifest
+        .tensors
+        .iter()
+        .filter(|(_, tensor)| tensor.index_domains.is_none())
+        .map(|(id, _)| id.as_str())
+        .collect();
+    assert_eq!(side_files, ["x2camf:chol_ao_packed", "x2camf:coefficients"]);
+    let chol = &manifest.tensors["x2camf:chol_ao_packed"];
+    assert_eq!(chol.labels, "Pus");
+    assert_eq!(chol.extents, [897, 370, 370]);
+    let piu = &manifest.tensors["periodic:p_iu@k0"];
+    assert_eq!(piu.labels, "rPiu");
+    assert_eq!(piu.extents, [27, 168, 4, 58]);
+    assert_eq!(piu.system, "periodic");
+    assert_eq!(piu.structure, Structure::Complex);
+    assert_eq!(piu.storage_dtype, Some(DType::C128));
     assert_eq!(
-        (checked.calls_of_routes, checked.realized_calls),
-        (469_479, 461_414)
+        manifest.tensors["ghf:aux_density"].storage_dtype,
+        Some(DType::F64)
     );
-    assert_eq!(
-        (checked.stated_sites_checked, checked.stated_calls),
-        (9, 39)
-    );
-    assert_eq!(checked.operands_apart, 0.0);
-    assert!(checked.hand_relative < 1e-12);
-    assert_eq!(manifest.momentum.provenance.file, "call_realizations.json");
+    assert_eq!(manifest.tensors[DECLARED].storage_dtype, None);
 
-    // What the reader read, as the package's own numbers hash: the bits of
-    // every number the generator reads, the integers of every row, and the
-    // anchor bundle's index.
+    // The pins: the manifest's hash is the README's, and the scope floats
+    // are the package's own doubles (the digest the package's tests hold).
     assert_eq!(
         manifest.scope_floats_sha256(),
         "c8019862fb592eea7255b6a936cadc1994046efe75d35b535ecfbc78358d86bc"
     );
     assert_eq!(
         manifest.row_integers_sha256(),
-        "e2337e94d014a0343610bf55ab0e65c9ec069311cb718d732612b8eb15738c84"
+        "1878270a6618c97fd83a623fe796ffdb0d5fc9d7c4ed3fdede7634e7159a1513"
     );
-    assert_eq!(
-        manifest.bundle.files_sha256(),
-        "80b175ff7c093d7f038181eb6f6ba10d5ee1344d67f98b6484ba3ceef30223ba"
-    );
-    // The manifest's pin is the hash of its bytes: what the anchor
-    // bundle's own index names.
     let (_, pinned) = vendored::pins()
         .into_iter()
         .find(|(file, _)| *file == "zqcbench_seed_manifest.json")
         .expect("the manifest is pinned");
     assert_eq!(pinned, hex(&sha256(vendored::MANIFEST.as_bytes())));
-    assert_eq!(manifest.bundle.name, "zqcbench-seed-v1");
+    assert_eq!(manifest.tensors.len(), 121);
+}
+
+/// Every row's numbers, derived from its equation, domains and extents, are
+/// the selection's: the provenance artifact holds the selection's.
+#[test]
+fn the_derived_numbers_are_the_selection_s() {
+    let manifest = SeedManifest::vendored().expect("the vendored manifest");
+    let provenance = Provenance::vendored(&manifest).expect("the vendored provenance");
+    provenance
+        .check_accepted(&manifest)
+        .expect("every number equal");
+    for row in &manifest.rows {
+        let record = provenance.row(&row.name()).expect("a row");
+        assert_eq!(
+            row.footprint_bytes,
+            record.footprint_bytes,
+            "{}",
+            row.name()
+        );
+        assert_eq!(row.peak_bytes, record.peak_bytes, "{}", row.name());
+        assert_eq!(
+            [row.gemm.m, row.gemm.n, row.gemm.k, row.gemm.batch],
+            [
+                record.gemm.m,
+                record.gemm.n,
+                record.gemm.k,
+                record.gemm.batch
+            ],
+            "{}",
+            row.name()
+        );
+        // The peak counts the output's storage twice; the sides multiply to
+        // the multiply-add count where no label is summed inside an operand.
+        assert_eq!(row.peak_bytes, row.footprint_bytes + row.operand_bytes[2]);
+    }
+    // A scalar output is one element: 16 bytes.
+    let trace = manifest
+        .rows
+        .iter()
+        .find(|row| row.case == "energy.trace")
+        .unwrap();
+    assert!(trace.equation.ends_with("->"));
+    assert_eq!(trace.operand_bytes[2], 16);
+    assert_eq!(trace.operands[2], None);
 }
 
 #[test]
@@ -210,893 +211,293 @@ fn every_call_is_planned_or_names_why_not() {
     let (mut planned, mut refused) = (0, 0);
     for (index, row) in manifest.rows.iter().enumerate() {
         let name = row.name();
-        let realized = match &row.realization {
-            Some(realization @ Realization::Realized(_)) => Some(realization),
-            _ => None,
-        };
-        let stated = matches!(row.realization, Some(Realization::PlanOnly { .. }));
-        assert_eq!(
-            realized.is_some(),
-            REALIZED.contains(&name.as_str()),
-            "{name}"
-        );
-        assert_eq!(stated, PLAN_ONLY.contains(&name.as_str()), "{name}");
-        let site = manifest.canonical_site(index);
-        {
-            match manifest.plan(&site) {
-                Ok(plan) => {
-                    assert!(!stated, "{name} is plan only: it has no plan");
-                    planned += 1;
-                    for role in Role::ALL {
-                        match (&plan.operands[role.index()], &row.operands[role.index()]) {
-                            (Some(operand), Some(reference)) => {
-                                assert_eq!(
-                                    operand.tensor,
-                                    SeedManifest::resolve(&reference.tensor, site.tag.as_deref())
-                                );
-                                assert_eq!(operand.view, reference.view);
-                                let at_reference = || {
-                                    Some(operand.extents.as_slice())
-                                        == manifest.tensors[&operand.tensor]
-                                            .reference_extents
-                                            .as_deref()
-                                };
-                                if let Some(Realization::Realized(realized)) = realized {
-                                    // The operand is what the read builds: a
-                                    // part of the parent, of the parent's own
-                                    // tensor, at the extents the read gives.
-                                    let read = [&realized.a, &realized.b][role.index()];
-                                    assert_eq!(
-                                        Some(operand.extents.as_slice()),
-                                        Some(read.extents.as_slice())
-                                    );
-                                    assert_eq!(
-                                        manifest.tensors[&operand.tensor]
-                                            .reference_extents
-                                            .as_deref(),
-                                        Some(read.parent.as_slice())
-                                    );
-                                    assert!(read.elements <= read.parent.iter().product::<u64>());
-                                } else {
-                                    assert!(at_reference());
-                                }
-                            }
-                            (None, None) => {}
-                            _ => panic!("{}: operand {}", site.name(row), role.name()),
-                        }
-                    }
-                    // `m * n * k * batch` is the product of the extents of
-                    // the labels: each belongs to exactly one of the four.
-                    let product: u64 = plan.labels.iter().map(|&(_, n)| n).product();
-                    assert_eq!(row.gemm.macs(), product, "{}", site.name(row));
-                    let distinct = plan
-                        .equation
-                        .text(Role::A)
-                        .chars()
-                        .chain(plan.equation.text(Role::B).chars())
-                        .chain(plan.equation.text(Role::C).chars())
-                        .collect::<BTreeSet<_>>();
-                    assert_eq!(plan.labels.len(), distinct.len(), "{}", site.name(row));
-                    // Every role, also one that names no tensor, has the
-                    // extent of each of its labels.
-                    for role in Role::ALL {
-                        let labels: Vec<char> = plan.equation.text(role).chars().collect();
-                        assert_eq!(plan.extents(role).len(), labels.len(), "{}", site.name(row));
-                    }
+        match &row.realization {
+            Some(Realization::PlanOnly { reason, sites }) => {
+                let error = manifest.plan(index).expect_err("plan only");
+                assert_eq!(
+                    error,
+                    [format!(
+                        "{name}: plan only, tier 2 ({sites} call site(s) stated): {reason}"
+                    )]
+                );
+                refused += 1;
+                assert_eq!(row.tier, 2, "{name} is plan only and not of tier 2");
+            }
+            Some(Realization::Realized(realized)) => {
+                let plan = manifest.plan(index).expect("a realized row plans");
+                assert_eq!(plan.operands[2], None, "{name}: no output tensor");
+                assert_eq!(plan.operands[0].as_ref().unwrap().tensor, realized.a.tensor);
+                assert_eq!(plan.operands[1].as_ref().unwrap().tensor, realized.b.tensor);
+                assert_eq!(
+                    plan.operands[0].as_ref().unwrap().extents,
+                    realized.a.extents
+                );
+                assert_eq!(
+                    plan.operands[1].as_ref().unwrap().extents,
+                    realized.b.extents
+                );
+                planned += 1;
+            }
+            None => {
+                let plan = manifest.plan(index).expect("a row with tensors plans");
+                for (role, operand) in plan.operands.iter().enumerate() {
+                    let Some(operand) = operand else {
+                        continue;
+                    };
+                    let tensor = &manifest.tensors[&operand.tensor];
+                    assert_eq!(operand.extents, tensor.extents, "{name}: role {role}");
+                    assert_eq!(
+                        row.operands[role].as_ref().unwrap().view,
+                        operand.view,
+                        "{name}: role {role}"
+                    );
                 }
-                Err(problems) => {
-                    assert!(stated, "{name} is refused: {problems:?}");
-                    assert!(!problems.is_empty());
-                    for problem in &problems {
-                        assert!(
-                            problem
-                                .starts_with(&format!("{}: plan only, tier 2 (", site.name(row))),
-                            "{problem}"
-                        );
-                        assert!(
-                            problem.contains("never generated, allocated or shrunk"),
-                            "{problem}"
-                        );
-                    }
-                    refused += 1;
-                }
+                planned += 1;
             }
         }
     }
-    // 70 calls: the 40 site-less rows and the one recorded site of each of
-    // the other 30 rows; 68 plan, and the 2 stated rows are refused as plan only.
+    // 68 rows plan at the reference extents; the two stated rows do not.
     assert_eq!((planned, refused), (68, 2));
-    assert_eq!(manifest.rows.len() - PLAN_ONLY.len(), 68);
 }
 
 #[test]
 fn a_call_names_its_tensors_extents_and_view() {
     let manifest = SeedManifest::vendored().expect("the vendored manifest");
-    let row = manifest
+    let index = manifest
         .rows
         .iter()
-        .position(|row| row.name() == "pbc_r_ri_gdf_hf_corpus/exchange.matrix")
+        .position(|row| row.case == "exchange.matrix" && row.corpus == "pbc_r_ri_gdf_hf_corpus")
         .unwrap();
-    let site = manifest.canonical_site(row);
-    assert_eq!(site.tag.as_deref(), Some("k0"));
-    assert!(matches!(site.evidence, Some(Evidence::Recording(_))));
+    let row = &manifest.rows[index];
+    // The alias row: A and B are one array and its conjugate view.
+    assert_eq!(row.operands[0].as_ref().unwrap().tensor, "periodic:p_iu@k0");
+    assert_eq!(row.operands[1].as_ref().unwrap().tensor, "periodic:p_iu@k0");
+    assert_eq!(row.operands[1].as_ref().unwrap().view, Some(View::Conj));
+    assert_eq!(row.operands[0].as_ref().unwrap().view, None);
     assert_eq!(
-        manifest.rows[row]
-            .retired_sites
-            .iter()
-            .map(|site| site.tag.as_str())
-            .collect::<Vec<_>>(),
-        ["k1"]
+        row.operands[2].as_ref().unwrap().tensor,
+        "periodic:k_matrix@k0"
     );
-    let plan = manifest.plan(&site).expect("the alias row plans");
-    let a = plan.operands[Role::A.index()].as_ref().unwrap();
-    let b = plan.operands[Role::B.index()].as_ref().unwrap();
-    let c = plan.operands[Role::C.index()].as_ref().unwrap();
-    assert_eq!(a.tensor, b.tensor, "A and B are one tensor");
-    assert_eq!((a.view, b.view), (None, Some(View::Conj)));
-    assert_eq!(a.extents, [27, 168, 4, 58]);
+    let plan = manifest.plan(index).expect("the call plans");
+    assert_eq!(plan.equation.text(Role::A), "rPiu");
+    assert_eq!(plan.extents(Role::A), [27, 168, 4, 58]);
     assert_eq!(plan.extents(Role::C), [58, 58]);
-    assert_eq!(c.tensor, "periodic:k_matrix@k0");
-    assert_eq!(
-        plan.labels,
-        [('u', 58), ('v', 58), ('r', 27), ('P', 168), ('i', 4)]
-    );
-    // A row whose calls are not recorded has one site-less call.
-    let row = manifest
-        .rows
-        .iter()
-        .position(|row| row.name() == "cd_x2camf_ccsd_corpus/fae.cd_outer_o")
-        .unwrap();
-    let site = manifest.canonical_site(row);
-    // A Dirac run is one recorded site, with an empty tag.
-    assert_eq!(site.tag, Some(String::new()));
-    assert_eq!(
-        site.evidence,
-        Some(Evidence::Dirac("fae.cd_outer_o".to_string(), 10))
-    );
-    let plan = manifest.plan(&site).unwrap();
-    assert_eq!(plan.extents(Role::A), [302, 50, 897]);
-    assert_eq!(plan.equation.text(Role::C), "ae");
-
-    // A row without recorded sites: one site-less call, no evidence.
-    let row = manifest
-        .rows
-        .iter()
-        .position(|row| row.name() == "cd_x2camf_ccsd_t_corpus/T.energy.w_v")
-        .unwrap();
-    let site = manifest.canonical_site(row);
-    assert_eq!(site.tag, None);
-    assert_eq!(site.evidence, None);
-    let plan = manifest.plan(&site).unwrap();
-    assert_eq!(plan.equation.c, None);
-    assert_eq!(plan.operands[Role::C.index()], None);
+    assert_eq!(plan.labels.len(), 5);
+    // The row's system is its operands': every row's is one.
+    assert_eq!(row.system, "periodic");
+    for row in &manifest.rows {
+        for operand in row.operands.iter().flatten() {
+            assert_eq!(
+                manifest.tensors[&operand.tensor].system,
+                row.system,
+                "{}",
+                row.name()
+            );
+        }
+    }
 }
 
 #[test]
 fn a_realized_row_plans_what_its_reads_build_and_a_stated_one_does_not() {
     let manifest = SeedManifest::vendored().expect("the vendored manifest");
-    let realized = |name: &str| match &manifest
+    let index = manifest
         .rows
         .iter()
-        .find(|row| row.name() == name)
-        .expect("the row")
-        .realization
-    {
-        Some(Realization::Realized(realized)) => realized,
-        _ => panic!("{name} is not realized"),
+        .position(|row| row.name() == "pbc_rccsd_corpus/t2.occupied")
+        .unwrap();
+    let row = &manifest.rows[index];
+    let Some(Realization::Realized(realized)) = &row.realization else {
+        panic!("realized");
     };
-    // T1 is one array: the outer product takes it as `ria` and as `sjb`.
-    let outer = realized("pbc_rccsd_corpus/tau.t1_outer");
-    assert!(outer.alias);
-    assert!(outer.metadata.is_empty() && outer.sector.is_none());
-    let row = manifest
+    assert_eq!(realized.metadata, ["kb"]);
+    assert_eq!(realized.a.tensor, "periodic:ccsd.occupied");
+    assert_eq!(realized.a.labels, "rsakij");
+    assert_eq!(realized.a.extents, [27, 27, 54, 4, 4, 4]);
+    assert_eq!(realized.a.elements, 27 * 27 * 54 * 64);
+    assert_eq!(realized.a.bytes, 16 * realized.a.elements);
+    assert_eq!(row.operand_bytes[0], realized.a.bytes);
+    assert!(!realized.alias);
+    assert_eq!(realized.sector, None);
+    let plan = manifest
+        .plan(index)
+        .expect("plans at the reference extents");
+    assert_eq!(
+        plan.operands[0].as_ref().unwrap().extents,
+        realized.a.extents
+    );
+    // A smaller system gives the call the record's fixture holds of it.
+    let fixture = BTreeMap::from([
+        ("nk".to_string(), 2u64),
+        ("o".to_string(), 2),
+        ("v".to_string(), 3),
+    ]);
+    let small = manifest
+        .plan_realized_at(index, &fixture)
+        .expect("plans at the fixture");
+    assert_eq!(
+        small.operands[0].as_ref().unwrap().extents,
+        [2, 2, 3, 2, 2, 2]
+    );
+    assert_eq!(small.extents(Role::C), [2, 2, 2, 2, 3, 3]);
+    // A (T) row: its sector is stated and its A is the conjugated block.
+    let t = manifest
         .rows
         .iter()
-        .position(|row| row.name() == "pbc_rccsd_corpus/tau.t1_outer")
-        .expect("the row");
-    let site = manifest.canonical_site(row);
+        .position(|row| row.name() == "pbc_rccsd_t_corpus/T.connected.virtual")
+        .unwrap();
+    let Some(Realization::Realized(realized)) = &manifest.rows[t].realization else {
+        panic!("realized");
+    };
+    assert!(realized.a.conj);
+    let sector = realized.sector.as_ref().expect("a sector");
+    assert_eq!(sector.name, "kc");
     assert_eq!(
-        site.tag, None,
-        "its calls are not recorded: one site-less call"
+        sector.of.describe("diba", &realized.metadata),
+        "K(K(K(K(ki, 0, kj), 0, kk), ka, 0), kb, 0)"
     );
-    let plan = manifest.plan(&site).expect("the outer product plans");
-    assert_eq!(plan.extents(Role::A), [27, 4, 54]);
-    assert_eq!(plan.extents(Role::B), [27, 4, 54]);
-    assert_eq!(plan.extents(Role::C), [27, 27, 4, 4, 54, 54]);
-    assert_eq!(
-        plan.labels,
-        [
-            ('r', 27),
-            ('s', 27),
-            ('i', 4),
-            ('j', 4),
-            ('a', 54),
-            ('b', 54)
-        ]
-    );
-    assert_eq!(
-        outer.a.describe(&outer.metadata),
-        "periodic:ccsd.t1[r, i, a]"
-    );
-    assert_eq!(
-        outer.b.describe(&outer.metadata),
-        "periodic:ccsd.t1[s, j, b]"
-    );
-
-    // A channel: one call per k-point `q`, of a parent with three momentum
-    // axes, the third gathered through kconserv.
-    let exchange = realized("pbc_rccsd_corpus/t2.wvoov_exchange");
-    assert_eq!(exchange.metadata, ["q"]);
-    assert_eq!(exchange.tag(&[13]), "q=13");
-    assert_eq!(
-        exchange.a.describe(&exchange.metadata),
-        "periodic:ccsd.w_voov[r, s, K(r, q, 0), a, k, i, c]"
-    );
-    assert_eq!(exchange.a.parent, [27, 27, 27, 54, 4, 4, 54]);
-    assert_eq!(exchange.a.extents, [27, 27, 54, 4, 4, 54]);
-    assert_eq!(exchange.a.elements, 34_012_224);
-    assert_eq!(exchange.a.bytes, 544_195_584);
-    assert!(!exchange.a.conj && !exchange.b.conj && !exchange.alias);
-    assert_eq!(exchange.coefficient, "-1");
-
-    // The whole mesh is one call of the energy: both operands are whole
-    // parents.
-    let energy = realized("pbc_rccsd_corpus/energy.w");
-    assert_eq!(energy.a.parent, energy.a.extents);
-    assert_eq!(energy.b.parent, energy.b.extents);
-    assert_ne!(energy.a.tensor, energy.b.tensor);
-    assert!(!energy.alias);
-
-    // A (T) call: six k-points of metadata, the sixth derived from the
-    // others, and A the conjugated block.
-    let virtual_ = realized("pbc_rccsd_t_corpus/T.connected.virtual");
-    assert_eq!(virtual_.metadata, ["ki", "kj", "kk", "ka", "kb", "kc"]);
-    assert_eq!(
-        virtual_.sector.as_ref().map(|sector| sector.name.as_str()),
-        Some("kc")
-    );
-    assert!(virtual_.a.conj && !virtual_.b.conj);
-    assert_eq!(
-        virtual_.a.describe(&virtual_.metadata),
-        "periodic:cct.eris_vovv[K(kk, kc, kj), ki, kb, d, i, b, a]"
-    );
-    assert_eq!(virtual_.a.parent, [27, 27, 27, 54, 4, 54, 54]);
-    assert_eq!(virtual_.a.extents, [54, 54, 54, 4]);
-
-    // The two rows of tier 2 state their call sites and are refused as plan
-    // only: no extents are substituted to make a row runnable.
-    for (name, sites) in [
-        ("pbc_rccsd_corpus/t2.vvvv", 1),
-        ("pbc_rccsd_corpus/wvvvv.t1", 2),
-    ] {
-        let row = manifest
-            .rows
-            .iter()
-            .position(|row| row.name() == name)
-            .unwrap();
-        assert_eq!(manifest.rows[row].tier, 2);
-        assert_eq!(
-            manifest.rows[row].realization,
-            Some(Realization::PlanOnly {
-                reason: "tier 2: stated so that the plan covers it, and never generated, allocated or shrunk".to_string(),
-                sites,
-            })
-        );
-        let site = manifest.canonical_site(row);
-        let problems = manifest.plan(&site).expect_err("plan only");
-        assert_eq!(problems.len(), 1);
-        let head = format!("{name}@: plan only, tier 2 ({sites} call site(s) stated): tier 2");
-        assert!(problems[0].starts_with(&head), "{}", problems[0]);
-    }
+    // The stated rows are tier 2 and refused by the planner.
+    let stated = manifest
+        .rows
+        .iter()
+        .position(|row| row.name() == "pbc_rccsd_corpus/t2.vvvv")
+        .unwrap();
+    assert!(matches!(
+        manifest.rows[stated].realization,
+        Some(Realization::PlanOnly { sites: 1, .. })
+    ));
+    assert!(manifest.plan(stated).is_err());
 }
 
 #[test]
 fn equations_domains_and_templates_are_read_or_refused() {
-    let equation = Equation::parse("rPiu,rPiv->uv").expect("an equation");
-    assert_eq!((equation.a.as_str(), equation.b.as_str()), ("rPiu", "rPiv"));
-    assert_eq!(equation.c.as_deref(), Some("uv"));
     assert_eq!(
-        Role::ALL.map(|role| equation.text(role)),
-        ["rPiu", "rPiv", "uv"]
+        Equation::parse("rPiu,rPiv->uv").expect("an equation"),
+        Equation {
+            a: "rPiu".to_string(),
+            b: "rPiv".to_string(),
+            c: Some("uv".to_string())
+        }
     );
-    assert_eq!(Role::ALL.map(Role::name), ["A", "B", "C"]);
-    let scalar = Equation::parse("uv,uv->").expect("a scalar output");
-    assert_eq!((scalar.c.clone(), scalar.text(Role::C)), (None, ""));
-    for bad in [
-        "uv,uv",
-        "uv->uv",
-        "uv,vw,uw->",
-        ",uv->",
-        "uv,vw->1",
-        "u1,v2->w",
-    ] {
-        assert!(Equation::parse(bad).is_err(), "{bad}");
+    assert_eq!(Equation::parse("ruv,rvu->").expect("scalar").c, None);
+    for text in ["uv", "a,b", "a,b->c,d", "a1,b->c", ",b->c"] {
+        let error = Equation::parse(text).expect_err(text);
+        assert!(error.contains("is not `A,B->C`"), "{text}: {error}");
     }
-
-    let domains = parse_domains("r:nk,P:naux,i:o,u:ao,v:ao").expect("index domains");
     assert_eq!(
-        domains,
-        [
-            ('r', "nk".to_string()),
-            ('P', "naux".to_string()),
-            ('i', "o".to_string()),
-            ('u', "ao".to_string()),
-            ('v', "ao".to_string()),
-        ]
+        parse_domains("r:nk,P:naux").expect("domains"),
+        [('r', "nk".to_string()), ('P', "naux".to_string())]
     );
-    for bad in ["", "r", "rr:nk", "r:nk,r:naux", "r:", "r:nk,", "r:nk::ao"] {
-        assert!(parse_domains(bad).is_err(), "{bad:?}");
+    for text in ["r", "r:", "nk", "rr:nk", "r:nk,r:naux", "r:n-k", "r:,s:o"] {
+        assert!(parse_domains(text).is_err(), "{text}");
     }
-
-    assert_eq!(Role::A.index(), 0);
-    assert_eq!(Role::B.index(), 1);
-    assert_eq!(Role::C.index(), 2);
-
-    let template = "periodic:p_iu@{site}";
-    assert_eq!(
-        SeedManifest::resolve(template, Some("k0")),
-        "periodic:p_iu@k0"
-    );
-    assert_eq!(SeedManifest::resolve(template, None), "periodic:p_iu");
-    assert_eq!(
-        SeedManifest::resolve("periodic:p3c", Some("k0")),
-        "periodic:p3c"
-    );
-}
-
-/// The name of the one row the next manifest keeps.
-const ONE_ROW: &str = "pbc_r_ri_gw_corpus/sigma.green";
-
-/// Reduces the vendored manifest to one measured row, with its three
-/// tensors and an empty bundle: consistent, but not the accepted manifest.
-fn one_row(json: &mut serde_json::Value) {
-    let row = json["rows"][row(json, ONE_ROW)].clone();
-    let tag = row["recording"]["sites"][0]["tag"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let tensors: serde_json::Map<String, serde_json::Value> = ["A", "B", "C"]
-        .into_iter()
-        .map(|role| {
-            let template = row["operands"][role]["tensor"].as_str().unwrap();
-            let id = SeedManifest::resolve(template, Some(&tag));
-            let tensor = json["tensors"][id.as_str()].clone();
-            (id, tensor)
-        })
-        .collect();
-    let mut row = row;
-    row["anchor"]["available"] = false.into();
-    row["anchor"]["reason"] = "no file in this bundle".into();
-    *json["rows"].as_array_mut().unwrap() = vec![row.clone()];
-    json["tensors"] = serde_json::Value::Object(tensors);
-    json["anchor_bundle"]["files"] = serde_json::json!([]);
-    json["anchor_bundle"]["total_bytes"] = 0.into();
-    json["coverage"] = serde_json::json!({
-        "rows": 1,
-        "rows_by_provenance": {"measured_reference": 1},
-        "rows_by_recording": {"exact_reference": 1},
-        "tensors": 3,
-        "tensors_by_provenance": {"measured_reference": 3},
-        "declared_by_basis_kind": {},
-        "declared_by_confidence": {},
-        "anchor_rows": 1,
-        "anchor_rows_with_every_operand_real": 0,
-        "anchor_rows_without_real_operands": [ONE_ROW],
-        "anchor_bundle_files": 0,
-        "anchor_bundle_bytes": 0,
-        "anchor_footprint_bytes": row["footprint_bytes"],
-        "rows_by_realization": {},
-        "realized_operand_tensors": 0,
-        "canonical_call_selection": {"sole_recorded_site": 1},
-        "canonical_call_external_momentum": {"recorded_kptij": 1},
-        "retired_sites": 0,
+    refused("an equation that is not one", "is not `A,B->C`", |json| {
+        json["rows"][0]["equation"] = "ria".into()
     });
-}
-
-#[test]
-fn a_consistent_manifest_parses_before_its_counts_are_looked_at() {
-    let text = altered(one_row);
-    let manifest = SeedManifest::parse(&text).expect("a consistent manifest");
-    assert_eq!((manifest.rows.len(), manifest.tensors.len()), (1, 3));
-    assert_eq!(manifest.rows[0].name(), ONE_ROW);
-    assert!(!manifest.rows[0].anchor.available);
-    assert!(manifest.bundle.files.is_empty());
-    let plan = manifest
-        .plan(&manifest.canonical_site(0))
-        .expect("the row plans");
-    assert_eq!(plan.extents(Role::A), [58, 58, 58]);
-    assert_eq!(plan.extents(Role::B), [58]);
-    assert_eq!(plan.extents(Role::C), [58, 58]);
-    let error = manifest
-        .check_accepted()
-        .expect_err("not the accepted manifest")
-        .to_string();
-    for expected in [
-        "rows: 1, not 70",
-        "tier-1 rows: 1, not 63",
-        "tensors: 3, not 121",
-        "rows with a realization: 0, not 14",
-        "realized rows: 0, not 12",
-    ] {
-        assert!(error.contains(expected), "{error}");
-    }
-
-    // The same row, claiming operands that the empty bundle does not hold.
-    let claimed = altered(|json| {
-        one_row(json);
-        json["rows"][0]["anchor"]["available"] = true.into();
-    });
-    let error = SeedManifest::parse(&claimed)
-        .expect_err("an anchor without files")
-        .to_string();
-    assert!(
-        error.contains(&format!(
-            "{ONE_ROW}: anchor.available true but not every of its operands is in the bundle"
-        )),
-        "{error}"
+    refused(
+        "a label without a domain",
+        "is not `label:domain`",
+        |json| json["rows"][0]["index_domains"] = "r:nk,P:naux,i".into(),
     );
 }
 
 #[test]
 fn a_manifest_that_is_not_consistent_with_itself_is_refused() {
-    const ROW: &str = "cd_x2camf_ccsd_corpus/fae.cd_outer_o";
-    const ALIAS: &str = "pbc_r_ri_gdf_hf_corpus/exchange.matrix";
-    const FILE: &str = "pbc_r_ri_gdf_hf_corpus__exchange.matrix__k0__A.c128";
+    let text = altered(|_| {});
+    let manifest = SeedManifest::parse(&text).expect("a consistent manifest");
+    assert_eq!(manifest.rows.len(), 70);
     refused(
         "another schema",
-        "schema zqcbench-seed-manifest/2, not",
+        "schema zqcbench-seed-manifest/1, not",
         |json| {
-            json["schema"] = "zqcbench-seed-manifest/2".into();
+            json["schema"] = "zqcbench-seed-manifest/1".into();
         },
     );
     refused(
-        "another generator",
-        "generator another/1, not zqcbench-philox-scope/1",
+        "an operand that names no tensor",
+        "operand A names the undefined tensor periodic:nowhere",
+        |json| json["rows"][0]["operands"]["A"]["tensor"] = "periodic:nowhere".into(),
+    );
+    refused(
+        "a mesh with more k-points than a usize holds",
+        "has more k-points than a usize holds",
+        |json| json["momentum"]["mesh"] = serde_json::json!([usize::MAX, 2, 2]),
+    );
+    refused(
+        "a row whose tensor does not fit its labels",
+        "operand A is periodic:k_matrix@k0 with extents [58, 58], but its labels \"rPiu\" have",
         |json| {
-            json["generator"]["id"] = "another/1".into();
+            the_row(json, "pbc_r_ri_gdf_hf_corpus/exchange.matrix")["operands"]["A"]["tensor"] =
+                "periodic:k_matrix@k0".into()
         },
     );
     refused(
-        "other multipliers",
-        "constants are not this port's",
-        |json| {
-            json["generator"]["constants"]["multipliers"][0] = "0x0".into();
-        },
-    );
-    refused("nine rounds", "constants are not this port's", |json| {
-        json["generator"]["constants"]["rounds"] = 9.into();
-    });
-    refused(
-        "another stream label",
-        "constants are not this port's",
-        |json| {
-            json["generator"]["constants"]["stream_label"] = "another/1".into();
-        },
-    );
-    refused(
-        "other quantile levels",
-        "quantile_levels are not the generator's 21 levels",
-        |json| {
-            json["quantile_levels"][3] = 0.002.into();
-        },
-    );
-    refused(
-        "another floor",
-        "denormal_policy.floor_log2 is -510, not -511",
-        |json| {
-            json["denormal_policy"]["floor_log2"] = (-510).into();
-        },
-    );
-    refused(
-        "a table that is no scope",
-        "periodic:c_occ@k0: scope table: zero_frac 1.5 is outside [0, 1]",
-        |json| {
-            json["tensors"][TENSOR]["scope"]["zero_frac"] = 1.5.into();
-        },
-    );
-    refused(
-        "a structure that disagrees",
-        "periodic:c_occ@k0: structure ExactlyReal disagrees",
-        |json| {
-            json["tensors"][TENSOR]["structure"] = "exactly_real".into();
-        },
-    );
-    refused(
-        "an undeclared system",
-        "periodic:c_occ@k0: system nowhere is not declared",
-        |json| {
-            json["tensors"][TENSOR]["system"] = "nowhere".into();
-        },
-    );
-    refused(
-        "another extent",
-        "periodic:c_occ@k0: extent 59 of domain ao is not the system's",
-        |json| {
-            json["tensors"][TENSOR]["reference_extents"][0] = 59.into();
-        },
-    );
-    refused(
-        "other labels",
-        "periodic:c_occ@k0: labels \"mz\" are not the labels of index_domains",
-        |json| {
-            json["tensors"][TENSOR]["labels"] = "mz".into();
-        },
-    );
-    refused(
-        "quantiles that disagree",
-        "periodic:c_occ@k0: abs_quantiles_log2 is not log2 of abs_quantiles",
-        |json| {
-            let logs = json["tensors"][TENSOR]["scope"]["abs_quantiles_log2"]
-                .as_array_mut()
-                .unwrap();
-            logs[4] = (logs[4].as_f64().unwrap() + 1.0).into();
-        },
-    );
-    refused(
-        "extents without domains",
-        "periodic:c_occ@k0: index_domains and reference_extents come together",
-        |json| {
-            json["tensors"][TENSOR]["index_domains"] = serde_json::Value::Null;
-        },
-    );
-    refused(
-        "a declared table without its basis",
-        "periodic:ccsd.t1: declared without relation",
-        |json| {
-            json["tensors"][DECLARED]["provenance"]["relation"] = serde_json::Value::Null;
-        },
-    );
-    refused(
-        "related tensors that are not named",
-        "periodic:ccsd.t1: declared from related tensors, but its basis",
-        |json| {
-            json["tensors"][DECLARED]["provenance"]["basis_kind"] = "related_tensor".into();
-        },
-    );
-    refused(
-        "a related basis that is not measured",
-        "ghf:h_plus_fock: declared from related tensors, but its basis",
-        |json| {
-            json["tensors"]["ghf:h_plus_fock"]["provenance"]["basis"] =
-                serde_json::json!(["ghf:c_occ", "ghf:h_plus_fock"]);
-        },
-    );
-    refused(
-        "another storage type",
-        "storage_dtype \"complex64\" is not complex128 or float64",
-        |json| {
-            json["tensors"][TENSOR]["storage_dtype"] = "complex64".into();
-        },
-    );
-    refused(
-        "a tier that does not exist",
-        &format!("{ROW}: tier 3"),
-        |json| {
-            the_row(json, ROW)["tier"] = 3.into();
-        },
-    );
-    refused(
-        "a claim away from the reference extents",
-        "away_from_reference_extents is \"verified\", not \"unverified\"",
-        |json| {
-            the_row(json, ROW)["away_from_reference_extents"] = "verified".into();
-        },
-    );
-    refused(
-        "a footprint that does not add up",
-        &format!("{ROW}: the operands take 434889664 bytes but the footprint is 434889665"),
-        |json| {
-            the_row(json, ROW)["footprint_bytes"] = 434889665.into();
-        },
-    );
-    refused(
-        "an undefined tensor",
-        "periodic:nowhere is undefined",
-        |json| {
-            the_row(json, ROW)["operands"]["A"]["tensor"] = "periodic:nowhere".into();
-        },
-    );
-    refused(
-        "a recording status that disagrees",
-        "recording status none, expected exact_reference from the operand tensors",
-        |json| {
-            the_row(json, ALIAS)["recording"]["status"] = "none".into();
-        },
-    );
-    refused(
-        "a provenance that disagrees",
-        "scope_provenance declared, expected measured_reference for recording exact_reference",
-        |json| {
-            the_row(json, ALIAS)["scope_provenance"] = "declared".into();
-        },
-    );
-    refused(
-        "a recorded site without evidence",
-        "a recorded site has neither a recording nor a Dirac run",
-        |json| {
-            let site = &mut the_row(json, ALIAS)["recording"]["sites"][0];
-            site["recording"] = serde_json::Value::Null;
-        },
-    );
-    refused(
-        "calls beyond the sites, unsaid",
-        "calls beyond the recorded sites and no unrecorded_sites",
-        |json| {
-            the_row(json, ALIAS)
-                .as_object_mut()
-                .unwrap()
-                .remove("unrecorded_sites");
-        },
-    );
-    refused(
-        "another count of unrecorded calls",
-        "24 unrecorded sites for 27 calls, 1 recorded and 1 retired",
-        |json| {
-            the_row(json, ALIAS)["unrecorded_sites"]["count"] = 24.into();
-        },
-    );
-    refused(
-        "a scope from a site that is not recorded",
-        "which is not a recorded site",
-        |json| {
-            the_row(json, ALIAS)["unrecorded_sites"]["scope_from"] = "k9".into();
-        },
-    );
-    refused(
-        "unrecorded sites that are not declared",
-        "the unrecorded sites are not declared",
-        |json| {
-            the_row(json, ALIAS)["unrecorded_sites"]["scope_provenance"] =
-                "measured_reference".into();
-        },
-    );
-    refused(
-        "an anchor that is too large",
-        "anchor.eligible true for a footprint of 434889664 bytes",
-        |json| {
-            the_row(json, ROW)["anchor"]["eligible"] = true.into();
-        },
+        "a tier that is not 1 or 2",
+        "tier 3 is not 1 or 2",
+        |json| json["rows"][0]["tier"] = 3.into(),
     );
     refused("two rows of one name", "two rows have one name", |json| {
-        let first = json["rows"][0].clone();
-        json["rows"].as_array_mut().unwrap().push(first);
+        json["rows"][1]["case"] = json["rows"][0]["case"].clone()
     });
     refused(
-        "a bundle of another layout",
-        "the anchor bundle's layout is",
+        "a tensor with neither domains nor extents",
+        "not both or neither",
         |json| {
-            json["anchor_bundle"]["layout"] = "Fortran order".into();
-        },
-    );
-    refused("a file of another layout", "bundle file pbc_r_ri_gdf_hf_corpus__exchange.matrix__k0__A.c128: layout \"Fortran\" is not the bundle's", |json| {
-        bundle_file(json, FILE)["layout"] = "Fortran".into();
-    });
-    refused(
-        "a file of another storage type",
-        "dtype \"complex64\" is not complex128 or float64",
-        |json| {
-            bundle_file(json, FILE)["dtype"] = "complex64".into();
-        },
-    );
-    refused(
-        "a file of another size",
-        "elements of complex128 do not take 16837640 bytes",
-        |json| {
-            bundle_file(json, FILE)["bytes"] = 16837640.into();
-        },
-    );
-    refused(
-        "a hash that is not lower-case",
-        "has no lower-case SHA-256",
-        |json| {
-            let upper = bundle_file(json, FILE)["sha256"]
-                .as_str()
+            json["tensors"][TENSOR]
+                .as_object_mut()
                 .unwrap()
-                .to_uppercase();
-            bundle_file(json, FILE)["sha256"] = upper.into();
+                .remove("index_domains");
         },
     );
     refused(
-        "a file of no row",
-        "belongs to no row (nowhere/row)",
-        |json| {
-            bundle_file(json, FILE)["row"] = "nowhere/row".into();
-        },
+        "a tensor with domains and extents",
+        "not both or neither",
+        |json| json["tensors"][TENSOR]["extents"] = serde_json::json!([1, 2]),
     );
     refused(
-        "a file of a row that is not an anchor",
-        "which is not an anchor",
-        |json| {
-            bundle_file(json, FILE)["row"] = ROW.into();
-        },
+        "a domain without an extent",
+        "has no extent in system periodic",
+        |json| json["tensors"][TENSOR]["index_domains"] = "r:nk,P:nowhere,i:o,u:ao".into(),
     );
     refused(
-        "a file of another tensor",
-        "but operand A of pbc_r_ri_gdf_hf_corpus/exchange.matrix is periodic:p_iu@k0 there",
-        |json| {
-            bundle_file(json, FILE)["tensor"] = "periodic:p_iu@k1".into();
-        },
+        "a domain without an extent",
+        "domain ao has extent 0",
+        |json| json["systems"]["periodic"]["extents"]["ao"] = 0.into(),
     );
     refused(
-        "a file of another view",
-        "but the row's operand is the view None",
-        |json| {
-            bundle_file(json, FILE)["view"] = "conj".into();
-        },
+        "a mesh that is not three extents",
+        "is not three positive extents",
+        |json| json["momentum"]["mesh"] = serde_json::json!([3, 3]),
     );
-    refused(
-        "a file of another shape",
-        "but the reference extents of periodic:p_iu@k0 differ",
-        |json| {
-            bundle_file(json, FILE)["shape"][0] = 26.into();
-        },
-    );
-    refused("a file named twice", "named twice", |json| {
-        let again = bundle_file(json, FILE).clone();
-        json["anchor_bundle"]["files"]
-            .as_array_mut()
-            .unwrap()
-            .push(again);
+    refused("a mesh of another size than nk", "has 8 k-points", |json| {
+        json["momentum"]["mesh"] = serde_json::json!([2, 2, 2])
     });
     refused(
-        "a bundle of another size",
-        "the anchor bundle's files take",
-        |json| {
-            json["anchor_bundle"]["total_bytes"] = 225942520.into();
-        },
+        "a Gamma point that is not 0",
+        "gamma_index is 1, not 0",
+        |json| json["momentum"]["gamma_index"] = 1.into(),
     );
     refused(
-        "an anchor file that is gone",
-        "exchange.matrix: anchor.available true but not every of its operands is in the bundle",
+        "a momentum domain that is not nk",
+        "momentum.domain is \"k\", not \"nk\"",
+        |json| json["momentum"]["domain"] = "k".into(),
+    );
+    refused("a scope the generator refuses", "zero_frac", |json| {
+        json["tensors"][TENSOR]["scope"]["zero_frac"] = 1.5.into()
+    });
+    refused(
+        "a table of another level count",
+        "one value per quantile level",
         |json| {
-            let index =
-                bundle_file_index(json, "pbc_r_ri_gdf_hf_corpus__exchange.matrix__k0__B.c128");
-            json["anchor_bundle"]["files"]
+            let levels = json["tensors"][TENSOR]["scope"]["abs_quantiles_log2"]
                 .as_array_mut()
-                .unwrap()
-                .remove(index);
+                .unwrap();
+            levels.pop();
         },
     );
     refused(
-        "another row count",
-        "coverage.rows is not what the manifest holds",
-        |json| {
-            json["coverage"]["rows"] = 71.into();
-        },
-    );
-    refused(
-        "another provenance count",
-        "coverage.rows_by_provenance is not what the manifest holds",
-        |json| {
-            json["coverage"]["rows_by_provenance"]["declared"] = 39.into();
-        },
-    );
-    refused(
-        "another count of realized rows",
-        "coverage.rows_by_realization is not what the manifest holds",
-        |json| {
-            json["coverage"]["rows_by_realization"]["realized"] = 11.into();
-        },
-    );
-    refused(
-        "another count of realized tensors",
-        "coverage.realized_operand_tensors is not what the manifest holds",
-        |json| {
-            json["coverage"]["realized_operand_tensors"] = 14.into();
-        },
-    );
-    refused(
-        "a k-point table that is not a - b + c",
-        "momentum.kconserv is not a - b + c",
-        |json| {
-            json["momentum"]["kconserv"][0] = 1.into();
-        },
-    );
-    refused(
-        "a k-point table of another size",
-        "momentum.kconserv:",
-        |json| {
-            let table = json["momentum"]["kconserv"].as_array_mut().unwrap();
-            table.pop();
-        },
-    );
-    refused(
-        "a k-point that is not of the mesh",
-        "momentum.kconserv: an entry of kconserv is not a k-point of the mesh",
-        |json| {
-            json["momentum"]["kconserv"][0] = 27.into();
-        },
-    );
-    refused(
-        "a mesh of another size",
-        "momentum: a mesh of [3, 3, 3] has 27 k-points, not 26",
-        |json| {
-            json["momentum"]["nk"] = 26.into();
-        },
-    );
-    refused(
-        "the Gamma point elsewhere",
-        "momentum: the Gamma point is k-point 1, where every realization writes it 0",
-        |json| {
-            json["momentum"]["gamma_index"] = 1.into();
-        },
-    );
-    refused(
-        "a record digest that is not one",
-        "momentum.provenance.sha256 is not a lower-case SHA-256",
-        |json| {
-            json["momentum"]["provenance"]["sha256"] = "0".repeat(40).into();
-        },
-    );
-    refused(
-        "a read of other extents",
-        "pbc_rccsd_corpus/t2.lvv: operand A reads periodic:ccsd.l_vv: the extents [53, 54] are \
-         given, which the reference extents make [54, 54]",
-        |json| {
-            the_row(json, "pbc_rccsd_corpus/t2.lvv")["realization"]["A"]["extents"][0] = 53.into();
-        },
-    );
-    refused(
-        "a read of other bytes",
-        "pbc_rccsd_corpus/tau.t1_outer: operand A reads periodic:ccsd.t1: 5832 elements of 93328 \
-         bytes are stated, where the extents give Some(5832) elements of 16 bytes",
-        |json| {
-            the_row(json, "pbc_rccsd_corpus/tau.t1_outer")["realization"]["A"]["bytes"] =
-                93328.into();
-        },
-    );
-    refused(
-        "an operand the row does not count",
-        "pbc_rccsd_corpus/t2.occupied: the realization builds 40310784 bytes of operand A, the row \
-         counts 40310768",
-        |json| {
-            the_row(json, "pbc_rccsd_corpus/t2.occupied")["operand_bytes"]["A"] = 40310768.into();
-        },
-    );
-    refused(
-        "a momentum axis that reads nothing",
-        "pbc_rccsd_corpus/t2.lvv: the realization: \"zz\" is neither the Gamma point, a name of the \
-         call's metadata [\"ka\"], nor a label of \"ac\"",
-        |json| {
-            the_row(json, "pbc_rccsd_corpus/t2.lvv")["realization"]["A"]["momenta"][0] = "zz".into();
-        },
-    );
-    refused(
-        "a block axis that is not one",
-        "pbc_rccsd_corpus/t2.lvv: operand B reads periodic:ccsd.t2: the block axes are read as \
-         \"ijcc\"; they are the operand's labels \"ijcb\"",
-        |json| {
-            the_row(json, "pbc_rccsd_corpus/t2.lvv")["realization"]["B"]["axes"] = "ijcc".into();
-        },
-    );
-    refused(
-        "an alias that is not one",
-        "pbc_rccsd_corpus/tau.t1_outer: the realization says A and B are not one array, and the \
-         reads are",
-        |json| {
-            the_row(json, "pbc_rccsd_corpus/tau.t1_outer")["realization"]["alias"] = false.into();
-        },
-    );
-    refused(
-        "a realized row of tier 2",
-        "pbc_rccsd_corpus/t2.lvv: a realized row is of tier 2, not 1",
-        |json| {
-            the_row(json, "pbc_rccsd_corpus/t2.lvv")["tier"] = 2.into();
-        },
-    );
-    refused(
-        "a stated row of tier 1",
-        "pbc_rccsd_corpus/t2.vvvv: a row that is only stated is of tier 1, not 2",
-        |json| {
-            the_row(json, "pbc_rccsd_corpus/t2.vvvv")["tier"] = 1.into();
-        },
-    );
-    refused(
-        "another declared basis count",
-        "coverage.declared_by_basis_kind is not what the manifest holds",
-        |json| {
-            json["coverage"]["declared_by_basis_kind"]["related_tensor"] = 19.into();
-        },
+        "a storage dtype that is not one",
+        "storage dtype \"c32\" is not c64 or f64",
+        |json| json["tensors"][TENSOR]["storage_dtype"] = "c32".into(),
     );
     for text in ["{", "", "[]"] {
         let error = SeedManifest::parse(text)
@@ -1107,123 +508,152 @@ fn a_manifest_that_is_not_consistent_with_itself_is_refused() {
 }
 
 #[test]
-fn the_external_momentum_is_read_off_the_recordings() {
-    let manifest = SeedManifest::vendored().expect("the vendored manifest");
-    let named = |kind: ExternalMomentum| -> Vec<String> {
-        manifest
-            .rows
-            .iter()
-            .filter(|row| row.canonical_call.external_momentum == kind)
-            .map(Row::name)
-            .collect()
-    };
-    assert_eq!(ExternalMomentum::RecordedKptij.name(), "recorded_kptij");
-    assert_eq!(
-        named(ExternalMomentum::RecordedKptij),
-        [
-            "pbc_r_ri_gw_corpus/sigma.contract",
-            "pbc_r_ri_gw_corpus/sigma.green"
-        ]
+fn every_operand_of_a_row_is_of_one_system() {
+    // The row's extents are derived from its first operand's system, so an
+    // operand of another system would be given extents that are not its own,
+    // even where, as here, its own extents happen to fit the equation's
+    // labels: a side file of the `real` system with the shape of the row's
+    // output.  Refused for the system alone.
+    refused(
+        "an operand of another system",
+        "operand C is real:k_copy of system \"real\", but the row's first operand is of system \
+         \"periodic\"",
+        |json| {
+            let scope = json["tensors"]["periodic:k_matrix@k0"]["scope"].clone();
+            json["tensors"]["real:k_copy"] = serde_json::json!({
+                "labels": "uv",
+                "extents": [58, 58],
+                "scope": scope,
+                "storage_dtype": "complex128",
+            });
+            the_row(json, "pbc_r_ri_gdf_hf_corpus/exchange.matrix")["operands"]["C"]["tensor"] =
+                "real:k_copy".into();
+        },
     );
-    assert_eq!(
-        named(ExternalMomentum::UnknownFixedRepresentative),
-        [
-            "pbc_r_ri_bse_corpus/response.static",
-            "pbc_r_ri_gw_corpus/screened.left"
-        ]
-    );
-    assert_eq!(named(ExternalMomentum::RecordedSiteTag).len(), 7);
-    assert_eq!(named(ExternalMomentum::RealizationMetadata).len(), 14);
-    assert_eq!(named(ExternalMomentum::NotApplicable).len(), 45);
-    let coverage = &manifest.coverage.canonical_call_external_momentum;
-    assert_eq!(coverage[&ExternalMomentum::RecordedKptij], 2);
-    assert_eq!(coverage[&ExternalMomentum::UnknownFixedRepresentative], 2);
-    // A recorded_site_tag tag carries its recording's k-point indices.
-    for row in manifest
+    // The same tensor as a side file of the row's own system is taken: the
+    // extents fit, and nothing else is wrong with it.
+    let text = altered(|json| {
+        let scope = json["tensors"]["periodic:k_matrix@k0"]["scope"].clone();
+        json["tensors"]["periodic:k_copy"] = serde_json::json!({
+            "labels": "uv",
+            "extents": [58, 58],
+            "scope": scope,
+            "storage_dtype": "complex128",
+        });
+        the_row(json, "pbc_r_ri_gdf_hf_corpus/exchange.matrix")["operands"]["C"]["tensor"] =
+            "periodic:k_copy".into();
+    });
+    let manifest = SeedManifest::parse(&text).expect("a side file of the row's system");
+    let row = manifest
         .rows
         .iter()
-        .filter(|row| row.canonical_call.external_momentum == ExternalMomentum::RecordedSiteTag)
-    {
-        let tag = row.canonical_call.site.as_deref().expect("a tag");
-        assert!(tag.starts_with('k'), "{tag}");
-    }
+        .find(|row| row.name() == "pbc_r_ri_gdf_hf_corpus/exchange.matrix")
+        .expect("the row");
+    assert_eq!(row.system, "periodic");
 }
 
 #[test]
-fn an_external_momentum_that_is_not_the_recordings_is_refused() {
+fn a_realization_that_does_not_fit_its_row_is_refused() {
+    let occupied = "pbc_rccsd_corpus/t2.occupied";
     refused(
-        "a kptij row called recorded_site_tag",
-        "pbc_r_ri_gw_corpus/sigma.green: canonical_call.external_momentum recorded_site_tag \
-         but the row's is recorded_kptij",
-        |json| {
-            the_row(json, "pbc_r_ri_gw_corpus/sigma.green")["canonical_call"]
-                ["external_momentum"] = "recorded_site_tag".into();
-        },
+        "a realized row of tier 2",
+        "a realized row is of tier 2, not 1",
+        |json| the_row(json, occupied)["tier"] = 2.into(),
     );
     refused(
-        "the recorder's kptij removed from sigma.green's recording",
-        "pbc_r_ri_gw_corpus/sigma.green: canonical_call.external_momentum recorded_kptij but \
-         the row's is unknown_fixed_representative",
-        |json| {
-            json["recordings"]["pyscf"]["gw@diamond333.005"]["kptij"] = serde_json::json!([]);
-        },
+        "a stated row of tier 1",
+        "a row that is only stated is of tier 1, not 2",
+        |json| the_row(json, "pbc_rccsd_corpus/t2.vvvv")["tier"] = 1.into(),
     );
     refused(
-        "the GW screened.left called not_applicable",
-        "pbc_r_ri_gw_corpus/screened.left: canonical_call.external_momentum not_applicable \
-         but the row's is unknown_fixed_representative",
-        |json| {
-            the_row(json, "pbc_r_ri_gw_corpus/screened.left")["canonical_call"]
-                ["external_momentum"] = "not_applicable".into();
-        },
+        "an alias the reads contradict",
+        "one array, and the reads are not",
+        |json| the_row(json, occupied)["realization"]["alias"] = true.into(),
     );
     refused(
-        "response.static called not_applicable",
-        "pbc_r_ri_bse_corpus/response.static: canonical_call.external_momentum \
-         not_applicable but the row's is unknown_fixed_representative",
-        |json| {
-            the_row(json, "pbc_r_ri_bse_corpus/response.static")["canonical_call"]
-                ["external_momentum"] = "not_applicable".into();
-        },
+        "a read of an undefined tensor",
+        "operand A: read from the undefined tensor periodic:nowhere",
+        |json| the_row(json, occupied)["realization"]["A"]["tensor"] = "periodic:nowhere".into(),
     );
     refused(
-        "a periodic call made once called recorded_site_tag",
-        "pbc_r_ri_gdf_hf_corpus/coulomb.matrix: canonical_call.external_momentum \
-         recorded_site_tag but the row's is not_applicable",
-        |json| {
-            the_row(json, "pbc_r_ri_gdf_hf_corpus/coulomb.matrix")["canonical_call"]
-                ["external_momentum"] = "recorded_site_tag".into();
-        },
+        "a read of a side file, which is no parent",
+        "a side file is not a parent",
+        |json| the_row(json, occupied)["realization"]["A"]["tensor"] = "x2camf:coefficients".into(),
     );
     refused(
-        "a molecular row's call called recorded_site_tag",
-        "complex_ri_ghf_gks_corpus/coulomb.metric: canonical_call.external_momentum \
-         recorded_site_tag but the row's is not_applicable",
+        "a metadata name that is a label",
+        "is a name of the call's metadata and a label of the equation",
+        |json| the_row(json, occupied)["realization"]["metadata"] = serde_json::json!(["kb", "k"]),
+    );
+    refused(
+        "an expression that is nothing",
+        "is neither the Gamma point, a name of the call's metadata",
+        |json| the_row(json, occupied)["realization"]["A"]["momenta"][0] = "Q".into(),
+    );
+    refused(
+        "block axes that are not the operand's labels",
+        "the block axes are read as",
+        |json| the_row(json, occupied)["realization"]["A"]["axes"] = "akii".into(),
+    );
+    refused(
+        "a stated row that says no reason",
+        "says no reason",
+        |json| the_row(json, "pbc_rccsd_corpus/t2.vvvv")["realization"]["reason"] = "".into(),
+    );
+    refused(
+        "a sector the metadata does not name",
+        "which the call's metadata does not name",
         |json| {
-            the_row(json, "complex_ri_ghf_gks_corpus/coulomb.metric")["canonical_call"]
-                ["external_momentum"] = "recorded_site_tag".into();
+            let t = row(json, "pbc_rccsd_t_corpus/T.connected.virtual");
+            let names = json["rows"][t]["realization"]["metadata"]
+                .as_array_mut()
+                .unwrap();
+            names.pop();
         },
     );
 }
 
-/// The row `corpus/case` of the manifest's JSON, to alter.
-fn the_row<'a>(json: &'a mut serde_json::Value, name: &str) -> &'a mut serde_json::Value {
-    let index = row(json, name);
-    &mut json["rows"][index]
+#[test]
+fn the_accepted_counts_pin_the_reference_table() {
+    let manifest = SeedManifest::vendored().expect("the vendored manifest");
+    manifest.check_accepted().expect("accepted");
+    let text = altered(|json| {
+        // Another mesh of 27 points, so that the manifest is consistent but
+        // not the accepted one: its table digest is not the pinned one.
+        json["momentum"]["mesh"] = serde_json::json!([27, 1, 1]);
+    });
+    let other = SeedManifest::parse(&text).expect("consistent");
+    let error = other
+        .check_accepted()
+        .expect_err("not accepted")
+        .to_string();
+    assert!(
+        error.contains("the reference mesh's kconserv digest: 0, not 1"),
+        "{error}"
+    );
+    let text = altered(|json| {
+        json["tensors"].as_object_mut().unwrap().remove(DECLARED);
+    });
+    let other = SeedManifest::parse(&text);
+    assert!(other.is_err() || other.unwrap().check_accepted().is_err());
 }
 
-/// The index of the bundle file `name` in the manifest's JSON.
-fn bundle_file_index(json: &serde_json::Value, name: &str) -> usize {
-    json["anchor_bundle"]["files"]
-        .as_array()
-        .expect("the files")
-        .iter()
-        .position(|file| file["file"] == name)
-        .unwrap_or_else(|| panic!("no bundle file {name}"))
+/// One row of the manifest, alone with its tensors: the smallest consistent
+/// manifest, to alter.
+fn one_row(json: &mut serde_json::Value) {
+    let index = row(json, "pbc_r_ri_gdf_hf_corpus/exchange.matrix");
+    let kept = json["rows"][index].clone();
+    json["rows"] = serde_json::json!([kept]);
 }
 
-/// The bundle file `name` of the manifest's JSON, to alter.
-fn bundle_file<'a>(json: &'a mut serde_json::Value, name: &str) -> &'a mut serde_json::Value {
-    let index = bundle_file_index(json, name);
-    &mut json["anchor_bundle"]["files"][index]
+#[test]
+fn a_consistent_manifest_parses_before_its_counts_are_looked_at() {
+    let text = altered(one_row);
+    let manifest = SeedManifest::parse(&text).expect("a consistent manifest");
+    assert_eq!((manifest.rows.len(), manifest.tensors.len()), (1, 121));
+    let error = manifest
+        .check_accepted()
+        .expect_err("not the accepted counts");
+    assert!(error.contains("rows: 1, not 70"), "{error}");
+    assert!(!error.contains("tensors: 121, not 121"), "{error}");
 }

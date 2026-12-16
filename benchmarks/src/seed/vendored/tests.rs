@@ -26,7 +26,7 @@ fn the_vendored_files_are_the_pinned_ones() {
         [
             (
                 "zqcbench_seed_manifest.json",
-                "40004c98a54ab9915883dac759c8104b0fb7b160f7837b014f3e82907c9820ae"
+                "ec3d59b702b35bd8609881ae5daf1ebe22dc4ae66a320256971d5cbdafd0e48b"
             ),
             (
                 "golden_generator.json",
@@ -34,7 +34,15 @@ fn the_vendored_files_are_the_pinned_ones() {
             ),
             (
                 "call_realizations.json",
-                "5ae146b6edb45d6d4379078a91a211f0694dcd905314dc9a06a2ad2ab3a1f0ff"
+                "48f5239236cb3e3c916e5b6c9eafdf77b691fa795e7d75be6fa211de46d5e103"
+            ),
+            (
+                "generator_contract.json",
+                "3d9d861ff65fc62e5d4c5dbe1d04b46b7addb873165b821f4abd97b7c34caa8d"
+            ),
+            (
+                "zqcbench_seed_provenance.json",
+                "0de7c0bbbe42f08731582277b7dd5a64b2bf0ce388f0d93a48fc481fafc092fa"
             ),
         ]
     );

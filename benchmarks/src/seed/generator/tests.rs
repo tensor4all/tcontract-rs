@@ -10,7 +10,7 @@ use super::*;
 use crate::seed::exp2::exp2;
 use crate::seed::golden::Golden;
 use crate::seed::manifest::SeedManifest;
-use crate::seed::scope::{ScopeTable, QLEV};
+use crate::seed::scope::{qlev, ScopeTable};
 use crate::seed::{sha256, vendored, SeedError};
 
 type C = Complex<f64>;
@@ -32,7 +32,7 @@ fn tensor(id: &str) -> (ScopeSpec, Vec<u64>, Option<DType>) {
     let tensor = &manifest.tensors[id];
     (
         tensor.spec.clone(),
-        tensor.reference_extents.clone().expect("reference extents"),
+        tensor.extents.clone(),
         tensor.storage_dtype,
     )
 }
@@ -254,7 +254,7 @@ fn a_tensor_has_the_scope_of_its_table() {
             .map(|v| v.norm())
             .collect();
         moduli.sort_by(|a, b| a.partial_cmp(b).expect("finite moduli"));
-        for (i, &level) in QLEV.iter().enumerate() {
+        for (i, &level) in qlev().iter().enumerate() {
             let quantile = spec.quantile_log2().unwrap()[i];
             let below =
                 moduli.partition_point(|&m| m <= exp2(quantile)) as f64 / moduli.len() as f64;
@@ -297,7 +297,7 @@ fn a_drawn_modulus_below_the_floor_is_an_exact_zero() {
     // of the nonzero draws are zeros, and `effective_zero_frac` says so.
     let spec = ScopeSpec::new(&table(0.25, 0.0, true, -531.0, -491.0)).unwrap();
     assert!(
-        (spec.floor_zero_mass - QLEV[10]).abs() < 1e-15,
+        (spec.floor_zero_mass - qlev()[10]).abs() < 1e-15,
         "{}",
         spec.floor_zero_mass
     );
@@ -604,7 +604,7 @@ fn every_tensor_window_is_the_package_s() {
     for window in &vectors.windows {
         let tensor = &manifest.tensors[&window.tid];
         assert_eq!(
-            tensor.reference_extents.as_deref(),
+            Some(tensor.extents.as_slice()),
             Some(window.extents.as_slice())
         );
         for at in &window.windows {
@@ -629,8 +629,8 @@ fn every_tensor_window_is_the_package_s() {
             compared += 1;
         }
     }
-    assert_eq!(vectors.windows.len(), 119);
-    assert_eq!(compared, 119 * 3);
+    assert_eq!(vectors.windows.len(), 121);
+    assert_eq!(compared, 121 * 3);
 }
 
 #[test]
@@ -648,7 +648,7 @@ fn every_small_tensor_is_the_package_s() {
     }
     let manifest = SeedManifest::vendored().expect("the vendored manifest");
     let base = manifest.base_seed_default;
-    assert_eq!(vectors.full.len(), 68);
+    assert_eq!(vectors.full.len(), 69);
     for full in &vectors.full {
         let spec = &manifest.tensors[&full.tid].spec;
         let extents = &full.extents;

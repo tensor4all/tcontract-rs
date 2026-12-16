@@ -29,13 +29,15 @@ const PUBLISHED: [([u64; 4], [u64; 2], [u64; 4]); 2] = [
 /// schedule a reader might take from the paper.  The published vectors tell
 /// the two apart.
 fn bumping_first(counter: [u64; 4], key: Key) -> Words {
+    let (m0, m1) = multipliers();
+    let (w0, w1) = weyl();
     let (mut k0, mut k1) = (key.0[0], key.0[1]);
     let [mut c0, mut c1, mut c2, mut c3] = counter;
-    for _ in 0..PHILOX_ROUNDS {
-        k0 = k0.wrapping_add(PHILOX_W.0);
-        k1 = k1.wrapping_add(PHILOX_W.1);
-        let p0 = u128::from(c0) * u128::from(PHILOX_M.0);
-        let p1 = u128::from(c2) * u128::from(PHILOX_M.1);
+    for _ in 0..rounds() {
+        k0 = k0.wrapping_add(w0);
+        k1 = k1.wrapping_add(w1);
+        let p0 = u128::from(c0) * u128::from(m0);
+        let p1 = u128::from(c2) * u128::from(m1);
         [c0, c1, c2, c3] = [
             (p1 >> 64) as u64 ^ c1 ^ k0,
             p1 as u64,
@@ -55,11 +57,27 @@ fn the_published_vectors() {
 }
 
 #[test]
+fn the_parameters_resolved_once_reproduce_the_published_vectors() {
+    // The generation path takes `Parameters` once per range and calls them
+    // in its element loop; the wrapper `philox` resolves the contract per
+    // call.  Both are the definition the oracle publishes.
+    let parameters = Parameters::of_contract();
+    for (counter, key, output) in PUBLISHED {
+        assert_eq!(parameters.philox(counter, Key(key)), Words(output));
+    }
+    let key = Key([0x9E37_79B9_7F4A_7C15, 0xBB67_AE85_84CA_A73B]);
+    for (j, attempt) in [(0u64, 0u32), (12345, 0), (7, 3), (u64::MAX, 1)] {
+        assert_eq!(parameters.words(key, j, attempt), words(key, j, attempt));
+    }
+}
+
+#[test]
 fn the_constants_are_random123_1_14_0() {
-    assert_eq!(PHILOX_M, (0xD2E7470EE14C6C93, 0xCA5A826395121157));
-    assert_eq!(PHILOX_W, (0x9E3779B97F4A7C15, 0xBB67AE8584CAA73B));
-    assert_eq!(PHILOX_ROUNDS, 10);
-    assert_eq!(STREAM_LABEL, "zqcbench-seed/1");
+    // The contract the implementation reads states the published constants.
+    assert_eq!(multipliers(), (0xD2E7470EE14C6C93, 0xCA5A826395121157));
+    assert_eq!(weyl(), (0x9E3779B97F4A7C15, 0xBB67AE8584CAA73B));
+    assert_eq!(rounds(), 10);
+    assert_eq!(stream_label(), "zqcbench-seed/1");
 }
 
 /// `(base seed, tensor id, key, SHA-256 of the label)` as the normative
@@ -133,7 +151,9 @@ fn tensor_keys_match_the_package() {
     for (base, id, key, digest) in KEYS {
         assert_eq!(tensor_key(base, id), Key(key), "{base}|{id}");
         assert_eq!(
-            crate::seed::sha256::hex(&sha256(format!("{STREAM_LABEL}|{base}|{id}").as_bytes())),
+            crate::seed::sha256::hex(&sha256(
+                format!("{}|{base}|{id}", stream_label()).as_bytes()
+            )),
             digest,
             "{base}|{id}"
         );

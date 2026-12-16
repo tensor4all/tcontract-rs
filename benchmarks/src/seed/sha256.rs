@@ -5,7 +5,7 @@
 //! rounds of integer arithmetic over 64-byte blocks, short enough to read
 //! against the standard.  It hashes byte strings of any length; the messages
 //! the seed uses cross the block boundary (a tensor label is 18 to 66 bytes,
-//! and the anchor bundle files are gigabytes).
+//! and a whole tensor `seed-gen` hashes is up to gigabytes).
 
 /// The round constants: the fractional parts of the cube roots of the first
 /// 64 primes.

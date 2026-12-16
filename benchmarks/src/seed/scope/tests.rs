@@ -800,7 +800,7 @@ fn derived_numbers_match_the_package() {
             continue;
         }
         let q = spec.quantile_log2().unwrap();
-        for (level, &bits) in [FLOOR_EXP, 0.0, q[0] - 1.0, q[20]]
+        for (level, &bits) in [floor_exp(), 0.0, q[0] - 1.0, q[20]]
             .into_iter()
             .zip(&want.mass_below)
         {
@@ -832,11 +832,11 @@ fn the_levels_are_the_package_tuple() {
         0.0, 1e-5, 1e-4, 1e-3, 0.01, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.99,
         0.999, 0.9999, 0.99999, 1.0,
     ];
-    assert_eq!(QLEV.len(), tuple.len());
-    for (level, literal) in QLEV.iter().zip(tuple) {
+    assert_eq!(qlev().len(), tuple.len());
+    for (level, literal) in qlev().iter().zip(tuple) {
         assert_eq!(level.to_bits(), literal.to_bits());
     }
-    assert_eq!(FLOOR_EXP, -511.0);
+    assert_eq!(floor_exp(), -511.0);
 }
 
 /// The fixture's `wide` table as JSON, to alter one field at a time.
@@ -889,7 +889,7 @@ fn what_the_package_refuses_is_refused() {
                 levels.pop();
                 t["abs_quantiles_log2"] = levels.into();
             },
-            "one value per level",
+            "one value per quantile level",
         ),
         (
             "a decreasing table",
@@ -938,7 +938,7 @@ fn a_table_of_one_value_gives_that_value() {
     let q = spec.quantile_log2().unwrap();
     assert!(q.iter().all(|&level| level == 0.0));
     assert!(spec.slope().unwrap().iter().all(|&slope| slope == 0.0));
-    let cases: [(f64, f64); 4] = [(FLOOR_EXP, 0.0), (-1e-12, 0.0), (0.0, 1.0), (1e-12, 1.0)];
+    let cases: [(f64, f64); 4] = [(floor_exp(), 0.0), (-1e-12, 0.0), (0.0, 1.0), (1e-12, 1.0)];
     for (level, mass) in cases {
         assert_eq!(
             spec.mass_below(level).to_bits(),

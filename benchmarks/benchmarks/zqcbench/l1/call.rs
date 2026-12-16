@@ -1,26 +1,34 @@
 //! One call of a row with its operands made, as the engines take it.
 //!
 //! An operand is stored row-major in the order of its *equation* labels:
-//! that is the anchor bundle's layout, and it is what the generator's
-//! row-major output is taken as (a tensor's own labels only name its stored
-//! axes; the row's labels say what each axis means in the contraction).
+//! that is what the generator's row-major output is taken as (a tensor's
+//! own labels only name its stored axes; the row's labels say what each
+//! axis means in the contraction).
 //!
-//! A realized row's operands are not whole tensors ([`seeded`]): the row's
-//! realization says which part of which parent a call reads at its
-//! metadata, and the operands are generated from that, run by run of the
-//! parents' canonical index, without the parents being held.
+//! Every row runs on the seed generator ([`seeded`]): the recorded operands
+//! of the application are external statistical evidence in the corpus
+//! repository, not an input of the suite.  A realized row's operands are
+//! not whole tensors: the row's realization says which part of which parent
+//! a call reads at its metadata, and the operands are generated from that,
+//! run by run of the parents' canonical index, without the parents being
+//! held.
+//!
+//! What the evidence says of a row -- its canonical site's tag, its scope
+//! provenance -- is read from the provenance artifact for the reports
+//! only ([`Evidence`]); the data path reads the runtime manifest and the
+//! generator contract alone.
 
 use std::time::Instant;
 
 use tcontract::api::Op;
 use tcontract::Plan;
-use tcontract_bench::seed::bundle::AnchorBundle;
 use tcontract_bench::seed::generator::{
     generate_operands, DType, SeedElem, TensorRequest, DEFAULT_CHUNK_ELEMS,
 };
 use tcontract_bench::seed::manifest::{
-    BundleFile, Equation, Realization, Role, Row, SeedManifest, Site, SitePlan, View,
+    Equation, Realization, Role, Row, SeedManifest, SitePlan, View,
 };
+use tcontract_bench::seed::provenance::Provenance;
 use tcontract_bench::seed::realize;
 use tcontract_exec::Exec;
 use tcontract_kernel::Element;
@@ -31,8 +39,6 @@ use crate::engines::{problem_with, BenchElem, Inputs};
 /// Where the values of a call's operands come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
-    /// The anchor bundle: what the application recorded for this very call.
-    Recorded,
     /// The seed generator, on the scope tables of the row's tensors, at the
     /// reference extents.
     Seeded,
@@ -40,15 +46,51 @@ pub enum Source {
     /// path's shapes over L1's tensors.  Seeded against real was not
     /// measured there (`away_from_reference_extents` is unverified).
     OtherExtents,
+    /// The arrays another implementation formed and the output it found on
+    /// them: the routes' fixture, in the tests of the realizations only.
+    #[cfg(test)]
+    Fixture,
 }
 
 impl Source {
     /// The name the reports use.
     pub fn name(self) -> &'static str {
         match self {
-            Source::Recorded => "recorded",
             Source::Seeded => "seeded",
             Source::OtherExtents => "seeded at other extents",
+            #[cfg(test)]
+            Source::Fixture => "the routes' fixture",
+        }
+    }
+}
+
+/// What the evidence says of a row, for its reports: the call's name and
+/// its scope provenance, from the provenance artifact.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Evidence {
+    /// `corpus/case@tag`: the canonical recorded site's tag, a realized
+    /// call's metadata, or empty for a site-less row.
+    pub name: String,
+    /// `measured_reference` or `declared`: the scope provenance of the
+    /// row's operands as the evidence records it.
+    pub scope: String,
+}
+
+impl Evidence {
+    /// The evidence of `row` at the call `metadata` names; a realized row's
+    /// call is named by its metadata, `q=13` or `ki=0,kj=1,...`, and every
+    /// other by its canonical site's tag.
+    pub fn of(row: &Row, provenance: &Provenance, metadata: &[u64]) -> Evidence {
+        let record = provenance
+            .row(&row.name())
+            .unwrap_or_else(|| panic!("the artifact holds no record of {}", row.name()));
+        let tag = match &row.realization {
+            Some(Realization::Realized(realized)) => realized.tag(metadata),
+            _ => record.site().unwrap_or_default().to_string(),
+        };
+        Evidence {
+            name: format!("{}@{}", row.name(), tag),
+            scope: record.scope_provenance.clone(),
         }
     }
 }
@@ -94,10 +136,11 @@ pub struct Call<T> {
     /// Whether B is read conjugated: the row's view, taken by the engines
     /// on the array itself.
     pub conj_b: bool,
-    /// What the application recorded as the output, when the bundle holds it.
+    /// An output another implementation found on these operands, where one
+    /// is held: the routes' fixture, in the tests of the realizations.
     pub recorded: Option<Vec<T>>,
-    /// The scope provenance behind the operands: the row's, for a seeded call.
-    pub provenance: &'static str,
+    /// The scope provenance behind the operands, as the evidence records it.
+    pub provenance: String,
     /// The bytes of A and B.
     pub bytes: u64,
     /// The elementwise rounding allowance of the call's contraction, once
@@ -155,7 +198,7 @@ impl<T> Call<T> {
             b: self.b,
             conj_b: false,
             recorded: self.recorded.clone(),
-            provenance: self.provenance,
+            provenance: self.provenance.clone(),
             bytes: self.bytes,
             allowance: self.allowance.clone(),
             generation: self.generation,
@@ -231,92 +274,23 @@ where
     }
 }
 
-/// The call on the operands the application recorded.  Every operand is read
-/// from the verified bundle; none is regenerated.
-pub fn recorded<T: SeedElem>(
-    bundle: &AnchorBundle,
-    row: &Row,
-    site: &Site,
-    plan: &SitePlan,
-) -> Result<Call<T>, String> {
-    let name = site.name(row);
-    let row_name = row.name();
-    let files: Vec<&BundleFile> = bundle
-        .index()
-        .files_of(&row_name, site.tag.as_deref())
-        .collect();
-    let mut arrays: Vec<Vec<T>> = Vec::new();
-    let mut loaded: Vec<String> = Vec::new();
-    // Two files of one sha256 are one tensor recorded twice (an alias row's
-    // A and its conjugate view): loaded once, so the engines see one buffer.
-    let mut get = |file: &BundleFile| -> Result<usize, String> {
-        if let Some(seen) = loaded.iter().position(|sha| *sha == file.sha256) {
-            return Ok(seen);
-        }
-        let values = bundle
-            .load_values::<T>(file)
-            .map_err(|error| format!("{name}: {error}"))?;
-        loaded.push(file.sha256.clone());
-        arrays.push(values);
-        Ok(arrays.len() - 1)
-    };
-    let mut at = [0usize; 2];
-    for (role, slot) in [Role::A, Role::B].into_iter().zip(&mut at) {
-        let file = files
-            .iter()
-            .find(|file| file.role == role)
-            .ok_or_else(|| format!("{name}: the anchor bundle holds no {} operand", role.name()))?;
-        *slot = get(file)?;
-    }
-    let recorded = match files.iter().find(|file| file.role == Role::C) {
-        Some(file) => Some(
-            bundle
-                .load_values::<T>(file)
-                .map_err(|error| format!("{name}: {error}"))?,
-        ),
-        None => None,
-    };
-    let extents = [Role::C, Role::A, Role::B].map(|role| plan.extents(role));
-    let [c, a, b] = &extents;
-    let sized = sized(&name, plan, [c, a, b], None);
-    check_lengths(&name, &sized, &arrays, at, recorded.as_deref())?;
-    let bytes = [sized.elems_a(), sized.elems_b()]
-        .iter()
-        .map(|&n| (n * std::mem::size_of::<T>()) as u64)
-        .sum();
-    Ok(Call {
-        name,
-        source: Source::Recorded,
-        sized,
-        arrays,
-        a: at[0],
-        b: at[1],
-        conj_b: conj_b(row),
-        recorded,
-        provenance: row.scope_provenance.name(),
-        bytes,
-        allowance: None,
-        generation: None,
-    })
-}
-
 /// The call on the operands the seed generator makes for the row: at the
 /// extents of `plan`, or at the L2 shapes under `l2`.  A realized row's call
 /// is made from its parents at the k-points `metadata` gives its metadata
 /// names; it has the shapes the route gives it and no others, so `l2` is
-/// refused for it.
+/// refused for it.  `evidence` names the call for its reports.
 #[allow(clippy::too_many_arguments)]
 pub fn seeded<T: SeedElem>(
     manifest: &SeedManifest,
     base_seed: u64,
     row: &Row,
-    site: &Site,
     plan: &SitePlan,
     metadata: &[u64],
     exec: &mut Exec<'_>,
     l2: Option<L2>,
+    evidence: &Evidence,
 ) -> Result<Call<T>, String> {
-    let name = name_of(row, site, metadata);
+    let name = evidence.name.clone();
     let start = Instant::now();
     let (arrays, at, b_order) = match &row.realization {
         Some(Realization::Realized(realized)) => {
@@ -335,7 +309,7 @@ pub fn seeded<T: SeedElem>(
                 None,
             )
         }
-        _ => seeded_whole::<T>(manifest, base_seed, row, site, plan, exec, l2)?,
+        _ => seeded_whole::<T>(manifest, base_seed, &name, plan, exec, l2)?,
     };
     let elements: u64 = arrays.iter().map(|array| array.len() as u64).sum();
     let generation = (start.elapsed().as_secs_f64(), elements);
@@ -356,7 +330,7 @@ pub fn seeded<T: SeedElem>(
         b: at[1],
         conj_b: conj_b(row),
         recorded: None,
-        provenance: row.scope_provenance.name(),
+        provenance: evidence.scope.clone(),
         bytes,
         allowance: None,
         generation: Some(generation),
@@ -386,14 +360,14 @@ pub(super) fn given<T>(
     let bytes = (arrays.iter().map(Vec::len).sum::<usize>() * std::mem::size_of::<T>()) as u64;
     Ok(Call {
         name: name.to_string(),
-        source: Source::Recorded,
+        source: Source::Fixture,
         sized,
         arrays,
         a: 0,
         b: 1,
         conj_b: false,
         recorded: output,
-        provenance: "the routes' fixture, call_realizations.json",
+        provenance: "the routes' fixture, call_realizations.json".to_string(),
         bytes,
         allowance: None,
         generation: None,
@@ -407,13 +381,11 @@ type Generated<T> = (Vec<Vec<T>>, [usize; 2], Option<Vec<usize>>);
 fn seeded_whole<T: SeedElem>(
     manifest: &SeedManifest,
     base_seed: u64,
-    row: &Row,
-    site: &Site,
+    name: &str,
     plan: &SitePlan,
     exec: &mut Exec<'_>,
     l2: Option<L2>,
 ) -> Result<Generated<T>, String> {
-    let name = site.name(row);
     let [a, b] = [Role::A, Role::B].map(|role| l2_extents(plan, role, l2));
     let b_order = l2.filter(|l2| l2.reverse_b).map(|_| L2::b_order(b.len()));
     let mut requests = Vec::with_capacity(2);
@@ -443,18 +415,6 @@ fn l2_extents(plan: &SitePlan, role: Role, l2: Option<L2>) -> Vec<u64> {
     match l2 {
         None => plan.extents(role),
         Some(l2) => plan.extents(role).into_iter().map(|n| l2.of(n)).collect(),
-    }
-}
-
-/// `corpus/case@tag`: a realized row's call is named by its metadata, `q=13`
-/// or `ki=0,kj=1,...`; a row without metadata has the empty tag, like a
-/// site-less row.
-pub fn name_of(row: &Row, site: &Site, metadata: &[u64]) -> String {
-    match &row.realization {
-        Some(Realization::Realized(realized)) => {
-            format!("{}@{}", row.name(), realized.tag(metadata))
-        }
-        _ => site.name(row),
     }
 }
 

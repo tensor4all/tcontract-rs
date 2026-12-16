@@ -1,17 +1,18 @@
 //! The standard `zqcbench run` timing path for the seed manifest.
 //!
-//! One canonical call per row, using the same operands and engine runner
-//! as correctness. Data loading and generation stay outside the timed region.
+//! One canonical call per row, on the operands the seed generator makes, with
+//! the same engine runner as correctness. Operand generation stays outside
+//! the timed region.
 
 use std::process::ExitCode;
 
 use num_complex::Complex;
-use tcontract_bench::seed::bundle::AnchorBundle;
 use tcontract_bench::seed::generator::SeedElem;
-use tcontract_bench::seed::manifest::{Row, SeedManifest, Site};
+use tcontract_bench::seed::manifest::{Row, SeedManifest, SitePlan};
+use tcontract_bench::seed::provenance::Provenance;
 use tcontract_exec::Exec;
 
-use super::call::{self, Source, L2};
+use super::call::{self, Evidence, L2};
 use super::verify;
 use super::{SeedOptions, FAILED, INCOMPLETE};
 use crate::engines::{gflops, BenchElem};
@@ -21,19 +22,17 @@ use crate::report::{Census, Results};
 mod tests;
 
 /// Time one canonical call of every selected row.
-pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> ExitCode {
-    let bundle = match super::anchor_bundle(manifest, opts.anchor_bundle.as_deref()) {
-        Ok(bundle) => bundle,
-        Err(error) => {
-            eprintln!("zqcbench: {error}");
-            return ExitCode::from(FAILED);
-        }
-    };
+pub fn run(
+    opts: &SeedOptions,
+    manifest: &SeedManifest,
+    provenance: &Provenance,
+    exec: &mut Exec<'_>,
+) -> ExitCode {
     let entries = verify::selection(manifest, opts)
         .into_iter()
         .filter(|entry| opts.bench.case_selected(&entry.row, &entry.row))
         .collect::<Vec<_>>();
-    super::print_environment(opts, manifest, bundle.as_ref());
+    super::print_environment(opts, manifest, provenance);
 
     let mut results = Results {
         regime: opts.bench.regime.clone(),
@@ -69,15 +68,15 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
             continue;
         };
         let row = &manifest.rows[index];
-        let site = manifest.canonical_site(index);
         let metadata = match call::metadata(row, &opts.call) {
             Ok(metadata) => metadata,
             Err(error) => crate::die(&error),
         };
-        let (plan, blocker) = verify::plan_and_blocker(manifest, row, &site, opts);
+        let evidence = Evidence::of(row, provenance, &metadata);
+        let (plan, blocker) = verify::plan_and_blocker(manifest, index, row, opts);
         if let Some(blocker) = &blocker {
             not_run += 1;
-            println!("NOT RUN: {}: {}", site.name(row), blocker.detail());
+            println!("NOT RUN: {}: {}", evidence.name, blocker.detail());
             skip_row(&mut census, row, opts, &blocker.detail());
             continue;
         }
@@ -96,14 +95,6 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
             );
             continue;
         }
-        let source = entry.source;
-        if source == Source::Recorded && bundle.is_none() {
-            not_run += 1;
-            let why = "an anchor row needs its recorded bundle; it is not regenerated";
-            println!("NOT RUN: {}: {why}", site.name(row));
-            skip_row(&mut census, row, opts, why);
-            continue;
-        }
         let l2 = entry.factor.map(|factor| L2 {
             factor,
             reverse_b: true,
@@ -111,13 +102,11 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
         let measured = if dtype == "f64" {
             measure_row::<f64>(
                 manifest,
-                &bundle,
                 row,
-                &site,
                 &plan,
                 opts.base_seed(manifest),
-                source,
                 &metadata,
+                &evidence,
                 l2,
                 opts,
                 exec,
@@ -125,13 +114,11 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
         } else {
             measure_row::<Complex<f64>>(
                 manifest,
-                &bundle,
                 row,
-                &site,
                 &plan,
                 opts.base_seed(manifest),
-                source,
                 &metadata,
+                &evidence,
                 l2,
                 opts,
                 exec,
@@ -151,7 +138,7 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
             }
             Err(why) => {
                 not_run += 1;
-                println!("NOT RUN: {}: {why}", site.name(row));
+                println!("NOT RUN: {}: {why}", evidence.name);
                 skip_row(&mut census, row, opts, &why);
             }
         }
@@ -201,13 +188,11 @@ fn skip_other_dtypes(census: &mut Census, row: &Row, opts: &SeedOptions, own: &s
 #[allow(clippy::too_many_arguments)]
 fn measure_row<T>(
     manifest: &SeedManifest,
-    bundle: &Option<AnchorBundle>,
     row: &Row,
-    site: &Site,
-    plan: &tcontract_bench::seed::manifest::SitePlan,
+    plan: &SitePlan,
     base_seed: u64,
-    source: Source,
     metadata: &[u64],
+    evidence: &Evidence,
     l2: Option<L2>,
     opts: &SeedOptions,
     exec: &mut Exec<'_>,
@@ -215,17 +200,8 @@ fn measure_row<T>(
 where
     T: BenchElem + SeedElem,
 {
-    let made: call::Call<T> = match source {
-        Source::Recorded => call::recorded(
-            bundle.as_ref().expect("a recorded call has its bundle"),
-            row,
-            site,
-            plan,
-        ),
-        Source::Seeded | Source::OtherExtents => {
-            call::seeded(manifest, base_seed, row, site, plan, metadata, exec, l2)
-        }
-    }?;
+    let made: call::Call<T> =
+        call::seeded(manifest, base_seed, row, plan, metadata, exec, l2, evidence)?;
     let call = made.with_rounding_bound(exec)?;
     let measured = crate::engines::run::run_operands(
         &call.sized,
@@ -246,8 +222,8 @@ where
         row_result.gflops = gflops::<T>(row_result.macs, row_result.secs);
         row_result.notes = format!(
             "call={}; source={}; scope={}; {}{}",
-            site.name(row),
-            source.name(),
+            evidence.name,
+            call.source.name(),
             call.provenance,
             if l2.is_some() {
                 "away_from_reference_extents=unverified; "
