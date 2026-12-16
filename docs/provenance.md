@@ -160,7 +160,7 @@ For any future imported file, record: upstream project, URL, version or commit, 
 port** (use 2 above) of the ZQCBench seed package:
 [chenningyuan/tcontract-qcbench](https://github.com/chenningyuan/tcontract-qcbench)
 (Ning-Yuan Chen), `corpus/seed_generator/`, at commit
-`33e5717f8b688a11c204370ffc2ece147aa52419`. (The first pin was
+`41d5a13e0a9c7059e5abb1c131ed5377bd6b053c`. (The first pin was
 `1b629338cff4605285800198a741fe6bcccf42cf`; `rng.py`, `generator.py` and
 `scope.py`, the modules translated below, are the same bytes at both commits.)
 
@@ -179,8 +179,8 @@ port** (use 2 above) of the ZQCBench seed package:
 
 **License: MIT.** The corpus repository is MIT-licensed: its root `LICENSE`
 (copyright (c) 2026 Ning-Yuan Chen, `SPDX-License-Identifier: MIT`) was added
-on 2026-12-15 at commit `33e5717f…`; the earlier seed commits, including
-`9d29023…`, carried no license file. The license covers the seed generator
+on 2026-12-15 at commit `41d5a13f…` (rebased from `33e5717f…`); the earlier
+seed commits, including `9d29023…`, carried no license file. The license covers the seed generator
 and normative Python code in `corpus/seed_generator/`, the seed manifest, the
 golden fixture, `call_realizations.json`, and the related seed data and
 documentation. The port and the three vendored files are therefore a close

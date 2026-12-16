@@ -4,7 +4,7 @@
 `call_realizations.json` are copied verbatim from `corpus/seed_generator/`
 of the corpus repository
 <https://github.com/chenningyuan/tcontract-qcbench>,
-at commit `33e5717f8b688a11c204370ffc2ece147aa52419` ("license: license the
+at commit `41d5a13e0a9c7059e5abb1c131ed5377bd6b053c` ("license: license the
 corpus and seed package under MIT"). They are the seed contract
 this harness reads and are the only copy of it here:
 

@@ -108,7 +108,7 @@ changed active contract; they are not rerun here. This change is
 correctness/canonical-path evidence, not a new real-versus-seeded timing gate.
 
 **License sync (2026-12-15).** The corpus was MIT-licensed at commit
-`33e5717f8b688a11c204370ffc2ece147aa52419` (root `LICENSE`, copyright
+`41d5a13e0a9c7059e5abb1c131ed5377bd6b053c` (root `LICENSE`, copyright
 (c) 2026 Ning-Yuan Chen, covering the seed generator/normative Python code,
 seed manifest, golden fixture, `call_realizations.json` and related seed
 data). The vendored seed package was synced to that commit; the three data
@@ -121,6 +121,6 @@ The scientific limits of the corpus remain as documented: scope provenance is
 mixed (`measured_reference` and `declared`), timing away from the reference
 extents is unverified, the timing gate covers anchor calls only, tier 2 has no
 named host, and the corpus repository is MIT-licensed since 2026-12-15
-(commit `33e5717f`); earlier seed commits carried no license file. The
+(commit `41d5a13`); earlier seed commits carried no license file. The
 campaign pin moves only after standard verification, timing and recorder
 paths work on the new canonical suite.

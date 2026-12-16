@@ -184,7 +184,7 @@ built with.
 - Away from the reference extents, timing is unverified.
 - Tier 2 is not run: 7 rows, 93.4 GiB to 100.2 TiB, no host named.
 - The corpus repository stated no license at the time; MIT was added on
-  2026-12-15 at commit `33e5717f` (root `LICENSE`, copyright 2026
-  Ning-Yuan Chen).
+  2026-12-15 at commit `41d5a13f` (originally `33e5717f` before the history
+  cleanup; root `LICENSE`, copyright 2026 Ning-Yuan Chen).
 - Nothing here is a campaign result, and Target 2.2 and the revised suite are
   not complete.
