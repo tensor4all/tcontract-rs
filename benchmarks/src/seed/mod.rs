@@ -16,10 +16,12 @@
 //! `1b629338cff4605285800198a741fe6bcccf42cf` (Ning-Yuan Chen), and are
 //! therefore a derived work of that package.  The source repository
 //! is MIT-licensed (copyright Ning-Yuan Chen); `docs/provenance.md` records
-//! this.  [`manifest`], [`golden`] and [`contract`] read the files vendored
-//! verbatim under `benchmarks/benchmarks/zqcbench/seed/`, where a README
-//! names the commit and the SHA-256 of each file (the record fixture's
-//! module, `record`, is `#[cfg(test)]`); the corpus keeps the provenance
+//! this.  [`golden`] and [`contract`] read the files vendored verbatim under
+//! `benchmarks/benchmarks/zqcbench/seed/`, where a README names the commit and
+//! the SHA-256 of each file; [`manifest`] compiles the generated
+//! [`static_corpus`] in; the record fixture's module, `record`, is
+//! `#[cfg(test)]` and reads the record the corpus keeps, from the checkout
+//! `ZQCBENCH_CALL_REALIZATIONS` names.  The corpus keeps the provenance
 //! evidence, and the harness vendors none of it -- the manifest's own
 //! `momentum.record` binds the record ([`manifest`]).  [`momentum`] derives kconserv from the
 //! mesh; [`sha256`] is written from FIPS 180-4.

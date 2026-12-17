@@ -114,16 +114,16 @@ pub fn accept(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) 
 
     println!("\n== the record of the realizations, against the binding of the manifest");
     let binding = &manifest.momentum.record;
-    // The binding is held to the vendored record's pin: the fixture bytes
+    // The binding is held to the corpus record's pin: the fixture bytes
     // themselves are a test fixture the normal binary neither embeds nor
-    // reads ([`tcontract_bench::seed::record`]).
+    // reads (the `record` module of the lib, tests only).
     let pinned = vendored::pins()
         .into_iter()
         .find(|(file, _)| *file == binding.file)
         .map(|(_, digest)| digest);
     match pinned {
         Some(digest) if digest == binding.sha256 => println!(
-            "accepted: momentum.record binds {} ({}): the vendored bytes' pinned digest, \
+            "accepted: momentum.record binds {} ({}): the corpus's pinned digest, \
              {} realized and {} stated rows as the static corpus's, reference mesh {:?}, \
              kconserv {}",
             binding.file,

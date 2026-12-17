@@ -12,6 +12,8 @@ mod l1;
 #[allow(dead_code)]
 #[path = "../tcbench/layout.rs"]
 mod layout;
+#[cfg(test)]
+mod record;
 #[path = "../tcbench/report.rs"]
 mod report;
 #[cfg(feature = "tblis")]

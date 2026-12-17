@@ -67,8 +67,8 @@ jobs:
       - run: python3 benchmarks/scripts/test_tblis_decision.py
       - run: python3 benchmarks/scripts/test_zqcbench_seed_sync.py
       - run: python3 benchmarks/scripts/test_zqcbench_oracle_digests.py
-      # The vendored ZQCBench seed package against the pins in its README (there is no
-      # corpus checkout in CI, so the bytes of the pinned commit are not compared here).
+      # The ZQCBench seed package against the pins in its README and no vendored record
+      # (there is no corpus checkout in CI, so the bytes of the pinned commit are not compared).
       - run: python3 benchmarks/scripts/zqcbench_seed_sync.py --check
       # Compiles only: the reference vectors need the corpus package and numpy to run.
       - run: python3 -m py_compile benchmarks/scripts/zqcbench_reference_vectors.py
@@ -104,8 +104,20 @@ jobs:
       matrix:
         os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
+    env:
+      # The Rule 2A conformance tests (the tcontract-bench lib's and zqcbench's) read the
+      # corpus's call_realizations.json, which the harness binds by digest and does not
+      # vendor: without it they fail, naming the corpus commit to check out.
+      ZQCBENCH_CALL_REALIZATIONS: ${{ github.workspace }}/tcontract-qcbench/corpus/seed_generator/call_realizations.json
     steps:
       - uses: actions/checkout@v4
+      # The corpus at the commit the harness compiles in (static_corpus::CORPUS_SOURCE_COMMIT,
+      # named by benchmarks/benchmarks/zqcbench/seed/README.md): where the record is read from.
+      - uses: actions/checkout@v4
+        with:
+          repository: chenningyuan/tcontract-qcbench
+          ref: 3ef447c1591ba60eec887eed10c4929e03554a04
+          path: tcontract-qcbench
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:

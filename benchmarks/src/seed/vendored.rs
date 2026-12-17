@@ -1,12 +1,13 @@
 //! The seed package's files, vendored verbatim.
 //!
-//! [`SEED_DIR`] holds byte-for-byte copies of three files of the corpus
-//! repository at one recorded commit: the golden fixture, the call
-//! realizations (a test fixture) and the generator contract (the anchor
-//! bundle and the provenance evidence are not among them: they are external
-//! evidence the corpus repository owns, and stay outside git; the runtime
-//! manifest is not vendored at all -- [`crate::seed::static_corpus`] is
-//! generated Rust from it).  The directory's README is the single record of
+//! Two files of the corpus repository at one recorded commit are copied byte
+//! for byte: the golden fixture and the generator contract.  The call
+//! realizations are bound by pin and kept by the corpus repository (the tests
+//! read them from a checkout of that commit; the harness vendors no copy).
+//! The anchor bundle and the provenance evidence are not among them: they
+//! are external evidence the corpus repository owns, and stay outside git;
+//! the runtime manifest is not vendored at all -- [`crate::seed::static_corpus`]
+//! is generated Rust from it.  The directory's README is the single record of
 //! that commit and of each file's SHA-256; [`pins`] reads it, so no hash or
 //! commit is repeated in code.  `benchmarks/scripts/zqcbench_seed_sync.py`
 //! checks a corpus checkout against the README, refreshes the copies and
@@ -18,16 +19,13 @@
 use crate::seed::sha256::{hex, sha256};
 use crate::seed::static_corpus as statics;
 
-/// The directory of the vendored files, from the repository root.
-pub const SEED_DIR: &str = "benchmarks/benchmarks/zqcbench/seed";
-
 /// `golden_generator.json`: the bytes the normative generator writes for
 /// thirteen tensors.
 pub const GOLDEN: &str = include_str!("../../benchmarks/zqcbench/seed/golden_generator.json");
 
-/// The file `call_realizations.json` is vendored as, which the corpus's
-/// `momentum.record` names.  Its bytes are a test fixture (the `record`
-/// module, `#[cfg(test)]`), not runtime data.
+/// The name `call_realizations.json` has in the corpus, which the manifest's
+/// `momentum.record` binds.  Its bytes are a test fixture the corpus keeps
+/// (the `record` module, `#[cfg(test)]`), not runtime data and not vendored.
 pub const RECORD_FILE: &str = "call_realizations.json";
 
 /// `generator_contract.json`: the generator's normative constants -- the
@@ -163,8 +161,8 @@ fn check_pins_without_record(readme: &str, record_binding_sha256: &str) -> Resul
     }
 }
 
-/// The strict full check for the tests: all three vendored files byte for
-/// byte, the record fixture read from the vendored file (`record_text`).
+/// The strict full check for the tests: all three bound files byte for
+/// byte, the record fixture read from the corpus checkout (`record_text`).
 #[cfg(test)]
 pub(crate) fn check_pins_full() -> Result<(), String> {
     check_pins_of(

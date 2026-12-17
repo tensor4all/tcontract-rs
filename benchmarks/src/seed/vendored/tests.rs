@@ -41,8 +41,19 @@ fn the_vendored_files_are_the_pinned_ones() {
     // The normal check holds without the record file: embedded digests, the
     // pin set, and the record's pin the static binding names.
     check_pins().expect("the normal pin check holds");
-    // The strict full check holds with the fixture bytes.
+    // The strict full check holds with the fixture bytes from the corpus checkout.
     check_pins_full().expect("the full pin check holds");
+    // The record is the corpus's to keep: bound here, never vendored.
+    let seed = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("benchmarks/zqcbench/seed");
+    assert!(
+        seed.is_dir(),
+        "the seed directory is missing: {}",
+        seed.display()
+    );
+    assert!(
+        !seed.join(RECORD_FILE).exists(),
+        "{RECORD_FILE} is bound and read from a corpus checkout; it is not vendored"
+    );
     // Negative, strict: a README whose record pin is not the binding's
     // digest is refused, naming the binding.
     let readme = README.replace(

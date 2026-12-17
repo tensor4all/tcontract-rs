@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Check or refresh the vendored ZQCBench seed package against its corpus repository.
 
-`benchmarks/benchmarks/zqcbench/seed/` holds verbatim copies of three files of
-the corpus repository (tcontract-qcbench): the golden fixture, the call
-realizations and the generator contract; its README records the source commit
-and the SHA-256 of each file. The runtime manifest is NOT vendored as JSON:
+`benchmarks/benchmarks/zqcbench/seed/` holds verbatim copies of two files of
+the corpus repository (tcontract-qcbench): the golden fixture and the
+generator contract; its README records the source commit and the SHA-256 of
+each file, the call realizations' included -- the record is the corpus's to
+keep and is not vendored here (the tests read it from a checkout through
+ZQCBENCH_CALL_REALIZATIONS). The runtime manifest is NOT vendored as JSON:
 `benchmarks/src/seed/static_corpus.rs` is generated from it, as reviewed Rust
 source. The corpus keeps the provenance evidence; the harness vendors none of
 it. This script keeps the copies in step mechanically:
@@ -13,13 +15,15 @@ it. This script keeps the copies in step mechanically:
                                                    # == the bytes of the pinned commit
                                                    # static_corpus.rs == what the pinned
                                                    #   commit's manifest generates
-    zqcbench_seed_sync.py --update --commit SHA    # copy the files from SHA, regenerate
-                                                   #   static_corpus.rs, rewrite README
+    zqcbench_seed_sync.py --update --commit SHA    # copy the vendored files from SHA,
+                                                   #   regenerate static_corpus.rs,
+                                                   #   rewrite README
 
 The corpus checkout is the sibling directory `../tcontract-qcbench` unless
 `--corpus DIR` or `ZQCBENCH_CORPUS` names it. `--check` passes without one and
-then verifies the pins alone; with one, it also reports when the checkout's HEAD
-has moved past the pinned commit (a stale baseline is not an error).
+then verifies the pins alone (refusing a vendored record); with one, it also
+compares the pinned blobs with the checkout's and reports when the checkout's
+HEAD has moved past the pinned commit (a stale baseline is not an error).
 
 Exit status: 0 in order, 1 out of order or the copy cannot be made, 2 usage.
 Standard library only; `git` must be on PATH for everything but the pins.
@@ -41,6 +45,10 @@ FILES = (
     "call_realizations.json",
     "generator_contract.json",
 )
+# Bound but not vendored: the corpus keeps the Rule 2A record, and the tests
+# read it from a checkout (ZQCBENCH_CALL_REALIZATIONS).
+RECORD = "call_realizations.json"
+VENDORED = tuple(name for name in FILES if name != RECORD)
 SOURCE_DIR = "corpus/seed_generator"
 SOURCE_MANIFEST = "zqcbench_seed_manifest.json"
 STATIC_RS = Path("benchmarks/src/seed/static_corpus.rs")
@@ -106,7 +114,13 @@ def check(seed_dir: Path, corpus: Path | None, static_path: Path | None = None) 
     recorded = pins(readme)
     if sorted(recorded) != sorted(FILES):
         problems.append("the README pins %s, not %s" % (sorted(recorded), list(FILES)))
-    for name in FILES:
+    # The record is the corpus's to keep and is not vendored here; a copy left in
+    # the seed directory is refused with or without a corpus checkout (before the
+    # early return below).
+    if (seed_dir / RECORD).exists():
+        problems.append("%s is the corpus's to keep and is not vendored here; the tests read it "
+                        "from a checkout through ZQCBENCH_CALL_REALIZATIONS" % RECORD)
+    for name in VENDORED:
         path = seed_dir / name
         if not path.is_file():
             problems.append("%s is not vendored" % name)
@@ -115,7 +129,10 @@ def check(seed_dir: Path, corpus: Path | None, static_path: Path | None = None) 
     if corpus is None or problems:
         return problems
     for name in FILES:
-        if blob_at(corpus, commit, name) != (seed_dir / name).read_bytes():
+        digest = recorded.get(name)
+        if digest is None:
+            continue  # the pin set above already reported it
+        if hashlib.sha256(blob_at(corpus, commit, name)).hexdigest() != digest:
             problems.append("%s is not the file of commit %s" % (name, commit))
     # The static corpus: exactly what the pinned commit's manifest generates.
     static_path = static_path or REPO / STATIC_RS
@@ -150,19 +167,21 @@ def moved_on(seed_dir: Path, corpus: Path) -> str | None:
 
 
 def update(seed_dir: Path, corpus: Path, commit: str, static_path: Path | None = None) -> None:
-    """Copy the files from `commit` and rewrite the README's commit and pins.
+    """Copy the vendored files from `commit` and rewrite the README's commit and pins.
 
     A file the README does not pin yet is pinned after the last pinned line;
     a pin of a file the harness no longer vendors is removed (the corpus
     owns the provenance evidence); a README that pins none is refused, since
-    where the pins belong is then not this script's to say.
+    where the pins belong is then not this script's to say.  The record is
+    pinned but not copied (the corpus keeps it), and a copy left in the seed
+    directory is refused by --check.
     """
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise Failure("--commit takes a full 40-digit commit id")
     readme_path = seed_dir / "README.md"
     blobs = {name: blob_at(corpus, commit, name) for name in FILES}
-    for name, blob in blobs.items():
-        (seed_dir / name).write_bytes(blob)
+    for name in VENDORED:
+        (seed_dir / name).write_bytes(blobs[name])
     lines = []
     pinned_at = None
     for line in readme_path.read_text(encoding="utf-8").splitlines():

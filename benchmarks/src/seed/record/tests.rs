@@ -1,16 +1,18 @@
-//! The vendored record: it is the one the manifest's `momentum.record`
-//! binds, and one that did not pass is not read.
+//! The corpus's record, read from where `ZQCBENCH_CALL_REALIZATIONS` names it:
+//! it is the one the manifest's `momentum.record` binds, and one that did not
+//! pass is not read.
+
+use std::collections::BTreeMap;
 
 use super::*;
 use crate::seed::manifest::SeedManifest;
 use crate::seed::momentum::{Mesh, REFERENCE};
+use crate::seed::SeedError;
 
 #[test]
-fn the_vendored_record_is_the_manifest_s() {
+fn the_external_record_is_the_manifest_s() {
     let manifest = SeedManifest::corpus();
-    let record = manifest
-        .check_record(record_text())
-        .expect("the bound record");
+    let record = check_record(manifest, record_text()).expect("the bound record");
     assert_eq!(record.schema, SCHEMA);
     assert_eq!(record.schema, manifest.momentum.record.schema);
     assert_eq!(
@@ -76,6 +78,28 @@ fn the_vendored_record_is_the_manifest_s() {
         he2.calls_of("pbc_rccsd_t_corpus/T.disconnected").count(),
         48
     );
+    // The fixture is whole: the counts the corpus binds it by.
+    let (parents, calls, held) = record.fixture.iter().fold((0, 0, 0), |(p, c, h), system| {
+        (
+            p + system.tensors.len(),
+            c + system.calls.len(),
+            h + system.calls.iter().filter(|call| call.a.is_some()).count(),
+        )
+    });
+    assert_eq!(
+        (record.fixture.len(), parents, calls, held),
+        (2, 17, 545, 20)
+    );
+    println!(
+        "rule2a fixture: {} systems, {} parents, {} captured calls, {} with their operands and \
+         output, {} realized rows, {} stated rows",
+        record.fixture.len(),
+        parents,
+        calls,
+        held,
+        record.realized.len(),
+        record.plan_only.len()
+    );
 }
 
 #[test]
@@ -126,7 +150,7 @@ fn a_fixture_mesh_of_another_size_is_refused() {
 }
 
 #[test]
-fn the_vendored_bytes_are_what_the_binding_names() {
+fn the_external_bytes_are_what_the_binding_names() {
     use crate::seed::sha256::{hex, sha256};
     let binding = &SeedManifest::corpus().momentum.record;
     assert_eq!(
@@ -138,8 +162,8 @@ fn the_vendored_bytes_are_what_the_binding_names() {
         binding.sha256,
         "48f5239236cb3e3c916e5b6c9eafdf77b691fa795e7d75be6fa211de46d5e103"
     );
-    // The vendored README pins the same digest, and the fixture bytes are
-    // not runtime data: nothing but the tests reads them.
+    // The README pins the same digest, and the fixture bytes are not runtime
+    // data: only the tests read them, from the corpus checkout.
     let (_, record_pin) = crate::seed::vendored::pins()
         .into_iter()
         .find(|(file, _)| *file == crate::seed::vendored::RECORD_FILE)
@@ -153,9 +177,73 @@ fn the_binding_refuses_another_record() {
     // Another byte: another record, whatever its words.
     let altered = record_text().replace("\"passed\": true", "\"passed\": true ");
     assert_ne!(altered, record_text());
-    let error = manifest
-        .check_record(&altered)
+    let error = check_record(manifest, &altered)
         .expect_err("another digest")
         .to_string();
     assert!(error.contains("the record hashes to"), "{error}");
+}
+
+/// A file removed when the test ends, so a failed assertion leaves nothing in
+/// the temp directory and two runs of the suite never share a path.
+struct Removed(std::path::PathBuf);
+impl Drop for Removed {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// A fixture that is not there, or is another file, is refused saying how to
+/// get the record: nothing is skipped, and nothing is read past its digest.
+#[test]
+fn a_missing_or_other_fixture_is_refused_with_the_remedy() {
+    let manifest = SeedManifest::corpus();
+    let (commit, digest) = (
+        crate::seed::static_corpus::CORPUS_SOURCE_COMMIT,
+        crate::seed::static_corpus::MOMENTUM_RECORD.sha256,
+    );
+    let says_how = |error: &SeedError| {
+        let error = error.to_string();
+        for expected in [
+            "the Rule 2A conformance tests read",
+            CORPUS_REPOSITORY,
+            commit,
+            digest,
+            "git clone",
+        ] {
+            assert!(error.contains(expected), "{error}");
+        }
+    };
+    let error = Fixture::open(None, manifest).expect_err("no path");
+    assert!(
+        error
+            .to_string()
+            .contains(&format!("{FIXTURE_ENV} is not set")),
+        "{error}"
+    );
+    says_how(&error);
+
+    let unique = format!("zqcbench-record-test-{}.json", std::process::id());
+    let absent = std::env::temp_dir().join(format!("absent-{unique}"));
+    let _ = std::fs::remove_file(&absent);
+    let error = Fixture::open(Some(absent.as_path()), manifest).expect_err("not there");
+    assert!(
+        error.to_string().contains(absent.to_str().unwrap()),
+        "{error}"
+    );
+    says_how(&error);
+
+    // Another file: read, and refused on its digest.
+    let other_path = std::env::temp_dir().join(format!("other-{unique}"));
+    let _removed = Removed(other_path.clone());
+    std::fs::write(
+        &other_path,
+        "{\"schema\": \"zqcbench-call-realizations/2\", \"passed\": true}",
+    )
+    .unwrap();
+    let error = Fixture::open(Some(other_path.as_path()), manifest).expect_err("another digest");
+    assert!(
+        error.to_string().contains("the record hashes to"),
+        "{error}"
+    );
+    says_how(&error);
 }

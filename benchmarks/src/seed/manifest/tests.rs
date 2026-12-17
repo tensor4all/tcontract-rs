@@ -4,7 +4,7 @@
 //! row sets.
 
 use super::*;
-use crate::seed::record::record_text;
+use crate::seed::record::{check_record, record_text};
 use crate::seed::sha256::sha256;
 use crate::seed::vendored;
 
@@ -379,18 +379,17 @@ fn the_accepted_counts_pin_the_reference_table() {
     manifest.check_accepted().expect("accepted");
 }
 
-/// The manifest binds the vendored record; every piece of the binding is
+/// The manifest binds the corpus's record; every piece of the binding is
 /// checked, and a binding altered on any of them refuses the record.
 #[test]
-fn the_manifest_binds_the_vendored_record() {
+fn the_manifest_binds_the_external_record() {
     let manifest = SeedManifest::corpus();
-    manifest
-        .check_record(record_text())
-        .expect("the vendored record is the bound one");
+    check_record(manifest, record_text()).expect("the external record is the bound one");
     assert_eq!(manifest.momentum.record.file, vendored::RECORD_FILE);
     assert_eq!(manifest.momentum.record.schema, crate::seed::record::SCHEMA);
-    // The record is a vendored file: its README pin is the binding's digest,
-    // the same bytes `seed-accept` states and the tests read from disk.
+    // The record is bound, not vendored: its README pin is the binding's
+    // digest, the same bytes `seed-accept` states and the tests read from the
+    // corpus checkout.
     let (_, record_pin) = vendored::pins()
         .into_iter()
         .find(|(file, _)| *file == vendored::RECORD_FILE)
@@ -409,8 +408,7 @@ fn the_manifest_binds_the_vendored_record() {
     let other = corpus_with(|manifest| {
         manifest.momentum.record.sha256 = "0".repeat(64);
     });
-    let error = other
-        .check_record(record_text())
+    let error = check_record(&other, record_text())
         .expect_err("another digest")
         .to_string();
     assert!(error.contains("the record hashes to"), "{error}");
@@ -419,8 +417,7 @@ fn the_manifest_binds_the_vendored_record() {
     let other = corpus_with(|manifest| {
         manifest.momentum.record.schema = "zqcbench-call-realizations/1".to_string();
     });
-    let error = other
-        .check_record(record_text())
+    let error = check_record(&other, record_text())
         .expect_err("another schema")
         .to_string();
     assert!(
@@ -432,12 +429,11 @@ fn the_manifest_binds_the_vendored_record() {
     let other = corpus_with(|manifest| {
         manifest.momentum.record.file = "elsewhere.json".to_string();
     });
-    let error = other
-        .check_record(record_text())
+    let error = check_record(&other, record_text())
         .expect_err("another file")
         .to_string();
     assert!(
-        error.contains("names \"elsewhere.json\", not the vendored"),
+        error.contains("names \"elsewhere.json\", not the corpus's"),
         "{error}"
     );
 
@@ -447,8 +443,7 @@ fn the_manifest_binds_the_vendored_record() {
     let other = corpus_with(|manifest| {
         manifest.momentum.record.sha256 = hex(&sha256(record_text().as_bytes())).to_uppercase();
     });
-    let error = other
-        .check_record(record_text())
+    let error = check_record(&other, record_text())
         .expect_err("an upper-case digest")
         .to_string();
     assert!(error.contains("the record hashes to"), "{error}");
@@ -473,8 +468,7 @@ fn an_altered_record_is_refused_against_the_manifest() {
     let (other, altered) = bound(&|record| {
         record["reference_mesh"]["kconserv_sha256"] = "0".repeat(64).into();
     });
-    let error = other
-        .check_record(&altered)
+    let error = check_record(&other, &altered)
         .expect_err("another table digest")
         .to_string();
     assert!(
@@ -489,8 +483,7 @@ fn an_altered_record_is_refused_against_the_manifest() {
             .expect("the realized")
             .pop();
     });
-    let error = other
-        .check_record(&altered)
+    let error = check_record(&other, &altered)
         .expect_err("another realized set")
         .to_string();
     assert!(error.contains("it realizes"), "{error}");
@@ -503,8 +496,7 @@ fn an_altered_record_is_refused_against_the_manifest() {
             .expect("the stated")
             .pop();
     });
-    let error = other
-        .check_record(&altered)
+    let error = check_record(&other, &altered)
         .expect_err("another stated set")
         .to_string();
     assert!(error.contains("it states"), "{error}");
@@ -516,8 +508,7 @@ fn an_altered_record_is_refused_against_the_manifest() {
         manifest.momentum.mesh =
             crate::seed::momentum::Mesh::new(&[27, 1, 1]).expect("a consistent mesh");
     });
-    let error = other
-        .check_record(record_text())
+    let error = check_record(&other, record_text())
         .expect_err("another mesh")
         .to_string();
     assert!(
@@ -533,8 +524,7 @@ fn an_altered_record_is_refused_against_the_manifest() {
     // rows, and one is gone.
     let mut other = corpus_with(|_| {});
     other.rows.remove(row_of(&other, REALIZED[0]));
-    let error = other
-        .check_record(record_text())
+    let error = check_record(&other, record_text())
         .expect_err("another row set")
         .to_string();
     assert!(error.contains("it realizes"), "{error}");
@@ -549,10 +539,6 @@ fn the_corpus_source_is_the_pinned_commit_and_manifest() {
     assert_eq!(
         statics::CORPUS_SOURCE_SHA256,
         "f8d3538622a9fdb21a5e921b91061a57b71057dfee955de7b7acb271312e5d34"
-    );
-    assert!(
-        !crate::seed::record::record_text().is_empty(),
-        "the fixture is read from the vendored file, not embedded"
     );
 }
 

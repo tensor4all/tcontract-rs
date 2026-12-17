@@ -5,7 +5,6 @@
 use std::collections::BTreeMap;
 
 use num_complex::Complex;
-use serde::Deserialize;
 use tcontract_bench::seed::manifest::{Realization, SeedManifest};
 use tcontract_exec::Exec;
 
@@ -176,46 +175,14 @@ fn the_engines_find_the_route_s_output_on_the_route_s_operands() {
     // that its equation is the contraction the route made.  The fixture is
     // the one place the harness hands an engine arrays it did not generate.
     let manifest = SeedManifest::corpus();
-    // The record fixture is a lib test module (`#[cfg(test)]`), invisible to
-    // this bin's tests; the fixture file is read here directly, with the
-    // subset of the record's shapes this engine-level check needs.  Nothing
-    // of this exists outside a test build.
-    #[derive(Deserialize)]
-    struct RecordFixture {
-        fixture: Vec<SystemFixture>,
-    }
-    #[derive(Deserialize)]
-    struct SystemFixture {
-        name: String,
-        nk: usize,
-        o: u64,
-        v: u64,
-        calls: Vec<CallFixture>,
-    }
-    #[derive(Deserialize)]
-    struct CallFixture {
-        row: String,
-        metadata: Vec<u64>,
-        #[serde(rename = "A", default)]
-        a: Option<Vec<f64>>,
-        #[serde(rename = "B", default)]
-        b: Option<Vec<f64>>,
-        #[serde(rename = "C", default)]
-        c: Option<Vec<f64>>,
-    }
-    let record: RecordFixture = serde_json::from_str(
-        &std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("benchmarks/zqcbench/seed/call_realizations.json"),
-        )
-        .expect("the vendored call_realizations.json"),
-    )
-    .expect("the vendored record fixture");
-    let system_fixture = |name: &str| -> &SystemFixture {
-        record
-            .fixture
-            .iter()
-            .find(|system| system.name == name)
+    // The record is read by the lib's reader, compiled into these tests too
+    // (`crate::record`): held to the corpus's binding, and whole, before any
+    // of its systems or calls is looked at.
+    let fixture = crate::record::fixture::external();
+    let system_fixture = |name: &str| -> &'static crate::record::fixture::System {
+        fixture
+            .record
+            .system(name)
             .unwrap_or_else(|| panic!("no fixture system {name}"))
     };
     let (checked, worst) = with_exec(|exec| {

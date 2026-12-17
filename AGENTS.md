@@ -62,6 +62,10 @@ This is a research repository, not a production tensor-algebra library. Read `RE
   `-C target-cpu`/`-C target-feature` flags and disassemble with `objdump`),
   matching the Ubuntu-only CI job; on macOS ARM there is no unchanged local
   equivalent — rely on CI for this gate.
+- `cargo test --workspace` includes ZQCBench's Rule 2A conformance tests, which
+  read `corpus/seed_generator/call_realizations.json` from the corpus repository
+  at its pinned commit: set `ZQCBENCH_CALL_REALIZATIONS` to a checkout's copy
+  (CI does); without it they fail, naming the commit and how to get it.
 - Before a PR, also check README and `docs/` against the implementation
   (REPOSITORY_RULES.md, Public Surface Drift): diagrams and dependency tables
   against `cargo tree`, names, features, commands and status against the code.

@@ -181,8 +181,10 @@ summary and the coverage block are no longer serialized; the corpus's checks
 recompute them from the recordings, the selection and the two artifacts), the
 runtime manifest gained `momentum.record` — its binding of the Rule 2A
 contract to `call_realizations.json` (file, schema, SHA-256) — and the
-harness's vendor set shrank to the four files the runtime needs; the
-harness's own provenance reader and its report plumbing were removed with it.
+harness's vendor set shrank to two files vendored verbatim, the manifest
+compiled in as static Rust, and the record bound by digest and kept by the
+corpus; the harness's own provenance reader and its report plumbing were
+removed with it.
 The reference vectors the tests compare against are computed by the package
 at the pinned commit.)
 
@@ -195,10 +197,10 @@ at the pinned commit.)
 | `seed/contract.rs` | `contract.py`: the reader of `generator_contract.json` | close translation; the constants are read from the vendored file at run time and never copied into code |
 | `seed/momentum.rs` | `momentum.py`: `nk_of`, `coords`, `index`, `kpoint_of`, `table`, `digest` | close translation: kconserv of a Gamma-centred mesh from the mesh itself, last axis fastest, nothing stored. Checked against the table the previous pin's manifest stored, all 19,683 entries, and against the record's fixture meshes |
 | `seed/sha256.rs` | none | written here from FIPS 180-4: the workspace lock file holds no hash crate |
-| `seed/manifest.rs`, `seed/golden.rs` | what `build_manifest.py` (schema 2) and the golden fixture's writer produce | readers of those formats; a row's extents, GEMM sides and bytes are derived here as `derive.py` derives them there, and pinned by the row-integers and scope-floats digests the tests hold; `SeedManifest::check_record` holds `call_realizations.json` to the manifest's `momentum.record` binding; no code translated |
-| `seed/record.rs` | `verify_call_realizations.py`'s record, `call_realizations.json` | a reader of that format (schema 2: the reference mesh, its k-point count and the digest of the kconserv table the mesh gives); no code translated |
+| `seed/manifest.rs`, `seed/golden.rs` | what `build_manifest.py` (schema 2) and the golden fixture's writer produce | readers of those formats; a row's extents, GEMM sides and bytes are derived here as `derive.py` derives them there, and pinned by the row-integers and scope-floats digests the tests hold; no code translated |
+| `seed/record.rs` | `verify_call_realizations.py`'s record, `call_realizations.json` | a reader of that format (schema 2: the reference mesh, its k-point count and the digest of the kconserv table the mesh gives); `check_record` holds `call_realizations.json` to the manifest's `momentum.record` binding; no code translated |
 | `seed/realize.rs` | `registry.py`'s declaration of how one call of a periodic CCSD or (T) row reads its parent tensors (the k-point table and the reads of Rule 2A) | written here from the declaration. The application's own code (the PySCF fork's routes) is neither translated nor called: the module is checked against the calls those routes made and the record captured |
-| `benchmarks/benchmarks/zqcbench/seed/` | `corpus/seed_generator/` | four files vendored verbatim (the manifest, the golden fixture, the record, the generator contract); the corpus alone keeps the provenance evidence; `benchmarks/scripts/zqcbench_seed_sync.py` checks them against the commit and refreshes them |
+| `benchmarks/benchmarks/zqcbench/seed/` | `corpus/seed_generator/` | two files vendored verbatim (the golden fixture and the generator contract), the runtime manifest compiled in as static Rust, and the record bound by digest and kept by the corpus; the corpus alone keeps the provenance evidence; `benchmarks/scripts/zqcbench_seed_sync.py` checks them against the commit and refreshes the vendored copies |
 | the tests' vectors | `golden_generator.json`, and digests `benchmarks/scripts/zqcbench_reference_vectors.py` computes with the package's own generator | test fixtures. The SHA-256 and Philox vectors are also checked against the published FIPS 180-4 and Random123 values |
 
 **License: MIT.** The corpus repository is MIT-licensed: its root `LICENSE`
@@ -211,7 +213,7 @@ no license file. At the pinned commit `8841da21…` the license covers every
 file of the repository unless a file or directory says otherwise, `corpus/`
 with the seed generator and its data included; material that is not the
 author's own states its license in place, and the papers a corpus cites are
-not copied into the repository. The port and the four vendored files are
+not copied into the repository. The port and the two vendored files are
 therefore a close translation and a verbatim copy of an MIT-licensed package;
 keep the upstream copyright and permission notice in copies or substantial
 portions. The corpus `LICENSE` is the license text to reproduce.

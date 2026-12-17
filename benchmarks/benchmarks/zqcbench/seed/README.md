@@ -1,9 +1,9 @@
-# ZQCBench seed package (vendored)
+# ZQCBench seed package (two files vendored, the record bound)
 
-`golden_generator.json`, `call_realizations.json` and
-`generator_contract.json` are copied verbatim from
-`corpus/seed_generator/` of the corpus repository
-<https://github.com/chenningyuan/tcontract-qcbench>,
+`golden_generator.json` and `generator_contract.json` are copied verbatim
+from `corpus/seed_generator/` of the corpus repository
+<https://github.com/chenningyuan/tcontract-qcbench>, and
+`call_realizations.json` is bound there by digest and kept, not copied,
 at commit `3ef447c1591ba60eec887eed10c4929e03554a04` ("corpus: keep only
 delta provenance evidence"). They are the seed contract this harness reads
 beside the corpus itself, which is compiled in:
@@ -39,9 +39,14 @@ beside the corpus itself, which is compiled in:
   k-point count and the digest of the kconserv table the mesh gives, and a
   fixture of parents and calls that this harness realizes again in its
   tests. The corpus's `momentum.record` names its file, schema and SHA-256,
-  and the tests hold the vendored bytes to that binding
-  (`benchmarks/src/seed/manifest.rs`, `SeedManifest::check_record`). It is a
-  test fixture: no normal command embeds or reads it.
+  and the tests read it from a checkout of that commit through
+  `ZQCBENCH_CALL_REALIZATIONS`, checking digest, schema/passed, mesh, kconserv,
+  realized/plan_only rows and fixture; missing fails with remedy; normal commands never read it.
+  ```sh
+  git clone https://github.com/chenningyuan/tcontract-qcbench
+  git -C tcontract-qcbench checkout 3ef447c1591ba60eec887eed10c4929e03554a04
+  ZQCBENCH_CALL_REALIZATIONS=$PWD/tcontract-qcbench/corpus/seed_generator/call_realizations.json cargo test -p tcontract-bench
+  ```
 
 `tcontract_bench::seed` embeds the two runtime files
 (`benchmarks/src/seed/vendored.rs`) and compiles the static corpus in, and
@@ -68,8 +73,9 @@ the application recorded (37 files, 159,054,256 bytes, outside git) are
 external statistical evidence the corpus repository keeps. Every row of the
 manifest runs on the operands the seed generator makes.
 
-SHA-256 of the files as vendored (checked by `cargo test -p tcontract-bench`
-and by `zqcbench seed-accept`):
+SHA-256 of the three corpus files at the pinned commit (two vendored here, the
+record kept by the corpus; checked by `cargo test -p tcontract-bench`,
+`zqcbench seed-accept` and the sync script):
 
 ```
 48f5239236cb3e3c916e5b6c9eafdf77b691fa795e7d75be6fa211de46d5e103  call_realizations.json
@@ -118,16 +124,16 @@ the sibling directory `../tcontract-qcbench` by default; override it with
 # that commit's manifest generates?
 python3 benchmarks/scripts/zqcbench_seed_sync.py --check
 
-# Move the baseline: copy the three files from COMMIT in the corpus checkout,
-# regenerate static_corpus.rs from that commit's manifest, and rewrite the
-# commit and the hashes above. Review the resulting diff, and the prose
-# above, which quotes the commit's subject.
+# Move the baseline: refresh the two vendored files from COMMIT in the corpus
+# checkout (the record is bound, not copied), regenerate static_corpus.rs from
+# that commit's manifest, and rewrite the commit and the hashes above. Review
+# the resulting diff, and the prose above, which quotes the commit's subject.
 python3 benchmarks/scripts/zqcbench_seed_sync.py --update --commit <sha>
 ```
 
-`--check` passes without a corpus checkout (it then verifies the pins only)
-and reports when the checkout's `HEAD` has moved past the pinned commit, so a
-stale baseline is visible without being an error.
+`--check` passes without a corpus checkout (it then verifies the pins and
+refuses a vendored record) and reports when the checkout's `HEAD` moved past
+the pinned commit, so a stale baseline is visible without being an error.
 
 ## Oracle digests of the seed unit tests
 

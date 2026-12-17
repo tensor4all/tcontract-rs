@@ -127,7 +127,7 @@ def vendored(
 ) -> Path:
     seed = root / "seed"
     seed.mkdir()
-    for name, blob in ((GOLDEN, golden), (RECORD, record), (CONTRACT, contract)):
+    for name, blob in ((GOLDEN, golden), (CONTRACT, contract)):
         (seed / name).write_bytes(blob)
     (seed / "README.md").write_text(
         readme if readme is not None else
@@ -165,13 +165,17 @@ def test_a_copy_that_drifted_from_its_pin_is_named() -> None:
     with tempfile.TemporaryDirectory() as t:
         seed = vendored(Path(t), "2" * 40, A, D)
         (seed / GOLDEN).write_bytes(C)
-        (seed / RECORD).write_bytes(E)
         problems = m.check(seed, None)
-        assert sorted(problem.split(" ")[0] for problem in problems) == sorted([GOLDEN, RECORD]), problems
+        assert problems == [
+            "%s differs from the README pin %s" % (GOLDEN, sha(A))], problems
         (seed / GOLDEN).unlink()
-        (seed / RECORD).unlink()
-        assert m.check(seed, None) == [
-            "%s is not vendored" % GOLDEN, "%s is not vendored" % RECORD]
+        assert m.check(seed, None) == ["%s is not vendored" % GOLDEN]
+        # A record copied into the seed directory is refused: the corpus keeps it.
+        (seed / RECORD).write_bytes(D)
+        problems = m.check(seed, None)
+        assert len(problems) == 2 and problems[0].startswith(
+            "%s is the corpus's to keep and is not vendored here" % RECORD), problems
+        assert problems[1] == "%s is not vendored" % GOLDEN
 
 
 def test_a_readme_that_pins_a_file_outside_the_package_is_refused() -> None:
@@ -213,6 +217,12 @@ def test_a_checkout_at_the_pin_passes_and_one_that_moved_is_reported() -> None:
         assert note and "contains the pinned commit %s" % first[:12] in note, note
         assert "seed files changed since the pin: ['%s']" % GOLDEN in note, note
 
+        # A later commit on another branch that touches the record: named too.
+        git(repo, "checkout", "-q", "-b", "record-only", first)
+        commit_files(repo, A, E, "refresh the record")
+        note = m.moved_on(seed, repo)
+        assert note and "seed files changed since the pin: ['%s']" % RECORD in note, note
+
         # A history that never had the commit.
         git(repo, "checkout", "-q", "--orphan", "other")
         commit_files(repo, A, D, "an unrelated history")
@@ -233,7 +243,7 @@ def test_update_copies_the_commit_rewrites_the_pins_and_generates_the_static() -
 
         m.update(seed, repo, second, static_path=static)
         assert (seed / GOLDEN).read_bytes() == C
-        assert (seed / RECORD).read_bytes() == E
+        assert not (seed / RECORD).exists()
         readme = (seed / "README.md").read_text(encoding="utf-8")
         assert m.pinned_commit(readme) == second
         assert m.pins(readme) == {GOLDEN: sha(C), RECORD: sha(E), CONTRACT: sha(F)}

@@ -1,4 +1,4 @@
-//! The realizations against the routes.  The vendored record holds, for two
+//! The realizations against the routes.  The corpus's record holds, for two
 //! small systems, the parents as the routes formed them and every captured
 //! call's two operands -- the operands themselves for 20 calls, their
 //! SHA-256 for all 545.  Each is built again here from the record's parents
@@ -14,7 +14,7 @@ use super::{call_metadata, fill, operands, Generated, Mapping};
 use crate::seed::generator::{element, to_le_bytes, TensorRequest, DEFAULT_CHUNK_ELEMS};
 use crate::seed::manifest::{Read, Realization, SeedManifest};
 use crate::seed::momentum::Mesh;
-use crate::seed::record::{Call, Record, System};
+use crate::seed::record::{external, Call, Record, System};
 use crate::seed::sha256::{hex, sha256};
 use crate::seed::SeedError;
 
@@ -24,10 +24,6 @@ type C = Complex<f64>;
 fn with_exec<R>(threads: usize, f: impl FnOnce(&mut Exec<'_>) -> R) -> R {
     crate::threads::BenchThreads::new(threads, |_| ()).with_exec(|exec, _| f(exec))
 }
-
-/// The fixture systems: their names, the calls the record holds of each,
-/// and of how many the operands themselves.
-const SYSTEMS: [(&str, usize, usize); 2] = [("ccsd-nk2", 17, 17), ("he2-112", 528, 3)];
 
 /// The read at the extents of `system`: a label's extent is its domain's
 /// there, and the parent is as the record holds it.
@@ -117,15 +113,8 @@ fn digest(operand: &[C]) -> String {
 /// calls checked.
 fn check_calls(exec: &mut Exec<'_>, manifest: &SeedManifest, record: &Record) -> usize {
     let mut checked = 0;
-    for (name, calls, held) in SYSTEMS {
-        let system = record.system(name).expect("a fixture system");
+    for system in &record.fixture {
         let mesh = system.mesh().expect("the system's mesh");
-        assert_eq!(system.calls.len(), calls, "{name}");
-        assert_eq!(
-            system.calls.iter().filter(|call| call.a.is_some()).count(),
-            held,
-            "{name}"
-        );
         for call in &system.calls {
             let row = manifest
                 .rows
@@ -151,7 +140,8 @@ fn check_calls(exec: &mut Exec<'_>, manifest: &SeedManifest, record: &Record) ->
                 assert_eq!(
                     digest(&operand),
                     *wanted,
-                    "{name} {} {role} at {:?}",
+                    "{} {} {role} at {:?}",
+                    system.name,
                     call.row,
                     call.metadata
                 );
@@ -187,16 +177,16 @@ fn check_calls(exec: &mut Exec<'_>, manifest: &SeedManifest, record: &Record) ->
 #[test]
 fn every_captured_call_is_built_as_the_route_built_it() {
     let manifest = SeedManifest::corpus();
-    let record = Record::vendored().expect("the vendored record");
-    let checked = with_exec(1, |exec| check_calls(exec, manifest, &record));
+    let record = &external().record;
+    let checked = with_exec(1, |exec| check_calls(exec, manifest, record));
     assert_eq!(checked, 545);
 }
 
 #[test]
 fn the_same_on_four_threads() {
     let manifest = SeedManifest::corpus();
-    let record = Record::vendored().expect("the vendored record");
-    let checked = with_exec(4, |exec| check_calls(exec, manifest, &record));
+    let record = &external().record;
+    let checked = with_exec(4, |exec| check_calls(exec, manifest, record));
     assert_eq!(checked, 545);
 }
 
@@ -254,13 +244,12 @@ fn check_generated(
 #[test]
 fn a_generated_operand_is_its_parents_elements() {
     let manifest = SeedManifest::corpus();
-    let record = Record::vendored().expect("the vendored record");
+    let record = &external().record;
     let base_seed = manifest.base_seed_default;
     with_exec(4, |exec| {
         // At the extent of each fixture system, at every metadata the route
         // called the row with there.
-        for (name, ..) in SYSTEMS {
-            let system = record.system(name).expect("a fixture system");
+        for system in &record.fixture {
             let mesh = system.mesh().expect("the system's mesh");
             for row in manifest.rows.iter().filter(|row| {
                 row.realization

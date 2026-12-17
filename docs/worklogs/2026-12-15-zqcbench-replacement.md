@@ -411,3 +411,52 @@ release, seed-accept 1T/4T, the standard capped verify 1T/4T (34 calls, 76 arms,
 disagreements, 252 census rows, exit 3), the three-family run smoke, and the release binary
 shown free of the fixture bytes. The campaign suites are not part of this phase; the pin
 `pins/tcontract-rs-v2.rev` is unchanged.
+
+**The Rule 2A record returns to the corpus (2026-12-17, local cleanup,
+uncommitted).** `benchmarks/benchmarks/zqcbench/seed/call_realizations.json` is
+removed from the harness: the corpus repository keeps it
+(`corpus/seed_generator/call_realizations.json` at `3ef447c…`, SHA-256
+`48f52392…`), and `momentum.record` still binds it (file, schema, digest). Its
+tests now read it from a checkout of that commit through
+`ZQCBENCH_CALL_REALIZATIONS`.
+
+- One shared reader, `benchmarks/src/seed/record/fixture.rs`
+  (`record::Fixture::open`), is compiled under `#[cfg(test)]` into the lib and,
+  through `benchmarks/benchmarks/zqcbench/record.rs`, into the `zqcbench`
+  binary's tests. It reads the record once per process and holds it to the
+  manifest's `momentum.record` binding (digest, schema, passed flag, reference
+  mesh and kconserv digest, realized and plan-only row sets, call table) and
+  to the fixture's completeness (2 systems, 17 parents, 545 captured calls,
+  20 with operands and output, 12 realized and 2 plan-only rows). A missing or
+  other file fails naming the fixture, the bound commit and digest, and how to
+  fetch it; nothing is skipped. Release builds compile neither the reader nor
+  the fixture.
+- `check_record` moved from `SeedManifest` to the record module; its
+  file-name wording is now the corpus's. `Record::vendored`, `vendored::SEED_DIR`,
+  the bin test's private record schema and `realize::tests::SYSTEMS` are gone.
+  The `seed-accept` report says "the corpus's pinned digest"; its behaviour is
+  unchanged (it never opened the record).
+- `zqcbench_seed_sync.py --check` refuses a vendored record with or without a
+  corpus checkout, compares all three README pins with the pinned commit's
+  blobs when a checkout is given, and `--update` copies only the two vendored
+  files while still pinning the record. `benchmarks/benchmarks/zqcbench/seed/README.md`
+  keeps its three pins and first commit line, documents the two-file vendor
+  set and the checkout command, and carries the oracle digest section.
+- CI's `test` job checks out `chenningyuan/tcontract-qcbench` at `3ef447c…`
+  into `tcontract-qcbench/` and sets `ZQCBENCH_CALL_REALIZATIONS`; the
+  `scripts` job's `--check` runs without a checkout. `AGENTS.md` and
+  `CONTRIBUTING.md` name the variable for the local gate.
+
+Checks (local Slurm, sequential; every gate step passed): `cargo fmt` clean;
+`cargo clippy --all-targets -- -D warnings` and `RUSTDOCFLAGS="-D warnings"
+cargo doc` clean; `cargo test -p tcontract-bench --features tblis` 174 tests
+(88 lib, 26 bin) and the workspace suite 1075 tests; the Rule 2A gates
+(g11: all fixture tests and the census line `2 systems, 17 parents, 545
+captured calls, 20 with their operands and output, 12 realized rows, 2 stated
+rows`; g12: 10 lib + 1 bin tests fail with 0 ignored and the remedy when the
+fixture is unset, missing or another file; g18: release binary fixture-free,
+and seed-accept/verify/run unchanged under FIFO and corrupted copies); g20
+(121 tensors, 97 scope tables, bits identical to `63c0999`; 3 drift controls
+refused); sync unit tests (13), `--check` both with and without the corpus
+checkout, the reference vectors and release seed tests, seed-accept 1T/4T,
+verify 1T/4T, run smoke, oracle coverage and the gate selftest.

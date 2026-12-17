@@ -28,7 +28,7 @@
 //! prepared ([`Tensor::scope_spec`]). [`SeedManifest::check_accepted`] holds the counts of
 //! the accepted corpus. The corpus binds the executable Rule 2A contract to
 //! the record it was accepted by: `momentum.record` names the record's file,
-//! schema and SHA-256, and the tests' `check_record` holds
+//! schema and SHA-256, and the tests' `record::check_record` holds
 //! `call_realizations.json` to that binding and to the mesh and rows.
 //! [`SeedManifest::plan`] resolves a call of a row into the tensors and
 //! extents an engine runs, or says why it cannot; for a realized row the
@@ -39,15 +39,9 @@ use std::sync::OnceLock;
 
 use crate::seed::generator::DType;
 use crate::seed::momentum::Mesh;
-#[cfg(test)]
-use crate::seed::record::Record;
 use crate::seed::scope::{scope_floats_sha256, ScopeSpec, ScopeTable};
-#[cfg(test)]
-use crate::seed::sha256::sha256;
 use crate::seed::sha256::{hex, Sha256};
 use crate::seed::static_corpus as statics;
-#[cfg(test)]
-use crate::seed::vendored;
 use crate::seed::SeedError;
 
 /// The built corpus with `alter` had its way with it: what a wrong
@@ -206,7 +200,7 @@ pub struct Momentum {
     pub gamma_index: usize,
     /// The binding of the executable Rule 2A contract to the record it was
     /// accepted by: the record's file, schema and SHA-256 (the tests'
-    /// `SeedManifest::check_record` holds the fixture to it).  Not general
+    /// `record::check_record` holds the fixture to it).  Not general
     /// provenance: a run that realizes a call may check its record, and
     /// nothing else of the evidence is needed to run.
     pub record: RecordBinding,
@@ -215,7 +209,7 @@ pub struct Momentum {
 /// What `momentum.record` states of the call realizations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordBinding {
-    /// The file the record is vendored as (`call_realizations.json`).
+    /// The file the record is named by in the corpus (`call_realizations.json`).
     pub file: String,
     /// The schema the record states.
     pub schema: String,
@@ -916,126 +910,6 @@ impl SeedManifest {
     pub fn corpus() -> &'static SeedManifest {
         static CORPUS: OnceLock<SeedManifest> = OnceLock::new();
         CORPUS.get_or_init(construct)
-    }
-
-    #[cfg(test)]
-    /// Whether `text` is the record the manifest's `momentum.record` binds,
-    /// and the record the manifest's mesh and rows name: it is the bytes of
-    /// the digest the binding names, of the schema the binding names;
-    /// [`Record::parse`] reads it only if it passed; its reference mesh is
-    /// the manifest's, with the manifest's k-point count and Gamma point, and
-    /// its pinned kconserv digest is what the mesh gives; and it realizes and
-    /// states exactly the manifest's rows, every realized row of the two CCSD
-    /// corpora counted by the record's own call table.  The record, on
-    /// success.
-    ///
-    /// # Errors
-    ///
-    /// A word of what the binding or the record contradicts.
-    pub fn check_record(&self, text: &str) -> Result<Record, String> {
-        let binding = &self.momentum.record;
-        let prefix = |problem: String| format!("momentum.record {}: {problem}", binding.file);
-        if binding.file != vendored::RECORD_FILE {
-            return Err(prefix(format!(
-                "names {:?}, not the vendored {:?}",
-                binding.file,
-                vendored::RECORD_FILE
-            )));
-        }
-        let digest = hex(&sha256(text.as_bytes()));
-        if digest != binding.sha256 {
-            return Err(prefix(format!(
-                "the record hashes to {digest}, not {}",
-                binding.sha256
-            )));
-        }
-        let record = Record::parse(text).map_err(|error| prefix(error.to_string()))?;
-        let momentum = &self.momentum;
-        // The table the mesh gives, hashed: the record pins it, the manifest
-        // derives it.  A mesh whose table cannot be enumerated checks nothing.
-        let kconserv = match momentum.mesh.digest() {
-            Ok(kconserv) => kconserv,
-            Err(error) => return Err(prefix(format!("the manifest's mesh {error}"))),
-        };
-        let problems: Vec<String> = [
-            (record.schema != binding.schema)
-                .then(|| format!("its schema is {}, not {}", record.schema, binding.schema)),
-            (record.reference_mesh.mesh != momentum.mesh.as_slice()
-                || record.reference_mesh.nk != momentum.nk()
-                || record.reference_mesh.gamma_index != momentum.gamma_index)
-                .then(|| "its reference mesh is not the manifest's".to_string()),
-            (record.reference_mesh.kconserv_sha256 != kconserv).then(|| {
-                format!(
-                    "it pins kconserv of the reference mesh as {}, where the mesh gives \
-                     {kconserv}",
-                    record.reference_mesh.kconserv_sha256
-                )
-            }),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
-        if !problems.is_empty() {
-            return Err(prefix(problems.join("; ")));
-        }
-        // As sets: the record lists the rows by name, the manifest in the
-        // registry's order.
-        let sorted = |mut names: Vec<String>| {
-            names.sort();
-            names
-        };
-        let with_status = |realized: bool| {
-            let mut names: Vec<String> = self
-                .rows
-                .iter()
-                .filter(|row| {
-                    if realized {
-                        row.is_realized()
-                    } else {
-                        row.is_plan_only()
-                    }
-                })
-                .map(|row| row.name().to_string())
-                .collect();
-            names.sort();
-            names
-        };
-        let mut problems = Vec::new();
-        let realized = with_status(true);
-        if realized != sorted(record.realized.clone()) {
-            problems.push(format!(
-                "it realizes {:?}, the manifest {:?}",
-                record.realized, realized
-            ));
-        }
-        let stated = with_status(false);
-        let record_stated: Vec<String> =
-            sorted(record.plan_only.iter().map(|row| row.row.clone()).collect());
-        if stated != record_stated {
-            problems.push(format!(
-                "it states {:?}, the manifest {:?}",
-                record_stated, stated
-            ));
-        }
-        // The route's outer-call counts are the record's own words: the
-        // manifest asks only that every realized row of the two CCSD corpora
-        // is counted by them.
-        for row in self.rows.iter().filter(|row| row.is_realized()) {
-            let name = row.name();
-            let (corpus, case) = name.split_once('/').expect("`corpus/case`");
-            let counted = match corpus {
-                "pbc_rccsd_corpus" => record.calls.ccsd.get(case),
-                "pbc_rccsd_t_corpus" => record.calls.triples.get(case),
-                _ => continue,
-            };
-            if counted.is_none() {
-                problems.push(format!("its call table does not count {corpus}/{case}"));
-            }
-        }
-        match problems.is_empty() {
-            true => Ok(record),
-            false => Err(prefix(problems.join("\n"))),
-        }
     }
 
     /// SHA-256 over the bits of every scope-table number the generator

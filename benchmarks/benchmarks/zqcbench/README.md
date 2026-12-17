@@ -28,9 +28,9 @@ equation, index domains, tier, reference system, concrete operands (which tensor
 which view) and, for the periodic rows, its realization. A tensor's extents are
 its index domains on its system's extents; a row's GEMM sides and bytes are
 derived from its equation; the k-point conservation table is derived from the
-3x3x3 reference mesh. None of these is stored twice. The vendored file is
+3x3x3 reference mesh. None of these is stored twice. The seed files are
 pin-checked and refreshed mechanically by `benchmarks/scripts/zqcbench_seed_sync.py`;
-do not edit it by hand.
+`call_realizations.json` is not vendored (the corpus keeps it; tests read a checkout).
 
 Every row runs on **seeded tensors**: generated at the manifest's reference
 extents by `tcontract_bench::seed` (`benchmarks/src/seed/`) from the row's scope
@@ -41,7 +41,8 @@ keeps (an anchor bundle outside git), and the evidence behind the corpus's rows
 stays there too: this harness reads the runtime manifest, the golden fixture,
 the record the manifest's `momentum.record` binds, and the generator contract,
 and nothing else of the corpus. `momentum.record` names that record's file,
-schema and SHA-256; `seed-accept` holds the vendored record to the binding.
+schema and SHA-256; `seed-accept` compares the binding with the README's pin, and
+the tests read the record from a corpus checkout.
 
 All rows construct the same `Sized` problem and use the same engine runner, so
 `plan` and `tblis` see identical labels, extents and strides. Same-tensor aliases
@@ -100,10 +101,9 @@ exactly-real scope runs end to end in `f64`.
 
 - `seed-accept` checks all 13 golden tensors byte for byte, the manifest's
   accepted counts and digests (including the kconserv digest of the reference
-  mesh), the generator contract's parse and id, and the record of the
-  realizations against the manifest's `momentum.record` binding (its file,
-  schema, SHA-256, reference mesh, kconserv digest and realized/stated row
-  sets). It needs no external file.
+  mesh), the generator contract's parse and id, and that the manifest's
+  `momentum.record` binding (file, schema, SHA-256, realized/stated row counts)
+  matches the README's pin. It reads no record and no external file.
 - `seed-gen` reports one generated tensor's digest, throughput and peak RSS, at
   the reference extents or at `--extents`.
 
@@ -116,11 +116,13 @@ do not cover the schema-2, all-seeded path.
 ## Provenance and remaining work
 
 The seed implementation is a port of `corpus/seed_generator/` at corpus commit
-`3ef447c…` (MIT, copyright 2026 Ning-Yuan Chen). The harness vendors four
-corpus files — the runtime manifest, the golden fixture, the call realizations
-and the generator contract — and none of the provenance evidence, which the
-corpus repository alone owns; see `docs/provenance.md` for the license and the
-translation map. Historical notes and measurements are in `docs/worklogs/`.
+`3ef447c…` (MIT, copyright 2026 Ning-Yuan Chen). The harness vendors two
+corpus files — the golden fixture and the generator contract — compiles the
+runtime manifest in as generated static Rust, and binds `call_realizations.json`
+by digest while the corpus keeps it; none of the provenance evidence is
+vendored, as the corpus repository alone owns it; see `docs/provenance.md` for
+the license and the translation map. Historical notes and measurements are in
+`docs/worklogs/`.
 
 The campaign's only active declaration is `benchmarks/suites-v2/zqcbench.yaml`.
 It is generated from the standard `verify` registry and timing-v2 census CSV and
