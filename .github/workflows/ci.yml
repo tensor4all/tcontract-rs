@@ -66,11 +66,14 @@ jobs:
       - run: python3 benchmarks/scripts/test_idle_cpus.py
       - run: python3 benchmarks/scripts/test_tblis_decision.py
       - run: python3 benchmarks/scripts/test_zqcbench_seed_sync.py
+      - run: python3 benchmarks/scripts/test_zqcbench_oracle_digests.py
       # The vendored ZQCBench seed package against the pins in its README (there is no
       # corpus checkout in CI, so the bytes of the pinned commit are not compared here).
       - run: python3 benchmarks/scripts/zqcbench_seed_sync.py --check
       # Compiles only: the reference vectors need the corpus package and numpy to run.
       - run: python3 -m py_compile benchmarks/scripts/zqcbench_reference_vectors.py
+      # Compiles only: the oracle digests need the corpus package and numpy to be recomputed.
+      - run: python3 -m py_compile benchmarks/scripts/zqcbench_oracle_digests.py
       - run: bash -n benchmarks/scripts/pinned.sh benchmarks/scripts/paired.sh benchmarks/scripts/build_tblis.sh benchmarks/benchmarks/tcontract/contract/run.sh benchmarks/c/run.sh
 
   clippy:

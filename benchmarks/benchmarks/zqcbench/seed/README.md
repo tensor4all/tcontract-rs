@@ -128,3 +128,17 @@ python3 benchmarks/scripts/zqcbench_seed_sync.py --update --commit <sha>
 `--check` passes without a corpus checkout (it then verifies the pins only)
 and reports when the checkout's `HEAD` has moved past the pinned commit, so a
 stale baseline is visible without being an error.
+
+## Oracle digests of the seed unit tests
+
+The expected values of the philox and scope oracle tests are SHA-256 digests
+computed from the same package: `benchmarks/scripts/zqcbench_oracle_digests.py`
+recomputes them (it needs numpy and the corpus package) and compares them with
+`benchmarks/src/seed/philox/tests.rs` and `benchmarks/src/seed/scope/tests.rs`;
+`--update` rewrites the digest literals, and `--check` refuses a package that is
+not the vendored revision. CI runs the script's own tests and compiles it only.
+
+```sh
+python3 benchmarks/scripts/zqcbench_oracle_digests.py --check --package ../tcontract-qcbench/corpus/seed_generator
+python3 benchmarks/scripts/zqcbench_oracle_digests.py --update --package ../tcontract-qcbench/corpus/seed_generator
+```
