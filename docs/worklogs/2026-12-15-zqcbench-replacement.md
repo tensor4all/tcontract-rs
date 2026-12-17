@@ -302,3 +302,66 @@ on the rebuilt binary exit 0, 13 of 13 golden tensors byte for byte, the
 reports identical to those before the revisions apart from the recorded
 commit line. The workspace suite was not rerun for the revisions; that is
 left to the final acceptance checks.
+
+**The corpus alone keeps the provenance (2026-12-17, local cleanup,
+uncommitted).** The corpus repinned to `3ef447c1591ba60eec887eed10c4929e03554a04`
+("corpus: keep only delta provenance evidence") made its provenance artifact
+delta-only and put the binding of the executable Rule 2A contract into the
+runtime manifest (`momentum.record`: `call_realizations.json`, its schema and
+its SHA-256). This change removes the vendored provenance artifact from the
+harness entirely: the seed package vendors exactly four corpus files (the
+runtime manifest, the golden fixture, `call_realizations.json`, the
+generator contract), synced mechanically by `zqcbench_seed_sync.py --update`,
+whose update now also drops the pin of a file outside the set (the README
+and `vendored.rs` name four files; `SeedError::Provenance` is gone).
+
+- The record is checked through the runtime manifest alone:
+  `SeedManifest::check_record` holds `call_realizations.json` to
+  `momentum.record` (the digest and the schema of the binding, the binding
+  names the vendored file), refuses a record that did not pass or states
+  another schema (`Record::parse`), checks the record's reference mesh, its
+  k-point count and Gamma point against the manifest's mesh and its pinned
+  kconserv digest against what the mesh gives, and requires the realized and
+  plan-only row sets to be the manifest's, with every realized CCSD/(T) row
+  counted by the record's own call table. Negative tests bind altered
+  records under their own digest and refuse them on the mesh, on the
+  realized set and on the stated set, and refuse altered bindings (digest,
+  schema, file, an upper-case digest, a missing binding).
+- `seed-accept` is not an empty shell: it still reproduces the 13 golden
+  tensors byte for byte, states the manifest's accepted counts (70 rows, 121
+  tensors, 12 realized, 2 plan only), the scope-floats and row-integers
+  digests, the generator contract's parse and id, the derived kconserv
+  digest of the reference mesh, and the record against the binding. It
+  reads no provenance, and the environment line says the recorded operands
+  are external evidence without naming their counts.
+- The run/verify/seed-gen data path and reports read the runtime manifest,
+  the golden fixture, the bound record and the contract, and nothing else:
+  `Evidence` and the per-call `provenance` field are gone; a call is named
+  `corpus/case`, or `corpus/case@q=0`-style metadata for a realized row's
+  call, from the runtime manifest alone (family identity stays
+  `corpus/case`); the verify registry is `row | tier | A+B+C | sel | here`;
+  the run notes carry `call=`, `source=` and the away-from-reference mark
+  but no scope; `seed-gen` no longer prints or writes a scope column. The
+  corpus records for each row whether its scope tables were measured or
+  declared; the harness prints none of those labels and generates every row
+  the same way.
+
+Checks (all through local Slurm, sequential): `zqcbench_seed_sync.py
+--check` against the corpus checkout and its 10 unit tests; `git diff
+--check`; `cargo fmt --all -- --check`, `cargo clippy -p tcontract-bench
+--all-targets --features tblis -- -D warnings`, `RUSTDOCFLAGS=-D warnings
+cargo doc -p tcontract-bench --features tblis --no-deps` and `cargo test -p
+tcontract-bench --features tblis` (165 tests across targets) clean; `cargo
+test --release -p tcontract-bench --lib seed::` with the fresh
+`zqc-delta-reference-vectors.json` and the captured old kconserv tables, 72
+passed; `seed-accept --threads 1` and `--threads 4` exit 0, 13 of 13 golden
+tensors byte for byte, the record accepted through the binding; the
+standard capped verify at 1T and 4T (`--rows plan,tblis --dtype c64,f64
+--n 1 --batch 1 --max-gib 2`) exits 3 as expected, 34 calls, 76 engine
+arms, 0 disagreements, 29 selected calls not run above the cap, 252 census
+rows each (68 ok, 184 skipped); a representative standard `run` on
+`exchange.matrix`, `response.static` and `screened.left` at 1T and 4T exits
+0, 12 census rows each (6 ok c64 engine rows, 6 skipped f64 cells), bare
+row names in the census and no retired-site tag anywhere. The workspace
+suite is not part of this phase (no shared runner code changed). The pin
+moves only with main's review and commit.

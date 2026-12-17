@@ -53,7 +53,12 @@
    3,
    3
   ],
-  "gamma_index": 0
+  "gamma_index": 0,
+  "record": {
+   "file": "call_realizations.json",
+   "schema": "zqcbench-call-realizations/2",
+   "sha256": "48f5239236cb3e3c916e5b6c9eafdf77b691fa795e7d75be6fa211de46d5e103"
+  }
  },
  "tensors": {
   "periodic:p3c": {

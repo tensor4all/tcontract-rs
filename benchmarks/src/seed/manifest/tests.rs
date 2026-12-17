@@ -2,7 +2,6 @@
 //! altered from it.
 
 use super::*;
-use crate::seed::provenance::Provenance;
 use crate::seed::sha256::sha256;
 
 const TENSOR: &str = "periodic:c_occ@k0";
@@ -161,38 +160,26 @@ fn the_vendored_manifest_is_the_accepted_one() {
     assert_eq!(manifest.tensors.len(), 121);
 }
 
-/// Every row's numbers, derived from its equation, domains and extents, are
-/// the selection's: the provenance artifact holds the selection's.
+/// Every row's numbers are derived from its equation, domains and extents,
+/// and their digest is the accepted one; the peak counts the output's
+/// storage twice.
 #[test]
-fn the_derived_numbers_are_the_selection_s() {
+fn the_derived_numbers_are_the_accepted_ones() {
     let manifest = SeedManifest::vendored().expect("the vendored manifest");
-    let provenance = Provenance::vendored(&manifest).expect("the vendored provenance");
-    provenance
-        .check_accepted(&manifest)
-        .expect("every number equal");
+    assert_eq!(
+        manifest.row_integers_sha256(),
+        "1878270a6618c97fd83a623fe796ffdb0d5fc9d7c4ed3fdede7634e7159a1513",
+        "every derived integer, rows in order"
+    );
     for row in &manifest.rows {
-        let record = provenance.row(&row.name()).expect("a row");
-        assert_eq!(
-            row.footprint_bytes,
-            record.footprint_bytes,
-            "{}",
-            row.name()
-        );
-        assert_eq!(row.peak_bytes, record.peak_bytes, "{}", row.name());
-        assert_eq!(
-            [row.gemm.m, row.gemm.n, row.gemm.k, row.gemm.batch],
-            [
-                record.gemm.m,
-                record.gemm.n,
-                record.gemm.k,
-                record.gemm.batch
-            ],
-            "{}",
-            row.name()
-        );
         // The peak counts the output's storage twice; the sides multiply to
         // the multiply-add count where no label is summed inside an operand.
-        assert_eq!(row.peak_bytes, row.footprint_bytes + row.operand_bytes[2]);
+        assert_eq!(
+            row.peak_bytes,
+            row.footprint_bytes + row.operand_bytes[2],
+            "{}",
+            row.name()
+        );
     }
     // A scalar output is one element: 16 bytes.
     let trace = manifest
@@ -656,4 +643,149 @@ fn a_consistent_manifest_parses_before_its_counts_are_looked_at() {
         .expect_err("not the accepted counts");
     assert!(error.contains("rows: 1, not 70"), "{error}");
     assert!(!error.contains("tensors: 121, not 121"), "{error}");
+}
+
+/// The manifest binds the vendored record; every piece of the binding is
+/// checked, and a binding altered on any of them refuses the record.
+#[test]
+fn the_manifest_binds_the_vendored_record() {
+    let manifest = SeedManifest::vendored().expect("the vendored manifest");
+    manifest
+        .check_record(vendored::RECORD)
+        .expect("the vendored record is the bound one");
+    assert_eq!(manifest.momentum.record.file, vendored::RECORD_FILE);
+    assert_eq!(manifest.momentum.record.schema, crate::seed::record::SCHEMA);
+    let (_, record_pin) = vendored::pins()
+        .into_iter()
+        .find(|(file, _)| *file == vendored::RECORD_FILE)
+        .expect("the record is pinned");
+    assert_eq!(manifest.momentum.record.sha256, record_pin);
+
+    // A binding that names the record's bytes, altered: refused on the
+    // digest.
+    let text = altered(|json| json["momentum"]["record"]["sha256"] = "0".repeat(64).into());
+    let other = SeedManifest::parse(&text).expect("a consistent manifest");
+    let error = other
+        .check_record(vendored::RECORD)
+        .expect_err("another digest")
+        .to_string();
+    assert!(error.contains("the record hashes to"), "{error}");
+
+    // A binding of another schema: the record is read and refused.
+    let text = altered(|json| {
+        json["momentum"]["record"]["schema"] = "zqcbench-call-realizations/1".into()
+    });
+    let other = SeedManifest::parse(&text).expect("a consistent manifest");
+    let error = other
+        .check_record(vendored::RECORD)
+        .expect_err("another schema")
+        .to_string();
+    assert!(
+        error.contains("its schema is zqcbench-call-realizations/2, not"),
+        "{error}"
+    );
+
+    // A binding that names another file: refused before anything is read.
+    let text = altered(|json| json["momentum"]["record"]["file"] = "elsewhere.json".into());
+    let other = SeedManifest::parse(&text).expect("a consistent manifest");
+    let error = other
+        .check_record(vendored::RECORD)
+        .expect_err("another file")
+        .to_string();
+    assert!(
+        error.contains("names \"elsewhere.json\", not the vendored"),
+        "{error}"
+    );
+
+    // A binding whose digest is not written the way digests are written: the
+    // manifest is refused.
+    let upper = hex(&sha256(vendored::RECORD.as_bytes())).to_uppercase();
+    refused(
+        "an upper-case digest",
+        "not a 64-digit lowercase digest",
+        |json| json["momentum"]["record"]["sha256"] = upper.into(),
+    );
+    // A manifest without the binding at all is not read.
+    let text = altered(|json| {
+        json["momentum"]
+            .as_object_mut()
+            .expect("the momentum")
+            .remove("record");
+    });
+    assert!(SeedManifest::parse(&text).is_err());
+}
+
+/// A record altered in its mesh or its rows, bound under its own digest, is
+/// refused against the manifest's mesh and rows.
+#[test]
+fn an_altered_record_is_refused_against_the_manifest() {
+    let bound = |text: &str| {
+        altered(|json| {
+            json["momentum"]["record"]["sha256"] = hex(&sha256(text.as_bytes())).into();
+        })
+    };
+    // The record pins another table digest: bound under its own digest, it is
+    // read and refused on the mesh.
+    let mut record: serde_json::Value =
+        serde_json::from_str(vendored::RECORD).expect("the record is JSON");
+    record["reference_mesh"]["kconserv_sha256"] = "0".repeat(64).into();
+    let altered_record = record.to_string();
+    let other = SeedManifest::parse(&bound(&altered_record)).expect("a consistent manifest");
+    let error = other
+        .check_record(&altered_record)
+        .expect_err("another table digest")
+        .to_string();
+    assert!(
+        error.contains("it pins kconserv of the reference mesh as"),
+        "{error}"
+    );
+
+    // A record that realizes another set of rows: refused on the manifest's.
+    let mut record: serde_json::Value =
+        serde_json::from_str(vendored::RECORD).expect("the record is JSON");
+    record["realized"]
+        .as_array_mut()
+        .expect("the realized")
+        .pop();
+    let altered_record = record.to_string();
+    let other = SeedManifest::parse(&bound(&altered_record)).expect("a consistent manifest");
+    let error = other
+        .check_record(&altered_record)
+        .expect_err("another realized set")
+        .to_string();
+    assert!(error.contains("it realizes"), "{error}");
+
+    // A record that states another set of plan-only rows: refused the same
+    // way.
+    let mut record: serde_json::Value =
+        serde_json::from_str(vendored::RECORD).expect("the record is JSON");
+    record["plan_only"]
+        .as_array_mut()
+        .expect("the stated")
+        .pop();
+    let altered_record = record.to_string();
+    let other = SeedManifest::parse(&bound(&altered_record)).expect("a consistent manifest");
+    let error = other
+        .check_record(&altered_record)
+        .expect_err("another stated set")
+        .to_string();
+    assert!(error.contains("it states"), "{error}");
+
+    // A manifest whose mesh is another consistent one of the same size: the
+    // record's reference mesh is not the manifest's, and neither digest
+    // agrees.
+    let text = altered(|json| json["momentum"]["mesh"] = serde_json::json!([27, 1, 1]));
+    let other = SeedManifest::parse(&text).expect("a consistent manifest");
+    let error = other
+        .check_record(vendored::RECORD)
+        .expect_err("another mesh")
+        .to_string();
+    assert!(
+        error.contains("its reference mesh is not the manifest's"),
+        "{error}"
+    );
+    assert!(
+        error.contains("it pins kconserv of the reference mesh as"),
+        "{error}"
+    );
 }

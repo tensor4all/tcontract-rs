@@ -17,13 +17,16 @@
 //! operand bytes, footprint, peak and GEMM sides are derived here from its
 //! equation, index domains and system extents ([`derive()`]) as the corpus's
 //! `derive.py` derives them and checks them against the selection.  The
-//! evidence -- scope provenance, recordings, canonical-call choices, the
-//! selection's numbers, anchors -- is the provenance artifact
-//! ([`crate::seed::provenance`]), which a run reads for its reports only.
+//! evidence -- scope provenance, recordings, canonical-call choices, anchors
+//! -- stays in the corpus repository; a run needs none of it.
 //!
 //! [`SeedManifest::parse`] accepts a manifest when it is consistent with
 //! itself, check for check as the package's builder does;
 //! [`SeedManifest::check_accepted`] adds the counts of the accepted manifest.
+//! The manifest binds the executable Rule 2A contract to the record it was
+//! accepted by: `momentum.record` names the record's file, schema and
+//! SHA-256, and [`SeedManifest::check_record`] holds `call_realizations.json`
+//! to that binding and to the manifest's mesh and rows.
 //! [`SeedManifest::plan`] resolves a call of a row into the tensors and
 //! extents an engine runs, or says why it cannot; for a realized row the
 //! operands are what its reads build at the reference extents.
@@ -34,8 +37,9 @@ use serde::Deserialize;
 
 use crate::seed::generator::DType;
 use crate::seed::momentum::Mesh;
+use crate::seed::record::Record;
 use crate::seed::scope::{scope_floats_sha256, ScopeSpec, ScopeTable};
-use crate::seed::sha256::{hex, Sha256};
+use crate::seed::sha256::{hex, sha256, Sha256};
 use crate::seed::{vendored, SeedError};
 
 /// The schema line of a seed manifest.
@@ -49,6 +53,15 @@ pub const REFERENCE_KCONSERV_SHA256: &str =
 
 /// The index domain of a momentum axis.
 const MOMENTUM: &str = "nk";
+
+/// Whether `text` is a SHA-256 digest as the artifacts write one: 64
+/// lowercase hexadecimal digits.
+fn is_sha256(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+}
 
 /// A seed manifest, checked.
 #[derive(Debug)]
@@ -71,6 +84,23 @@ pub struct Momentum {
     pub mesh: Mesh,
     /// The index of the Gamma point: 0, as every realization writes it.
     pub gamma_index: usize,
+    /// The binding of the executable Rule 2A contract to the record it was
+    /// accepted by: the record's file, schema and SHA-256
+    /// ([`SeedManifest::check_record`]).  Not general provenance: a run that
+    /// realizes a call may check its record, and nothing else of the evidence
+    /// is needed to run.
+    pub record: RecordBinding,
+}
+
+/// What `momentum.record` states of the call realizations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordBinding {
+    /// The file the record is vendored as (`call_realizations.json`).
+    pub file: String,
+    /// The schema the record states.
+    pub schema: String,
+    /// The SHA-256 of the record's bytes.
+    pub sha256: String,
 }
 
 impl Momentum {
@@ -664,6 +694,20 @@ impl SeedManifest {
                 ));
             }
         }
+        let binding = RecordBinding {
+            file: momentum.record.file.clone(),
+            schema: momentum.record.schema.clone(),
+            sha256: momentum.record.sha256.clone(),
+        };
+        if binding.file.is_empty() || binding.schema.is_empty() {
+            momentum_problems.push("momentum.record names no file or schema".to_string());
+        }
+        if !is_sha256(&binding.sha256) {
+            momentum_problems.push(format!(
+                "momentum.record.sha256 is {:?}, not a 64-digit lowercase digest",
+                binding.sha256
+            ));
+        }
         problems.extend(momentum_problems.iter().cloned());
 
         let mut tensors: BTreeMap<String, Tensor> = BTreeMap::new();
@@ -905,6 +949,7 @@ impl SeedManifest {
                     domain: momentum.domain,
                     mesh: mesh.expect("a mesh, checked above"),
                     gamma_index: momentum.gamma_index,
+                    record: binding,
                 },
             })
         } else {
@@ -921,6 +966,122 @@ impl SeedManifest {
         Ok(manifest)
     }
 
+    /// Whether `text` is the record the manifest's `momentum.record` binds,
+    /// and the record the manifest's mesh and rows name: it is the bytes of
+    /// the digest the binding names, of the schema the binding names;
+    /// [`Record::parse`] reads it only if it passed; its reference mesh is
+    /// the manifest's, with the manifest's k-point count and Gamma point, and
+    /// its pinned kconserv digest is what the mesh gives; and it realizes and
+    /// states exactly the manifest's rows, every realized row of the two CCSD
+    /// corpora counted by the record's own call table.  The record, on
+    /// success.
+    ///
+    /// # Errors
+    ///
+    /// A word of what the binding or the record contradicts.
+    pub fn check_record(&self, text: &str) -> Result<Record, String> {
+        let binding = &self.momentum.record;
+        let prefix = |problem: String| format!("momentum.record {}: {problem}", binding.file);
+        if binding.file != vendored::RECORD_FILE {
+            return Err(prefix(format!(
+                "names {:?}, not the vendored {:?}",
+                binding.file,
+                vendored::RECORD_FILE
+            )));
+        }
+        let digest = hex(&sha256(text.as_bytes()));
+        if digest != binding.sha256 {
+            return Err(prefix(format!(
+                "the record hashes to {digest}, not {}",
+                binding.sha256
+            )));
+        }
+        let record = Record::parse(text).map_err(|error| prefix(error.to_string()))?;
+        let momentum = &self.momentum;
+        // The table the mesh gives, hashed: the record pins it, the manifest
+        // derives it.  A mesh whose table cannot be enumerated checks nothing.
+        let kconserv = match momentum.mesh.digest() {
+            Ok(kconserv) => kconserv,
+            Err(error) => return Err(prefix(format!("the manifest's mesh {error}"))),
+        };
+        let problems: Vec<String> = [
+            (record.schema != binding.schema)
+                .then(|| format!("its schema is {}, not {}", record.schema, binding.schema)),
+            (record.reference_mesh.mesh != momentum.mesh.as_slice()
+                || record.reference_mesh.nk != momentum.nk()
+                || record.reference_mesh.gamma_index != momentum.gamma_index)
+                .then(|| "its reference mesh is not the manifest's".to_string()),
+            (record.reference_mesh.kconserv_sha256 != kconserv).then(|| {
+                format!(
+                    "it pins kconserv of the reference mesh as {}, where the mesh gives \
+                     {kconserv}",
+                    record.reference_mesh.kconserv_sha256
+                )
+            }),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if !problems.is_empty() {
+            return Err(prefix(problems.join("; ")));
+        }
+        // As sets: the record lists the rows by name, the manifest in the
+        // registry's order.
+        let sorted = |mut names: Vec<String>| {
+            names.sort();
+            names
+        };
+        let with_status = |status: &'static str| {
+            sorted(
+                self.rows
+                    .iter()
+                    .filter(|row| row.realization.as_ref().is_some_and(|r| r.name() == status))
+                    .map(|row| row.name())
+                    .collect(),
+            )
+        };
+        let mut problems = Vec::new();
+        let realized = with_status("realized");
+        if realized != sorted(record.realized.clone()) {
+            problems.push(format!(
+                "it realizes {:?}, the manifest {:?}",
+                record.realized, realized
+            ));
+        }
+        let stated = with_status("plan_only");
+        let record_stated: Vec<String> =
+            sorted(record.plan_only.iter().map(|row| row.row.clone()).collect());
+        if stated != record_stated {
+            problems.push(format!(
+                "it states {:?}, the manifest {:?}",
+                record_stated, stated
+            ));
+        }
+        // The route's outer-call counts are the record's own words: the
+        // manifest asks only that every realized row of the two CCSD corpora
+        // is counted by them.
+        for row in self.rows.iter().filter(|row| {
+            row.realization
+                .as_ref()
+                .is_some_and(|r| r.name() == "realized")
+        }) {
+            let name = row.name();
+            let (corpus, case) = name.split_once('/').expect("`corpus/case`");
+            let counted = match corpus {
+                "pbc_rccsd_corpus" => record.calls.ccsd.get(case),
+                "pbc_rccsd_t_corpus" => record.calls.triples.get(case),
+                _ => continue,
+            };
+            if counted.is_none() {
+                problems.push(format!("its call table does not count {corpus}/{case}"));
+            }
+        }
+        match problems.is_empty() {
+            true => Ok(record),
+            false => Err(prefix(problems.join("\n"))),
+        }
+    }
+
     /// SHA-256 over the bits of every scope-table number the generator
     /// reads, tensors in id order
     /// ([`crate::seed::scope::scope_floats_sha256`]).  It pins what the
@@ -933,8 +1094,9 @@ impl SeedManifest {
     /// SHA-256 over the integers of every row, rows in order: the footprint,
     /// the peak, the bytes of A, B and C, `m`, `n`, `k`, `batch` and the
     /// tier, each as a little-endian `u64`.  Every number is derived here
-    /// from the row's equation, domains and extents; the digest pins what the
-    /// derivation gave, against the selection's numbers in the provenance.
+    /// from the row's equation, domains and extents; the digest pins the
+    /// derived integer values, which the corpus's builder checks against the
+    /// selection (`corpus/selection/selection.csv`).
     pub fn row_integers_sha256(&self) -> String {
         let mut hash = Sha256::new();
         for row in &self.rows {
@@ -1688,6 +1850,15 @@ struct RawMomentum {
     nk: usize,
     mesh: Vec<usize>,
     gamma_index: usize,
+    record: RawRecordBinding,
+}
+
+/// What `momentum.record` states, as the manifest writes it.
+#[derive(Debug, Deserialize)]
+struct RawRecordBinding {
+    file: String,
+    schema: String,
+    sha256: String,
 }
 
 #[derive(Deserialize)]

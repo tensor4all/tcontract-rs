@@ -1,13 +1,14 @@
 //! The seed package's files, vendored verbatim.
 //!
-//! [`SEED_DIR`] holds byte-for-byte copies of five files of the corpus
+//! [`SEED_DIR`] holds byte-for-byte copies of four files of the corpus
 //! repository at one recorded commit: the runtime manifest, the golden
-//! fixture, the call realizations, the generator contract and the provenance
-//! artifact (the anchor bundle is not among them: it is external evidence and
-//! stays outside git).  The directory's README is the single record of that
-//! commit and of each file's SHA-256; [`pins`] reads it, so no hash or
-//! commit is repeated in code.  `benchmarks/scripts/zqcbench_seed_sync.py`
-//! checks a corpus checkout against the README and refreshes the copies.
+//! fixture, the call realizations and the generator contract (the anchor
+//! bundle and the provenance evidence are not among them: they are external
+//! evidence the corpus repository owns, and stay outside git).  The
+//! directory's README is the single record of that commit and of each file's
+//! SHA-256; [`pins`] reads it, so no hash or commit is repeated in code.
+//! `benchmarks/scripts/zqcbench_seed_sync.py` checks a corpus checkout
+//! against the README and refreshes the copies.
 //!
 //! Nothing edits the files or rewrites their values by hand: a change to
 //! the seed package is a new commit there and a refreshed copy here.
@@ -30,30 +31,28 @@ pub const GOLDEN: &str = include_str!("../../benchmarks/zqcbench/seed/golden_gen
 /// `call_realizations.json`: what running the application's own routes said
 /// of the realizations of the periodic CCSD and (T) rows -- the checks, the
 /// reference mesh and the digest of the k-point table derived from it, and a
-/// fixture of parents and calls.
+/// fixture of parents and calls.  The manifest's `momentum.record` binds the
+/// bytes: their schema and SHA-256.
 pub const RECORD: &str = include_str!("../../benchmarks/zqcbench/seed/call_realizations.json");
+
+/// The file `call_realizations.json` is vendored as, which the manifest's
+/// `momentum.record` names.
+pub const RECORD_FILE: &str = "call_realizations.json";
 
 /// `generator_contract.json`: the generator's normative constants -- the
 /// quantile levels, the denormal floor, the Philox constants, the stream
 /// label and the generator's id.
 pub const CONTRACT: &str = include_str!("../../benchmarks/zqcbench/seed/generator_contract.json");
 
-/// `zqcbench_seed_provenance.json`: the evidence -- policies, recordings,
-/// scope provenance, canonical-call choices, selection numbers and coverage;
-/// it names the runtime manifest's SHA-256.
-pub const PROVENANCE: &str =
-    include_str!("../../benchmarks/zqcbench/seed/zqcbench_seed_provenance.json");
-
 /// The README of the vendored directory.
 pub const README: &str = include_str!("../../benchmarks/zqcbench/seed/README.md");
 
 /// The vendored files by name.
-const CONTENTS: [(&str, &str); 5] = [
+const CONTENTS: [(&str, &str); 4] = [
     ("zqcbench_seed_manifest.json", MANIFEST),
+    (RECORD_FILE, RECORD),
     ("golden_generator.json", GOLDEN),
-    ("call_realizations.json", RECORD),
     ("generator_contract.json", CONTRACT),
-    ("zqcbench_seed_provenance.json", PROVENANCE),
 ];
 
 /// The `sha256  file` lines of a README, in its order.

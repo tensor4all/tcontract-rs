@@ -1,28 +1,22 @@
-//! The vendored record: it is the one the provenance artifact names, and one
-//! that did not pass is not read.
+//! The vendored record: it is the one the manifest's `momentum.record`
+//! binds, and one that did not pass is not read.
 
 use super::*;
 use crate::seed::manifest::SeedManifest;
 use crate::seed::momentum::{Mesh, REFERENCE};
-use crate::seed::provenance::Provenance;
-use crate::seed::sha256::{hex, sha256};
 
 #[test]
-fn the_vendored_record_is_the_provenance_s() {
+fn the_vendored_record_is_the_manifest_s() {
     let manifest = SeedManifest::vendored().expect("the vendored manifest");
-    let provenance = Provenance::vendored(&manifest).expect("the vendored provenance");
-    provenance
-        .check_record(crate::seed::vendored::RECORD, &manifest)
-        .expect("the artifact's record");
-    let record = Record::vendored().expect("the vendored record");
-    let stated = &provenance.momentum.provenance;
+    let record = manifest
+        .check_record(crate::seed::vendored::RECORD)
+        .expect("the bound record");
     assert_eq!(record.schema, SCHEMA);
-    assert_eq!(stated.schema, SCHEMA);
+    assert_eq!(record.schema, manifest.momentum.record.schema);
     assert_eq!(
         record.fork.commit,
         "04c3ef9ef75f0252047b9c2945c3cbdfedfea8f3"
     );
-    assert_eq!(stated.fork_commit, record.fork.commit);
     assert_eq!(record.pyscf, "2.14.0");
     assert_eq!((record.realized.len(), record.plan_only.len()), (12, 2));
     assert_eq!(
@@ -132,49 +126,14 @@ fn a_fixture_mesh_of_another_size_is_refused() {
 }
 
 #[test]
-fn the_provenance_refuses_another_record() {
+fn the_binding_refuses_another_record() {
     let manifest = SeedManifest::vendored().expect("the vendored manifest");
-    let provenance = Provenance::vendored(&manifest).expect("the vendored provenance");
-    let text = crate::seed::vendored::RECORD;
-    // Another byte: another record.
-    let altered = text.replace("\"passed\": true", "\"passed\": true ");
-    assert_ne!(altered, text);
-    let error = provenance
-        .check_record(&altered, &manifest)
+    // Another byte: another record, whatever its words.
+    let altered = crate::seed::vendored::RECORD.replace("\"passed\": true", "\"passed\": true ");
+    assert_ne!(altered, crate::seed::vendored::RECORD);
+    let error = manifest
+        .check_record(&altered)
         .expect_err("another digest")
         .to_string();
     assert!(error.contains("the record hashes to"), "{error}");
-    // The record's digest, as stated for another commit of the routes.
-    let mut json: serde_json::Value =
-        serde_json::from_str(crate::seed::vendored::PROVENANCE).expect("the artifact is JSON");
-    json["momentum"]["provenance"]["fork_commit"] =
-        "0000000000000000000000000000000000000000".into();
-    let other = Provenance::parse(&json.to_string()).expect("the artifact is consistent");
-    let error = other
-        .check_record(crate::seed::vendored::RECORD, &manifest)
-        .expect_err("another commit of the routes")
-        .to_string();
-    assert!(error.contains("it ran the routes at commit"), "{error}");
-    // A record that pins another table digest: the artifact is given its
-    // digest, so the record is read and then refused on the mesh.
-    let mut json: serde_json::Value = serde_json::from_str(text).expect("JSON");
-    json["reference_mesh"]["kconserv_sha256"] = hex(&sha256(b"another table")).into();
-    let altered = json.to_string();
-    let mut artifact: serde_json::Value =
-        serde_json::from_str(crate::seed::vendored::PROVENANCE).expect("JSON");
-    artifact["momentum"]["provenance"]["sha256"] = hex(&sha256(altered.as_bytes())).into();
-    let other = Provenance::parse(&artifact.to_string()).expect("the artifact is consistent");
-    let error = other
-        .check_record(&altered, &manifest)
-        .expect_err("another table digest")
-        .to_string();
-    assert!(
-        error.contains("it pins kconserv of the reference mesh as"),
-        "{error}"
-    );
-    let _ = vendored_text();
-}
-
-fn vendored_text() -> &'static str {
-    crate::seed::vendored::RECORD
 }

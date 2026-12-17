@@ -21,8 +21,8 @@
 //!
 //! [`Record::parse`] reads a record and refuses one that did not pass.
 //! [`Record::vendored`] reads the one vendored with the manifest; the
-//! provenance artifact names its digest
-//! ([`crate::seed::provenance::Provenance::check_record`]).
+//! manifest's `momentum.record` names its schema and SHA-256
+//! ([`crate::seed::manifest::SeedManifest::check_record`]).
 
 use std::collections::BTreeMap;
 

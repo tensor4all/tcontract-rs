@@ -16,12 +16,14 @@
 //! `1b629338cff4605285800198a741fe6bcccf42cf` (Ning-Yuan Chen), and are
 //! therefore a derived work of that package.  The source repository
 //! is MIT-licensed (copyright Ning-Yuan Chen); `docs/provenance.md` records
-//! this.  [`manifest`], [`golden`], [`record`], [`contract`] and
-//! [`provenance`] read the package's runtime manifest, golden fixture, call
-//! realizations, generator contract and provenance artifact, vendored
-//! verbatim under `benchmarks/benchmarks/zqcbench/seed/`, where a README
-//! names the commit and the SHA-256 of each file.  [`momentum`] derives
-//! kconserv from the mesh; [`sha256`] is written from FIPS 180-4.
+//! this.  [`manifest`], [`golden`], [`record`] and [`contract`] read the
+//! package's runtime manifest, golden fixture, call realizations and
+//! generator contract, vendored verbatim under
+//! `benchmarks/benchmarks/zqcbench/seed/`, where a README names the commit
+//! and the SHA-256 of each file; the corpus keeps the provenance evidence,
+//! and the harness vendors none of it -- the manifest's own `momentum.record`
+//! binds the record ([`manifest`]).  [`momentum`] derives kconserv from the
+//! mesh; [`sha256`] is written from FIPS 180-4.
 //!
 //! Float rules the port keeps, because a last-bit difference would make the
 //! "same" seed a different tensor: no fused multiply-add (the source's
@@ -36,7 +38,6 @@ pub mod golden;
 pub mod manifest;
 pub mod momentum;
 pub mod philox;
-pub mod provenance;
 pub mod realize;
 pub mod record;
 pub mod scope;
@@ -53,14 +54,11 @@ pub enum SeedError {
     /// self-check.
     #[error("generator: {0}")]
     Generate(String),
-    /// A seed manifest that is missing, altered or inconsistent.
+    /// A seed manifest that is missing, altered or inconsistent, or a
+    /// record its `momentum.record` does not bind.
     #[error("seed manifest: {0}")]
     Manifest(String),
     /// A golden fixture that is missing, altered or inconsistent.
     #[error("golden fixture: {0}")]
     Golden(String),
-    /// A provenance artifact that is missing, altered or not the evidence
-    /// of the vendored runtime manifest.
-    #[error("seed provenance: {0}")]
-    Provenance(String),
 }

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Check or refresh the vendored ZQCBench seed package against its corpus repository.
 
-`benchmarks/benchmarks/zqcbench/seed/` holds verbatim copies of five files of
+`benchmarks/benchmarks/zqcbench/seed/` holds verbatim copies of four files of
 the corpus repository (tcontract-qcbench): the runtime manifest, the golden
-fixture, the call realizations, the generator contract and the provenance
-artifact; its README records the source commit and the SHA-256 of each file.
-This script keeps them in step mechanically:
+fixture, the call realizations and the generator contract; its README records
+the source commit and the SHA-256 of each file. The corpus keeps the
+provenance evidence; the harness vendors none of it. This script keeps the
+copies in step mechanically:
 
     zqcbench_seed_sync.py --check                  # vendored files == README pins
                                                    # == the bytes of the pinned commit
@@ -34,7 +35,6 @@ FILES = (
     "golden_generator.json",
     "call_realizations.json",
     "generator_contract.json",
-    "zqcbench_seed_provenance.json",
 )
 SOURCE_DIR = "corpus/seed_generator"
 REPO = Path(__file__).resolve().parents[2]
@@ -131,8 +131,9 @@ def update(seed_dir: Path, corpus: Path, commit: str) -> None:
     """Copy the files from `commit` and rewrite the README's commit and pins.
 
     A file the README does not pin yet is pinned after the last pinned line;
-    a README that pins none is refused, since where the pins belong is then
-    not this script's to say.
+    a pin of a file the harness no longer vendors is removed (the corpus
+    owns the provenance evidence); a README that pins none is refused, since
+    where the pins belong is then not this script's to say.
     """
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise Failure("--commit takes a full 40-digit commit id")
@@ -147,6 +148,8 @@ def update(seed_dir: Path, corpus: Path, commit: str) -> None:
         if sep and name in blobs and DIGEST.fullmatch(digest):
             pinned_at = len(lines)
             line = "%s  %s" % (hashlib.sha256(blobs[name]).hexdigest(), name)
+        elif sep and DIGEST.fullmatch(digest):
+            continue  # a pin of a file outside FILES: stale, dropped
         else:
             line = COMMIT_LINE.sub("at commit `%s`" % commit, line)
         lines.append(line)

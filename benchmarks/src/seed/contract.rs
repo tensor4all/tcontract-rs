@@ -9,7 +9,7 @@
 //! [`scope`](crate::seed::scope) read them here, and their tests check the
 //! implementation against the published known-answer vectors, which is an
 //! oracle for the values and not a second copy of them.  The citation and
-//! the prose that go with the constants are in the provenance artifact, not
+//! the prose that go with the constants are the corpus repository's, not
 //! here.
 
 use std::sync::OnceLock;

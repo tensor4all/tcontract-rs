@@ -26,7 +26,7 @@ fn the_vendored_files_are_the_pinned_ones() {
         [
             (
                 "zqcbench_seed_manifest.json",
-                "ec3d59b702b35bd8609881ae5daf1ebe22dc4ae66a320256971d5cbdafd0e48b"
+                "f8d3538622a9fdb21a5e921b91061a57b71057dfee955de7b7acb271312e5d34"
             ),
             (
                 "golden_generator.json",
@@ -40,16 +40,12 @@ fn the_vendored_files_are_the_pinned_ones() {
                 "generator_contract.json",
                 "3d9d861ff65fc62e5d4c5dbe1d04b46b7addb873165b821f4abd97b7c34caa8d"
             ),
-            (
-                "zqcbench_seed_provenance.json",
-                "0de7c0bbbe42f08731582277b7dd5a64b2bf0ce388f0d93a48fc481fafc092fa"
-            ),
         ]
     );
     // The record is the one the manifest names.
     let (_, record) = pins()
         .into_iter()
-        .find(|(file, _)| *file == "call_realizations.json")
+        .find(|(file, _)| *file == RECORD_FILE)
         .expect("the record is pinned");
     assert_eq!(record, hex(&sha256(RECORD.as_bytes())));
     // The source commit is the README's record alone (the files' pins are

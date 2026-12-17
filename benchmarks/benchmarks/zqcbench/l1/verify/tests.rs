@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 
 use num_complex::Complex;
 use tcontract_bench::seed::manifest::{Realization, SeedManifest};
-use tcontract_bench::seed::provenance::Provenance;
 use tcontract_bench::seed::record::Record;
 use tcontract_exec::Exec;
 
@@ -58,8 +57,6 @@ fn seeded() -> call::Call<Complex<f64>> {
     let plan = manifest
         .plan(index)
         .expect("a row that plans at the reference extents");
-    let provenance = Provenance::vendored(&manifest).expect("the vendored provenance");
-    let evidence = call::Evidence::of(row, &provenance, &[]);
     let made = with_exec(|exec| {
         call::seeded::<Complex<f64>>(
             &manifest,
@@ -69,7 +66,7 @@ fn seeded() -> call::Call<Complex<f64>> {
             &[],
             exec,
             None,
-            &evidence,
+            &call::call_name(row, &[]),
         )
     })
     .and_then(|call| with_exec(|exec| call.with_rounding_bound(exec)));

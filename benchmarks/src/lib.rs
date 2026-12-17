@@ -7,7 +7,8 @@
 //!
 //! [`seed`] is the ZQCBench seed generator, a port of the corpus package's
 //! normative generator, with the readers of its manifest, golden fixture,
-//! record, generator contract and provenance artifact.
+//! record and generator contract.  The corpus keeps the provenance evidence;
+//! the harness vendors none of it.
 pub mod corpus;
 pub mod partition;
 pub mod seed;

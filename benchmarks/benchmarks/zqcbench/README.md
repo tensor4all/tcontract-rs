@@ -36,12 +36,12 @@ Every row runs on **seeded tensors**: generated at the manifest's reference
 extents by `tcontract_bench::seed` (`benchmarks/src/seed/`) from the row's scope
 tables, the generator contract's constants and the base seed. The operands the
 application recorded are external statistical evidence the corpus repository
-keeps (an anchor bundle outside git); this harness does not load them. What it
-says about them — a row's scope provenance (`measured_reference` or `declared`),
-its recording status, its recorded site tag, how many calls the route makes of it
-— it reads from the vendored provenance artifact, `seed/zqcbench_seed_provenance.json`,
-for its reports only. `seed-accept` checks that artifact against the manifest and
-against the record of the realizations.
+keeps (an anchor bundle outside git), and the evidence behind the corpus's rows
+— scope provenance, recording status, canonical calls, selection numbers —
+stays there too: this harness reads the runtime manifest, the golden fixture,
+the record the manifest's `momentum.record` binds, and the generator contract,
+and nothing else of the corpus. `momentum.record` names that record's file,
+schema and SHA-256; `seed-accept` holds the vendored record to the binding.
 
 All rows construct the same `Sized` problem and use the same engine runner, so
 `plan` and `tblis` see identical labels, extents and strides. Same-tensor aliases
@@ -62,13 +62,13 @@ reference extents is the timed or verified unit; the application's outer k-point
 loops and conserving tuples are not enumerated as separate cells. A realized
 call has the shapes the route gives it, so `--l2` is refused for it.
 
-The scope label `measured_reference` means every operand tensor was measured at the
-reference extents; `declared` means the table was carried from other extents,
-a related tensor or a side file. Both are generated, but a declared row's operands
-are a declared model, not a measurement at those extents. Output comparison uses
-relative Frobenius tolerance `1e-10`; strongly cancelling contractions may instead
-hold to the documented elementwise rounding allowance, and the report says which
-rule held.
+The corpus records for every row whether its scope tables were measured at the
+reference extents (`measured_reference`) or carried from other extents, a
+related tensor or a side file (`declared`). The harness prints none of those
+labels: it generates every row the same way from its tables. Output comparison
+uses relative Frobenius tolerance `1e-10`; strongly cancelling contractions may
+instead hold to the documented elementwise rounding allowance, and the report
+says which rule held.
 
 ## Standard options
 
@@ -100,8 +100,10 @@ exactly-real scope runs end to end in `f64`.
 
 - `seed-accept` checks all 13 golden tensors byte for byte, the manifest's
   accepted counts and digests (including the kconserv digest of the reference
-  mesh), and the provenance artifact against the manifest and the record of the
-  realizations. It needs no external file.
+  mesh), the generator contract's parse and id, and the record of the
+  realizations against the manifest's `momentum.record` binding (its file,
+  schema, SHA-256, reference mesh, kconserv digest and realized/stated row
+  sets). It needs no external file.
 - `seed-gen` reports one generated tensor's digest, throughput and peak RSS, at
   the reference extents or at `--extents`.
 
@@ -114,9 +116,11 @@ do not cover the schema-2, all-seeded path.
 ## Provenance and remaining work
 
 The seed implementation is a port of `corpus/seed_generator/` at corpus commit
-`8841da21…` (MIT, copyright 2026 Ning-Yuan Chen); see `docs/provenance.md` for
-its license and translation map. Historical notes and measurements are in
-`docs/worklogs/`.
+`3ef447c…` (MIT, copyright 2026 Ning-Yuan Chen). The harness vendors four
+corpus files — the runtime manifest, the golden fixture, the call realizations
+and the generator contract — and none of the provenance evidence, which the
+corpus repository alone owns; see `docs/provenance.md` for the license and the
+translation map. Historical notes and measurements are in `docs/worklogs/`.
 
 The campaign's only active declaration is `benchmarks/suites-v2/zqcbench.yaml`.
 It is generated from the standard `verify` registry and timing-v2 census CSV and

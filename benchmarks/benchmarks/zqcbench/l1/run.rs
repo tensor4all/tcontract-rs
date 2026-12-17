@@ -9,10 +9,9 @@ use std::process::ExitCode;
 use num_complex::Complex;
 use tcontract_bench::seed::generator::SeedElem;
 use tcontract_bench::seed::manifest::{Row, SeedManifest, SitePlan};
-use tcontract_bench::seed::provenance::Provenance;
 use tcontract_exec::Exec;
 
-use super::call::{self, Evidence, L2};
+use super::call::{self, call_name, L2};
 use super::verify;
 use super::{SeedOptions, FAILED, INCOMPLETE};
 use crate::engines::{gflops, BenchElem};
@@ -22,17 +21,12 @@ use crate::report::{Census, Results};
 mod tests;
 
 /// Time one canonical call of every selected row.
-pub fn run(
-    opts: &SeedOptions,
-    manifest: &SeedManifest,
-    provenance: &Provenance,
-    exec: &mut Exec<'_>,
-) -> ExitCode {
+pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> ExitCode {
     let entries = verify::selection(manifest, opts)
         .into_iter()
         .filter(|entry| opts.bench.case_selected(&entry.row, &entry.row))
         .collect::<Vec<_>>();
-    super::print_environment(opts, manifest, provenance);
+    super::print_environment(opts, manifest);
 
     let mut results = Results {
         regime: opts.bench.regime.clone(),
@@ -72,11 +66,11 @@ pub fn run(
             Ok(metadata) => metadata,
             Err(error) => crate::die(&error),
         };
-        let evidence = Evidence::of(row, provenance, &metadata);
+        let name = call_name(row, &metadata);
         let (plan, blocker) = verify::plan_and_blocker(manifest, index, row, opts);
         if let Some(blocker) = &blocker {
             not_run += 1;
-            println!("NOT RUN: {}: {}", evidence.name, blocker.detail());
+            println!("NOT RUN: {}: {}", name, blocker.detail());
             skip_row(&mut census, row, opts, &blocker.detail());
             continue;
         }
@@ -106,7 +100,7 @@ pub fn run(
                 &plan,
                 opts.base_seed(manifest),
                 &metadata,
-                &evidence,
+                &name,
                 l2,
                 opts,
                 exec,
@@ -118,7 +112,7 @@ pub fn run(
                 &plan,
                 opts.base_seed(manifest),
                 &metadata,
-                &evidence,
+                &name,
                 l2,
                 opts,
                 exec,
@@ -138,7 +132,7 @@ pub fn run(
             }
             Err(why) => {
                 not_run += 1;
-                println!("NOT RUN: {}: {why}", evidence.name);
+                println!("NOT RUN: {}: {why}", name);
                 skip_row(&mut census, row, opts, &why);
             }
         }
@@ -192,7 +186,7 @@ fn measure_row<T>(
     plan: &SitePlan,
     base_seed: u64,
     metadata: &[u64],
-    evidence: &Evidence,
+    name: &str,
     l2: Option<L2>,
     opts: &SeedOptions,
     exec: &mut Exec<'_>,
@@ -201,7 +195,7 @@ where
     T: BenchElem + SeedElem,
 {
     let made: call::Call<T> =
-        call::seeded(manifest, base_seed, row, plan, metadata, exec, l2, evidence)?;
+        call::seeded(manifest, base_seed, row, plan, metadata, exec, l2, name)?;
     let call = made.with_rounding_bound(exec)?;
     let measured = crate::engines::run::run_operands(
         &call.sized,
@@ -221,10 +215,9 @@ where
         row_result.macs = call.sized.macs();
         row_result.gflops = gflops::<T>(row_result.macs, row_result.secs);
         row_result.notes = format!(
-            "call={}; source={}; scope={}; {}{}",
-            evidence.name,
+            "call={}; source={}; {}{}",
+            name,
             call.source.name(),
-            call.provenance,
             if l2.is_some() {
                 "away_from_reference_extents=unverified; "
             } else {

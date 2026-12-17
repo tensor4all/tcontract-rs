@@ -11,12 +11,9 @@
 //! not whole tensors: the row's realization says which part of which parent
 //! a call reads at its metadata, and the operands are generated from that,
 //! run by run of the parents' canonical index, without the parents being
-//! held.
-//!
-//! What the evidence says of a row -- its canonical site's tag, its scope
-//! provenance -- is read from the provenance artifact for the reports
-//! only ([`Evidence`]); the data path reads the runtime manifest and the
-//! generator contract alone.
+//! held.  The data path reads the runtime manifest and the generator
+//! contract alone; what a call is called in a report comes from the runtime
+//! too ([`call_name`]).
 
 use std::time::Instant;
 
@@ -28,7 +25,6 @@ use tcontract_bench::seed::generator::{
 use tcontract_bench::seed::manifest::{
     Equation, Realization, Role, Row, SeedManifest, SitePlan, View,
 };
-use tcontract_bench::seed::provenance::Provenance;
 use tcontract_bench::seed::realize;
 use tcontract_exec::Exec;
 use tcontract_kernel::Element;
@@ -64,34 +60,16 @@ impl Source {
     }
 }
 
-/// What the evidence says of a row, for its reports: the call's name and
-/// its scope provenance, from the provenance artifact.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Evidence {
-    /// `corpus/case@tag`: the canonical recorded site's tag, a realized
-    /// call's metadata, or empty for a site-less row.
-    pub name: String,
-    /// `measured_reference` or `declared`: the scope provenance of the
-    /// row's operands as the evidence records it.
-    pub scope: String,
-}
-
-impl Evidence {
-    /// The evidence of `row` at the call `metadata` names; a realized row's
-    /// call is named by its metadata, `q=13` or `ki=0,kj=1,...`, and every
-    /// other by its canonical site's tag.
-    pub fn of(row: &Row, provenance: &Provenance, metadata: &[u64]) -> Evidence {
-        let record = provenance
-            .row(&row.name())
-            .unwrap_or_else(|| panic!("the artifact holds no record of {}", row.name()));
-        let tag = match &row.realization {
-            Some(Realization::Realized(realized)) => realized.tag(metadata),
-            _ => record.site().unwrap_or_default().to_string(),
-        };
-        Evidence {
-            name: format!("{}@{}", row.name(), tag),
-            scope: record.scope_provenance.clone(),
+/// The name a call's reports use, from the runtime manifest alone:
+/// `corpus/case` for a call of whole tensors, `corpus/case@<metadata>` for a
+/// realized row's call at the k-points `metadata` gives the call's metadata
+/// names (`q=13`, `ki=0,kj=1,...`).
+pub fn call_name(row: &Row, metadata: &[u64]) -> String {
+    match &row.realization {
+        Some(Realization::Realized(realized)) => {
+            format!("{}@{}", row.name(), realized.tag(metadata))
         }
+        _ => row.name(),
     }
 }
 
@@ -123,7 +101,7 @@ impl L2 {
 
 /// One call, with its operands.
 pub struct Call<T> {
-    /// `corpus/case@tag`.
+    /// `corpus/case`, or `corpus/case@<metadata>` for a realized row's call.
     pub name: String,
     pub source: Source,
     pub sized: Sized,
@@ -139,8 +117,6 @@ pub struct Call<T> {
     /// An output another implementation found on these operands, where one
     /// is held: the routes' fixture, in the tests of the realizations.
     pub recorded: Option<Vec<T>>,
-    /// The scope provenance behind the operands, as the evidence records it.
-    pub provenance: String,
     /// The bytes of A and B.
     pub bytes: u64,
     /// The elementwise rounding allowance of the call's contraction, once
@@ -198,7 +174,6 @@ impl<T> Call<T> {
             b: self.b,
             conj_b: false,
             recorded: self.recorded.clone(),
-            provenance: self.provenance.clone(),
             bytes: self.bytes,
             allowance: self.allowance.clone(),
             generation: self.generation,
@@ -278,7 +253,7 @@ where
 /// extents of `plan`, or at the L2 shapes under `l2`.  A realized row's call
 /// is made from its parents at the k-points `metadata` gives its metadata
 /// names; it has the shapes the route gives it and no others, so `l2` is
-/// refused for it.  `evidence` names the call for its reports.
+/// refused for it.  `name` names the call for its reports ([`call_name`]).
 #[allow(clippy::too_many_arguments)]
 pub fn seeded<T: SeedElem>(
     manifest: &SeedManifest,
@@ -288,9 +263,9 @@ pub fn seeded<T: SeedElem>(
     metadata: &[u64],
     exec: &mut Exec<'_>,
     l2: Option<L2>,
-    evidence: &Evidence,
+    name: &str,
 ) -> Result<Call<T>, String> {
-    let name = evidence.name.clone();
+    let name = name.to_string();
     let start = Instant::now();
     let (arrays, at, b_order) = match &row.realization {
         Some(Realization::Realized(realized)) => {
@@ -330,7 +305,6 @@ pub fn seeded<T: SeedElem>(
         b: at[1],
         conj_b: conj_b(row),
         recorded: None,
-        provenance: evidence.scope.clone(),
         bytes,
         allowance: None,
         generation: Some(generation),
@@ -367,7 +341,6 @@ pub(super) fn given<T>(
         b: 1,
         conj_b: false,
         recorded: output,
-        provenance: "the routes' fixture, call_realizations.json".to_string(),
         bytes,
         allowance: None,
         generation: None,

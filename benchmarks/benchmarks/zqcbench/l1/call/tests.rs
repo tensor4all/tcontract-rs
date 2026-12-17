@@ -196,7 +196,6 @@ fn the_rounding_allowance_is_the_textbook_bound_over_the_moduli() {
         b: 1,
         conj_b: false,
         recorded: None,
-        provenance: "measured_reference".to_string(),
         bytes: 6 * 8,
         allowance: None,
         generation: None,

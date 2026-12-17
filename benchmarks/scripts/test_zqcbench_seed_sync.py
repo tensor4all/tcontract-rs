@@ -14,7 +14,7 @@ spec = importlib.util.spec_from_file_location(
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 
-MANIFEST, GOLDEN, RECORD, CONTRACT, PROVENANCE = m.FILES
+MANIFEST, GOLDEN, RECORD, CONTRACT = m.FILES
 README = (
     "# vendored\n"
     "\n"
@@ -26,14 +26,13 @@ README = (
     "%s  %s\n"
     "%s  %s\n"
     "%s  %s\n"
-    "%s  %s\n"
     "```\n"
 )
-# What the five files hold: the manifest, the golden fixture, the record, the
-# generator contract and the provenance artifact.
+# What the four files hold: the manifest, the golden fixture, the record and
+# the generator contract.
 A, B, C = b'{"a": 1}\n', b'{"b": 2}\n', b'{"a": 3}\n'
 D, E = b'{"c": 4}\n', b'{"c": 5}\n'
-F, G = b'{"d": 6}\n', b'{"e": 7}\n'
+F = b'{"d": 6}\n'
 
 
 def sha(data: bytes) -> str:
@@ -52,10 +51,10 @@ def git(repo: Path, *args: str) -> bytes:
 
 
 def commit_files(repo: Path, manifest: bytes, golden: bytes, record: bytes, message: str,
-                contract: bytes = F, provenance: bytes = G) -> str:
+                 contract: bytes = F) -> str:
     (repo / m.SOURCE_DIR).mkdir(parents=True, exist_ok=True)
     for name, blob in ((MANIFEST, manifest), (GOLDEN, golden), (RECORD, record),
-                       (CONTRACT, contract), (PROVENANCE, provenance)):
+                       (CONTRACT, contract)):
         (repo / m.SOURCE_DIR / name).write_bytes(blob)
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "--allow-empty", "-m", message)
@@ -70,26 +69,25 @@ def vendored(
     record: bytes,
     readme: str | None = None,
     contract: bytes = F,
-    provenance: bytes = G,
 ) -> Path:
     seed = root / "seed"
     seed.mkdir()
     for name, blob in ((MANIFEST, manifest), (GOLDEN, golden), (RECORD, record),
-                       (CONTRACT, contract), (PROVENANCE, provenance)):
+                       (CONTRACT, contract)):
         (seed / name).write_bytes(blob)
     (seed / "README.md").write_text(
         readme if readme is not None else
         README % (commit, sha(manifest), MANIFEST, sha(golden), GOLDEN, sha(record), RECORD,
-                  sha(contract), CONTRACT, sha(provenance), PROVENANCE),
+                  sha(contract), CONTRACT),
         encoding="utf-8")
     return seed
 
 
 def test_pins_are_the_digest_lines_and_nothing_else() -> None:
     readme = README % ("0" * 40, sha(A), MANIFEST, sha(B), GOLDEN, sha(D), RECORD,
-                       sha(F), CONTRACT, sha(G), PROVENANCE)
+                       sha(F), CONTRACT)
     assert m.pins(readme) == {MANIFEST: sha(A), GOLDEN: sha(B), RECORD: sha(D),
-                              CONTRACT: sha(F), PROVENANCE: sha(G)}
+                              CONTRACT: sha(F)}
     # A short hash, a hash without its file and plain text are no pins.
     assert m.pins("abcd  %s\n%s\njust text\n" % (MANIFEST, sha(A))) == {}
     # Any digest line is read as a pin, of whatever file; `check` then refuses
@@ -98,7 +96,7 @@ def test_pins_are_the_digest_lines_and_nothing_else() -> None:
 
 
 def test_the_commit_line_is_read_or_refused() -> None:
-    assert m.pinned_commit(README % ("1" * 40, *[""] * 10)) == "1" * 40
+    assert m.pinned_commit(README % ("1" * 40, *[""] * 8)) == "1" * 40
     try:
         m.pinned_commit("no commit here")
     except m.Failure as exc:
@@ -125,6 +123,23 @@ def test_a_copy_that_drifted_from_its_pin_is_named() -> None:
             "%s is not vendored" % MANIFEST, "%s is not vendored" % RECORD]
 
 
+def test_a_readme_that_pins_a_file_outside_the_package_is_refused() -> None:
+    with tempfile.TemporaryDirectory() as t:
+        seed = vendored(Path(t), "2" * 40, A, B, D)
+        # The corpus's provenance evidence is not among the four files: a
+        # README that still pins it is refused by --check.
+        provenance, provenance_blob = "zqcbench_seed_provenance.json", b'{"provenance": true}\n'
+        readme = (seed / "README.md").read_text(encoding="utf-8")
+        stale = readme.replace(
+            "%s  %s\n```\n" % (sha(F), CONTRACT),
+            "%s  %s\n%s  %s\n```\n" % (sha(F), CONTRACT, sha(provenance_blob), provenance))
+        assert stale != readme
+        (seed / "README.md").write_text(stale, encoding="utf-8")
+        problems = m.check(seed, None)
+        assert problems == ["the README pins %s, not %s" % (
+            sorted(m.pins(stale)), list(m.FILES))], problems
+
+
 def test_a_checkout_at_the_pin_passes_and_one_that_moved_is_reported() -> None:
     with tempfile.TemporaryDirectory() as t:
         root = Path(t)
@@ -136,7 +151,7 @@ def test_a_checkout_at_the_pin_passes_and_one_that_moved_is_reported() -> None:
         assert m.check(seed, repo) == []
         assert m.moved_on(seed, repo) is None
 
-        # A later commit that touches one of the five files: the baseline is
+        # A later commit that touches one of the four files: the baseline is
         # stale, which is a note and not an error.
         commit_files(repo, C, B, D, "refresh the manifest")
         assert m.check(seed, repo) == []
@@ -168,7 +183,7 @@ def test_update_copies_the_commit_and_rewrites_the_pins() -> None:
         readme = (seed / "README.md").read_text(encoding="utf-8")
         assert m.pinned_commit(readme) == second
         assert m.pins(readme) == {MANIFEST: sha(C), GOLDEN: sha(A), RECORD: sha(E),
-                                  CONTRACT: sha(F), PROVENANCE: sha(G)}
+                                  CONTRACT: sha(F)}
         assert m.check(seed, repo) == []
         assert m.moved_on(seed, repo) is None
         # Everything else in the README is as it was.
@@ -202,22 +217,20 @@ def test_update_pins_a_file_the_readme_does_not_pin_yet() -> None:
         repo.mkdir()
         git(repo, "init", "-q")
         first = commit_files(repo, A, B, D, "the seed package")
-        # A README of the three-file package, as it was before the contract and
-        # the provenance artifact.
-        three = "\n".join(line for line in (README % (first, sha(A), MANIFEST, sha(B), GOLDEN, sha(D), RECORD, "", "", "", "")).splitlines() if not line.endswith("  "))
+        # A README of the three-file package, as it was before the contract.
+        three = "\n".join(line for line in (README % (first, sha(A), MANIFEST, sha(B), GOLDEN, sha(D), RECORD, "", "")).splitlines() if not line.endswith("  "))
         seed = vendored(root, first, A, B, D, readme=three)
         assert m.pins(three) == {MANIFEST: sha(A), GOLDEN: sha(B), RECORD: sha(D)}
         second = commit_files(repo, C, A, E, "move the baseline")
 
-        # The contract and the provenance are pinned after the last pinned
-        # line, in that order, inside the fence.
+        # The contract is pinned after the last pinned line, inside the fence.
         m.update(seed, repo, second)
         readme = (seed / "README.md").read_text(encoding="utf-8")
         assert m.pins(readme) == {MANIFEST: sha(C), GOLDEN: sha(A), RECORD: sha(E),
-                                  CONTRACT: sha(F), PROVENANCE: sha(G)}
+                                  CONTRACT: sha(F)}
         lines = readme.splitlines()
         at = lines.index("%s  %s" % (sha(E), RECORD))
-        assert lines[at + 1:at + 3] == ["%s  %s" % (sha(F), CONTRACT), "%s  %s" % (sha(G), PROVENANCE)]
+        assert lines[at + 1] == "%s  %s" % (sha(F), CONTRACT)
         assert m.check(seed, repo) == []
 
         # A README that pins none is refused: where the pins belong is not
@@ -229,6 +242,33 @@ def test_update_pins_a_file_the_readme_does_not_pin_yet() -> None:
             assert "pins none" in str(exc)
         else:
             raise AssertionError("a README without pins was rewritten")
+
+
+def test_update_drops_the_pin_of_a_file_outside_the_package() -> None:
+    with tempfile.TemporaryDirectory() as t:
+        root = Path(t)
+        repo = root / "corpus"
+        repo.mkdir()
+        git(repo, "init", "-q")
+        first = commit_files(repo, A, B, D, "the seed package")
+        # A README of the old five-file package, still pinning the corpus's
+        # provenance evidence.
+        provenance, provenance_blob = "zqcbench_seed_provenance.json", b'{"provenance": true}\n'
+        five = README % (first, sha(A), MANIFEST, sha(B), GOLDEN, sha(D), RECORD,
+                         sha(F), CONTRACT)
+        head, _, _ = five.rpartition("```\n")
+        five = head + "%s  %s\n```\n" % (sha(provenance_blob), provenance)
+        seed = vendored(root, first, A, B, D, readme=five)
+        assert m.pins(five) == {MANIFEST: sha(A), GOLDEN: sha(B), RECORD: sha(D),
+                                CONTRACT: sha(F), provenance: sha(provenance_blob)}
+        second = commit_files(repo, C, A, E, "move the baseline")
+
+        m.update(seed, repo, second)
+        readme = (seed / "README.md").read_text(encoding="utf-8")
+        assert m.pins(readme) == {MANIFEST: sha(C), GOLDEN: sha(A), RECORD: sha(E),
+                                  CONTRACT: sha(F)}
+        assert provenance not in readme
+        assert m.check(seed, repo) == []
 
 
 def test_main_exits_by_what_it_found() -> None:

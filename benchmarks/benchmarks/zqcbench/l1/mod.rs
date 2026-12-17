@@ -5,16 +5,15 @@
 //! [`crate::corpus::Sized`] and the same engine arms
 //! ([`crate::engines::run::run_operands`]), so an engine sees the shapes,
 //! labels and strides the row names. The operands the application recorded
-//! are external evidence this harness never loads; what it says of a row --
-//! its recording status, its recorded site, its scope provenance, how many
-//! calls the route makes of it -- it reads from the provenance artifact, which
-//! is bound to the manifest by the manifest's SHA-256.
+//! and the evidence behind the corpus's rows are external evidence the
+//! corpus repository owns; this harness reads the runtime manifest, the
+//! golden fixture, the record the manifest's `momentum.record` binds, and
+//! the generator contract, and nothing else of the corpus.
 //!
 //! - `verify`: correctness over the manifest rows, and the timing-v2 census.
 //! - `run`: one timed canonical call per selected manifest row.
 //! - `seed-accept`: the generator against its golden fixture, the manifest's
-//!   accepted counts, and the provenance artifact against the record of the
-//!   realizations.
+//!   accepted counts, and the record against the binding of the manifest.
 //! - `seed-gen`: one tensor at caller extents, with its throughput and peak
 //!   memory.
 //!
@@ -33,7 +32,6 @@ use std::process::ExitCode;
 
 use tcontract_bench::seed::generator::DType;
 use tcontract_bench::seed::manifest::SeedManifest;
-use tcontract_bench::seed::provenance::Provenance;
 use tcontract_bench::seed::{sha256, vendored};
 use tcontract_exec::Exec;
 
@@ -419,18 +417,11 @@ pub fn run(cmd: &str, args: &[String], threads: usize, exec: &mut Exec<'_>) -> E
             return ExitCode::from(FAILED);
         }
     };
-    let provenance = match Provenance::vendored(&manifest) {
-        Ok(provenance) => provenance,
-        Err(error) => {
-            eprintln!("zqcbench: {error}");
-            return ExitCode::from(FAILED);
-        }
-    };
     match cmd {
-        "verify" => verify::run(&opts, &manifest, &provenance, exec),
-        "run" => run::run(&opts, &manifest, &provenance, exec),
-        "seed-accept" => verify::accept(&opts, &manifest, &provenance, exec),
-        _ => gen::run(&opts, &manifest, &provenance, exec),
+        "verify" => verify::run(&opts, &manifest, exec),
+        "run" => run::run(&opts, &manifest, exec),
+        "seed-accept" => verify::accept(&opts, &manifest, exec),
+        _ => gen::run(&opts, &manifest, exec),
     }
 }
 
@@ -440,8 +431,7 @@ pub fn usage() -> String {
         "\n\
          \x20 zqcbench seed-accept [options]\n\
          \x20   the generator against its golden fixture, the manifest's accepted\n\
-         \x20   counts, and the provenance artifact against the record of the\n\
-         \x20   realizations\n\
+         \x20   counts, and the record against the binding of the manifest\n\
          \x20 zqcbench seed-gen --tensor ID [options]\n\
          \x20   one tensor at caller extents: bytes, throughput, peak memory\n\
          \n\
@@ -475,7 +465,7 @@ pub fn usage() -> String {
 
 /// The environment a seed report is read against: the harness's own lines,
 /// then the revisions and the data paths.
-pub fn print_environment(opts: &SeedOptions, manifest: &SeedManifest, provenance: &Provenance) {
+pub fn print_environment(opts: &SeedOptions, manifest: &SeedManifest) {
     crate::report::print_environment();
     println!(
         "base seed   : {:#x} (the manifest's default)",
@@ -505,11 +495,11 @@ pub fn print_environment(opts: &SeedOptions, manifest: &SeedManifest, provenance
     println!(
         "seed package: manifest {} from corpus commit {}",
         &sha256::hex(&sha256::sha256(vendored::MANIFEST.as_bytes()))[..16],
-        vendored::source_commit().unwrap_or("unnamed"),
+        vendored::source_commit().unwrap_or("unnamed")
     );
     println!(
-        "operands    : every row on the seed generator; the application's recorded operands are external evidence ({} anchor files, not loaded)",
-        provenance.anchor_bundle.files
+        "operands    : every row on the seed generator; the application's recorded operands \
+         are external evidence the corpus repository keeps, and this binary does not load them"
     );
     println!(
         "engines     : {} at {} thread(s)",

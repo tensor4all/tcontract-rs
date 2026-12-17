@@ -23,19 +23,18 @@
 //! whole process: one process per call makes it the call's own, and a process
 //! that ran several reports the largest of them.
 
-use std::collections::BTreeMap;
 use std::process::ExitCode;
 
 use num_complex::Complex;
 use tcontract::api::Op;
+use tcontract_bench::seed::contract;
 use tcontract_bench::seed::generator::SeedElem;
 use tcontract_bench::seed::golden::Golden;
 use tcontract_bench::seed::manifest::{Realization, Row, SeedManifest, SitePlan};
-use tcontract_bench::seed::provenance::Provenance;
 use tcontract_bench::seed::vendored;
 use tcontract_exec::Exec;
 
-use super::call::{self, conjugate_view_plans, Call, Evidence, Source, L2};
+use super::call::{self, call_name, conjugate_view_plans, Call, Source, L2};
 use super::{peak_rss_bytes, print_environment, size, SeedOptions, FAILED, INCOMPLETE};
 use crate::engines::run::run_operands;
 use crate::engines::{distance, problem_with, BenchElem, Distance, Measured};
@@ -103,15 +102,9 @@ pub(super) struct Entry {
 }
 
 /// `seed-accept`: the port against its golden fixture, the accepted
-/// manifest, and the provenance artifact against the record of the
-/// realizations.
-pub fn accept(
-    opts: &SeedOptions,
-    manifest: &SeedManifest,
-    provenance: &Provenance,
-    exec: &mut Exec<'_>,
-) -> ExitCode {
-    print_environment(opts, manifest, provenance);
+/// manifest, and the record against the binding of the manifest.
+pub fn accept(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> ExitCode {
+    print_environment(opts, manifest);
     let mut status = ExitCode::SUCCESS;
 
     println!("\n== golden fixture: the generator against the package's own bytes");
@@ -151,7 +144,7 @@ pub fn accept(
 
     println!("\n== seed manifest: the accepted counts, and what was read");
     match manifest.check_accepted() {
-        Ok(()) => println!("accepted: {}", counts(manifest, provenance)),
+        Ok(()) => println!("accepted: {}", counts(manifest)),
         Err(error) => {
             println!("FAILED: {error}");
             status = ExitCode::from(FAILED);
@@ -159,6 +152,12 @@ pub fn accept(
     }
     println!("  scope floats sha256 {}", manifest.scope_floats_sha256());
     println!("  row integers sha256 {}", manifest.row_integers_sha256());
+    let parsed = contract::contract();
+    println!(
+        "  generator contract: {} ({}), read from the vendored bytes",
+        parsed.generator.id,
+        contract::SCHEMA
+    );
     println!(
         "  kconserv       : derived from the mesh {:?}, {} k-points, sha256 {}",
         manifest.momentum.mesh.as_slice(),
@@ -170,31 +169,16 @@ pub fn accept(
             .unwrap_or_else(|error| format!("refused: {error}"))
     );
 
-    println!(
-        "\n== provenance artifact: the evidence against the runtime manifest and the record of the \
-         realizations"
-    );
-    match provenance.check_accepted(manifest) {
-        Ok(()) => println!(
-            "accepted: bound to manifest {}; {} rows and {} tensors as the manifest names them; \
-             every row's derived numbers are the selection's",
-            &provenance.runtime_manifest.sha256[..16],
-            provenance.rows.len(),
-            provenance.tensors.len()
-        ),
-        Err(error) => {
-            println!("FAILED: {error}");
-            status = ExitCode::from(FAILED);
-        }
-    }
-    let record = &provenance.momentum.provenance;
-    match provenance.check_record(vendored::RECORD, manifest) {
-        Ok(()) => println!(
-            "accepted: {} {} is the record the artifact names (sha256 {}); reference mesh {:?}, \
-             kconserv {}",
-            record.file,
-            record.schema,
-            record.sha256,
+    println!("\n== the record of the realizations, against the binding of the manifest");
+    let binding = &manifest.momentum.record;
+    match manifest.check_record(vendored::RECORD) {
+        Ok(record) => println!(
+            "accepted: momentum.record binds {} ({}): the vendored bytes, {} realized and {} \
+             stated rows as the manifest's, reference mesh {:?}, kconserv {}",
+            binding.file,
+            binding.schema,
+            record.realized.len(),
+            record.plan_only.len(),
             manifest.momentum.mesh.as_slice(),
             manifest
                 .momentum
@@ -207,39 +191,31 @@ pub fn accept(
             status = ExitCode::from(FAILED);
         }
     }
-    println!(
-        "anchor bundle : external evidence ({}: {} files, {}), named by the artifact and not \
-         loaded by this binary; every row runs on the seed generator",
-        provenance.anchor_bundle.index,
-        provenance.anchor_bundle.files,
-        size(provenance.anchor_bundle.total_bytes)
-    );
     status
 }
 
-/// The manifest's account of itself in the report's words, with what the
-/// evidence says of its rows.
-fn counts(manifest: &SeedManifest, provenance: &Provenance) -> String {
-    let rows = |test: fn(&Row) -> bool| manifest.rows.iter().filter(|row| test(row)).count();
-    let by = |map: &BTreeMap<String, usize>, key: &str| map.get(key).copied().unwrap_or(0);
+/// The manifest's account of itself in the report's words.
+fn counts(manifest: &SeedManifest) -> String {
+    let realized = |status: &'static str| {
+        manifest
+            .rows
+            .iter()
+            .filter(|row| {
+                row.realization
+                    .as_ref()
+                    .is_some_and(|realization| realization.name() == status)
+            })
+            .count()
+    };
+    let tier = |tier: u8| manifest.rows.iter().filter(|row| row.tier == tier).count();
     format!(
-        "{} rows ({} tier 1, {} tier 2); {} tensors; rows by scope: {} measured_reference, {} \
-         declared; by recording: {} exact_reference, {} other_extents_only, {} none; anchors: {} \
-         rows, {} with every operand real",
+        "{} rows ({} tier 1, {} tier 2); {} tensors; {} realized rows, {} stated as plan only",
         manifest.rows.len(),
-        rows(|row| row.tier == 1),
-        rows(|row| row.tier == 2),
+        tier(1),
+        tier(2),
         manifest.tensors.len(),
-        by(
-            &provenance.coverage.rows_by_provenance,
-            "measured_reference"
-        ),
-        by(&provenance.coverage.rows_by_provenance, "declared"),
-        by(&provenance.coverage.rows_by_recording, "exact_reference"),
-        by(&provenance.coverage.rows_by_recording, "other_extents_only"),
-        by(&provenance.coverage.rows_by_recording, "none"),
-        provenance.coverage.anchor_rows,
-        provenance.coverage.anchor_rows_with_every_operand_real
+        realized("realized"),
+        realized("plan_only")
     )
 }
 
@@ -423,17 +399,12 @@ pub(super) fn selection(manifest: &SeedManifest, opts: &SeedOptions) -> Vec<Entr
 }
 
 /// Standard `verify`.
-pub fn run(
-    opts: &SeedOptions,
-    manifest: &SeedManifest,
-    provenance: &Provenance,
-    exec: &mut Exec<'_>,
-) -> ExitCode {
+pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> ExitCode {
     let entries = selection(manifest, opts)
         .into_iter()
         .filter(|entry| opts.bench.case_selected(&entry.row, &entry.row))
         .collect::<Vec<_>>();
-    print_environment(opts, manifest, provenance);
+    print_environment(opts, manifest);
     let cases = entries
         .iter()
         .filter_map(|entry| {
@@ -459,7 +430,7 @@ pub fn run(
     let shapes: Vec<(Option<SitePlan>, Option<Blocker>)> = (0..manifest.rows.len())
         .map(|index| plan_and_blocker(manifest, index, &manifest.rows[index], opts))
         .collect();
-    registry(manifest, provenance, &shapes, |row| {
+    registry(manifest, &shapes, |row| {
         entries.iter().any(|entry| entry.row == row.name())
     });
 
@@ -496,8 +467,7 @@ pub fn run(
             Ok(metadata) => metadata,
             Err(error) => crate::die(&error),
         };
-        let evidence = Evidence::of(row, provenance, &metadata);
-        let name = evidence.name.clone();
+        let name = call_name(row, &metadata);
         let mut engines_ok = Vec::new();
         {
             println!("\n== {name}: {}", entry.why);
@@ -527,10 +497,9 @@ pub fn run(
             if call::all_real(manifest, plan) {
                 run_call::<f64>(
                     manifest,
-                    provenance,
                     row,
                     plan,
-                    &evidence,
+                    &name,
                     args,
                     &bench,
                     exec,
@@ -540,10 +509,9 @@ pub fn run(
             } else {
                 run_call::<Complex<f64>>(
                     manifest,
-                    provenance,
                     row,
                     plan,
-                    &evidence,
+                    &name,
                     args,
                     &bench,
                     exec,
@@ -615,13 +583,10 @@ fn skip_other_dtypes(census: &mut Census, row: &Row, opts: &SeedOptions, own: &s
     }
 }
 
-/// Every row of the manifest: its scope, what is recorded of it, its size,
-/// and what this run does with it; then the reasons of the rows not run.
-/// The scope and the recording are the evidence's words, read from the
-/// provenance artifact.
+/// Every row of the manifest: its size and what this run does with it, tier
+/// by tier; then the reasons of the rows not run.
 fn registry(
     manifest: &SeedManifest,
-    provenance: &Provenance,
     shapes: &[(Option<SitePlan>, Option<Blocker>)],
     selected: impl Fn(&Row) -> bool,
 ) {
@@ -629,23 +594,11 @@ fn registry(
         "\n== the manifest: {} rows, tier by tier",
         manifest.rows.len()
     );
-    let mut table = Table::new(&[
-        "row",
-        "tier",
-        "scope",
-        "recording",
-        "calls",
-        "A+B+C",
-        "sel",
-        "here",
-    ]);
+    let mut table = Table::new(&["row", "tier", "A+B+C", "sel", "here"]);
     // Per tier: the rows runnable here, and the rest.
     let mut counted = [[0usize; 2]; 2];
     let mut groups: [Vec<(&Row, &Blocker)>; 3] = Default::default();
     for (row, (_, blocker)) in manifest.rows.iter().zip(shapes) {
-        let record = provenance
-            .row(&row.name())
-            .unwrap_or_else(|| panic!("the artifact holds no record of {}", row.name()));
         let tier = usize::from(row.tier == 2);
         let here = match blocker {
             Some(blocker) => {
@@ -661,9 +614,6 @@ fn registry(
         table.row(vec![
             row.name(),
             row.tier.to_string(),
-            record.scope_provenance.clone(),
-            record.recording.status.clone(),
-            record.calls.to_string(),
             size(row.footprint_bytes),
             if selected(row) { "yes" } else { "" }.to_string(),
             here,
@@ -831,12 +781,12 @@ fn measure<T: BenchElem>(call: &Call<T>, bench: &BenchOptions, exec: &mut Exec<'
 
 /// Run a call on the operands the seed generator makes for it, and compare
 /// what the engines wrote.
+#[allow(clippy::too_many_arguments)]
 fn run_call<T>(
     manifest: &SeedManifest,
-    provenance: &Provenance,
     row: &Row,
     plan: &SitePlan,
-    evidence: &Evidence,
+    name: &str,
     args: CallArgs,
     bench: &BenchOptions,
     exec: &mut Exec<'_>,
@@ -845,7 +795,7 @@ fn run_call<T>(
 ) where
     T: BenchElem + SeedElem,
 {
-    let name = evidence.name.clone();
+    let name = name.to_string();
     let made = call::seeded(
         manifest,
         args.base_seed,
@@ -854,7 +804,7 @@ fn run_call<T>(
         &args.metadata,
         exec,
         args.l2,
-        evidence,
+        &name,
     );
     let Some(call) = kept(outcome, &name, made) else {
         return;
@@ -879,7 +829,7 @@ fn run_call<T>(
                 &args.metadata,
                 exec,
                 Some(plain),
-                evidence,
+                &name,
             )
             .and_then(|plain| plain.with_rounding_bound(exec));
             let Some(plain) = kept(outcome, &name, made) else {
@@ -900,10 +850,9 @@ fn run_call<T>(
         ""
     };
     println!(
-        "   {} operands ({}; {} scope): {} x {} x {} batch {}, {} MACs; A+B {}{alias}",
+        "   {} operands ({}): {} x {} x {} batch {}, {} MACs; A+B {}{alias}",
         args.source.name(),
         dtype,
-        call.provenance,
         gemm.0,
         gemm.1,
         gemm.2,
@@ -919,9 +868,8 @@ fn run_call<T>(
         );
     }
     if let Some(Realization::Realized(realized)) = &row.realization {
-        let calls = provenance.row(&row.name()).map_or(0, |record| record.calls);
         println!(
-            "   one call of the row's {calls} ({}); the corpus gives the binary {}: {}",
+            "   one of the row's calls ({}); the corpus gives the binary {}: {}",
             realized.calls,
             realized.coefficient,
             realized.tag(&args.metadata)

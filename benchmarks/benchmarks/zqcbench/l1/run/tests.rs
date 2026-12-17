@@ -4,7 +4,6 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use tcontract_bench::seed::manifest::SeedManifest;
-use tcontract_bench::seed::provenance::Provenance;
 use tcontract_exec::Exec;
 
 use super::super::{standard_options, usage, SeedOptions};
@@ -72,7 +71,6 @@ fn standard_options_follow_the_timing_v2_recorder_contract() {
 #[test]
 fn standard_run_times_one_canonical_call_per_row() {
     let manifest = SeedManifest::vendored().expect("the vendored manifest");
-    let provenance = Provenance::vendored(&manifest).expect("the vendored provenance");
     let csv = output("one-call-per-row");
     let rows = crate::ENGINE_ORDER.join(",");
     let mut opts = options(&[
@@ -83,7 +81,7 @@ fn standard_run_times_one_canonical_call_per_row() {
         "--csv",
     ]);
     opts.csv = Some(csv.clone());
-    let status = with_exec(|exec| run(&opts, &manifest, &provenance, exec));
+    let status = with_exec(|exec| run(&opts, &manifest, exec));
     assert_eq!(status, ExitCode::SUCCESS);
 
     let text = std::fs::read_to_string(&csv).expect("the standard run CSV");
@@ -98,7 +96,7 @@ fn standard_run_times_one_canonical_call_per_row() {
     assert_eq!(
         lines.iter().filter(|line| line.contains(",ok,")).count(),
         engines,
-        "one timed call through each engine, not one per recorded site of the evidence"
+        "one timed call through each engine, not one per k-point of the call's metadata"
     );
     assert_eq!(
         lines
@@ -113,10 +111,13 @@ fn standard_run_times_one_canonical_call_per_row() {
         .all(|line| line.contains("not the row's storage type (c64)")));
     assert!(lines.iter().all(|line| line.contains("response.static")));
     assert!(lines.iter().all(|line| !line.contains("call002")));
-    assert!(text.contains("call=pbc_r_ri_bse_corpus/response.static@call001"));
+    // The row is not realized, so its call is named by the row alone: no
+    // recorded site tag, and no provenance scope.
+    assert!(text.contains("call=pbc_r_ri_bse_corpus/response.static; source=seeded"));
+    assert!(!text.contains('@'));
     assert!(!text.contains("zqcbench-seed"));
     assert!(text.contains("seeded"));
-    assert!(text.contains("scope=measured_reference"));
+    assert!(!text.contains("scope="));
     let _ = std::fs::remove_file(csv);
 }
 
