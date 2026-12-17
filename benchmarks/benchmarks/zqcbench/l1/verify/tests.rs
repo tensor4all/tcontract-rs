@@ -5,8 +5,8 @@
 use std::collections::BTreeMap;
 
 use num_complex::Complex;
+use serde::Deserialize;
 use tcontract_bench::seed::manifest::{Realization, SeedManifest};
-use tcontract_bench::seed::record::Record;
 use tcontract_exec::Exec;
 
 use super::super::call::{self, Source};
@@ -47,7 +47,7 @@ fn options(engines: &[&str], rotate: usize) -> BenchOptions {
 
 /// A seeded call of a small row, with its rounding allowance evaluated.
 fn seeded() -> call::Call<Complex<f64>> {
-    let manifest = SeedManifest::vendored().expect("the vendored manifest");
+    let manifest = SeedManifest::corpus();
     let index = manifest
         .rows
         .iter()
@@ -59,7 +59,7 @@ fn seeded() -> call::Call<Complex<f64>> {
         .expect("a row that plans at the reference extents");
     let made = with_exec(|exec| {
         call::seeded::<Complex<f64>>(
-            &manifest,
+            manifest,
             manifest.base_seed_default,
             row,
             &plan,
@@ -172,12 +172,53 @@ fn the_engines_find_the_route_s_output_on_the_route_s_operands() {
     // in the order of its equation, with the conjugate the route handed, and
     // that its equation is the contraction the route made.  The fixture is
     // the one place the harness hands an engine arrays it did not generate.
-    let manifest = SeedManifest::vendored().expect("the vendored manifest");
-    let record = Record::vendored().expect("the vendored record");
+    let manifest = SeedManifest::corpus();
+    // The record fixture is a lib test module (`#[cfg(test)]`), invisible to
+    // this bin's tests; the fixture file is read here directly, with the
+    // subset of the record's shapes this engine-level check needs.  Nothing
+    // of this exists outside a test build.
+    #[derive(Deserialize)]
+    struct RecordFixture {
+        fixture: Vec<SystemFixture>,
+    }
+    #[derive(Deserialize)]
+    struct SystemFixture {
+        name: String,
+        nk: usize,
+        o: u64,
+        v: u64,
+        calls: Vec<CallFixture>,
+    }
+    #[derive(Deserialize)]
+    struct CallFixture {
+        row: String,
+        metadata: Vec<u64>,
+        #[serde(rename = "A", default)]
+        a: Option<Vec<f64>>,
+        #[serde(rename = "B", default)]
+        b: Option<Vec<f64>>,
+        #[serde(rename = "C", default)]
+        c: Option<Vec<f64>>,
+    }
+    let record: RecordFixture = serde_json::from_str(
+        &std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("benchmarks/zqcbench/seed/call_realizations.json"),
+        )
+        .expect("the vendored call_realizations.json"),
+    )
+    .expect("the vendored record fixture");
+    let system_fixture = |name: &str| -> &SystemFixture {
+        record
+            .fixture
+            .iter()
+            .find(|system| system.name == name)
+            .unwrap_or_else(|| panic!("no fixture system {name}"))
+    };
     let (checked, worst) = with_exec(|exec| {
         let (mut checked, mut worst) = (0usize, 0f64);
         for (name, held) in [("ccsd-nk2", 17), ("he2-112", 3)] {
-            let system = record.system(name).expect("a fixture system");
+            let system = system_fixture(name);
             let extents = [
                 ("nk", u64::try_from(system.nk).expect("k-points")),
                 ("o", system.o),
@@ -189,7 +230,7 @@ fn the_engines_find_the_route_s_output_on_the_route_s_operands() {
             let with_output: Vec<_> = system
                 .calls
                 .iter()
-                .filter(|call| call.c.is_some())
+                .filter(|call| call.c.is_some() && call.a.is_some() && call.b.is_some())
                 .collect();
             assert_eq!(with_output.len(), held, "{name}");
             for captured in with_output {
@@ -205,21 +246,15 @@ fn the_engines_find_the_route_s_output_on_the_route_s_operands() {
                 let plan = manifest
                     .plan_realized_at(index, &extents)
                     .unwrap_or_else(|problems| panic!("{} {}: {problems:?}", name, captured.row));
-                let held = |held: &Option<Vec<f64>>| {
-                    values(held.as_deref().unwrap_or_else(|| {
-                        panic!("{} {}: the record holds no operand", name, captured.row)
-                    }))
-                };
                 let output = values(captured.c.as_deref().expect("an output was held"));
+                let operands = [
+                    values(captured.a.as_deref().expect("an operand was held")),
+                    values(captured.b.as_deref().expect("an operand was held")),
+                ];
                 let call = format!("{}@{}", captured.row, realized.tag(&captured.metadata));
-                let call = call::given(
-                    &call,
-                    &plan,
-                    [held(&captured.a), held(&captured.b)],
-                    Some(output.clone()),
-                )
-                .and_then(|call| call.with_rounding_bound(exec))
-                .unwrap_or_else(|error| panic!("{name} {}: {error}", captured.row));
+                let call = call::given(&call, &plan, operands, Some(output.clone()))
+                    .and_then(|call| call.with_rounding_bound(exec))
+                    .unwrap_or_else(|error| panic!("{name} {}: {error}", captured.row));
                 let measured = measure(&call, &options(ENGINES, 0), exec);
                 assert_eq!(kept(&measured), ENGINES, "{name} {}", captured.row);
                 for (arm, (_, got)) in measured.rows.iter().zip(&measured.outputs) {

@@ -16,13 +16,12 @@
 //! `1b629338cff4605285800198a741fe6bcccf42cf` (Ning-Yuan Chen), and are
 //! therefore a derived work of that package.  The source repository
 //! is MIT-licensed (copyright Ning-Yuan Chen); `docs/provenance.md` records
-//! this.  [`manifest`], [`golden`], [`record`] and [`contract`] read the
-//! package's runtime manifest, golden fixture, call realizations and
-//! generator contract, vendored verbatim under
-//! `benchmarks/benchmarks/zqcbench/seed/`, where a README names the commit
-//! and the SHA-256 of each file; the corpus keeps the provenance evidence,
-//! and the harness vendors none of it -- the manifest's own `momentum.record`
-//! binds the record ([`manifest`]).  [`momentum`] derives kconserv from the
+//! this.  [`manifest`], [`golden`] and [`contract`] read the files vendored
+//! verbatim under `benchmarks/benchmarks/zqcbench/seed/`, where a README
+//! names the commit and the SHA-256 of each file (the record fixture's
+//! module, `record`, is `#[cfg(test)]`); the corpus keeps the provenance
+//! evidence, and the harness vendors none of it -- the manifest's own
+//! `momentum.record` binds the record ([`manifest`]).  [`momentum`] derives kconserv from the
 //! mesh; [`sha256`] is written from FIPS 180-4.
 //!
 //! Float rules the port keeps, because a last-bit difference would make the
@@ -39,9 +38,11 @@ pub mod manifest;
 pub mod momentum;
 pub mod philox;
 pub mod realize;
+#[cfg(test)]
 pub mod record;
 pub mod scope;
 pub mod sha256;
+pub mod static_corpus;
 pub mod vendored;
 
 /// A refused seed input or artifact.

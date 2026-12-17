@@ -365,3 +365,49 @@ rows each (68 ok, 184 skipped); a representative standard `run` on
 row names in the census and no retired-site tag anywhere. The workspace
 suite is not part of this phase (no shared runner code changed). The pin
 moves only with main's review and commit.
+
+**The corpus is compiled in, not vendored (2026-12-17, local cleanup,
+uncommitted).** The runtime manifest stopped being a vendored JSON the harness parses:
+`benchmarks/src/seed/static_corpus.rs` is generated reviewed Rust, written mechanically by
+`zqcbench_seed_sync.py --update` from the corpus repository's manifest at the pinned commit
+(`3ef447c…`, source manifest SHA-256 `f8d35386…`, the generator's `--check` now also
+re-generates it and refuses a drift), and `SeedManifest::corpus()` builds the checked corpus
+from it once. The generated file defines all 121 tensors of a shared registry keyed by their
+stable ids (labels, index domains, extents, storage dtype, exactly-real, and every scope
+float as the exact `f64` bits of the source, `f64::from_bits`) and all 70 rows (equations,
+domains, tiers, concrete operands and views, Rule 2A metadata, reads and momentum
+expressions, plan-only reasons and stated sites) in spec shapes; the typed layer
+(`SeedManifest`, `Tensor`, `Row`, `Read`, `Expr`, `SitePlan`, `derive`, `plan`,
+`plan_realized_at`) keeps its logic and consumes the specs -- the serde `Raw` structs, the
+JSON manifest parser, the schema interpreter and the runtime consistency checks that
+generation supersedes are gone, and a problem in the generated data is a panic naming it
+(the static consistency tests hold the accepted counts). `CORPUS_SOURCE_COMMIT` and
+`CORPUS_SOURCE_SHA256` are consts of the generated file; every `zqcbench` report prints
+them, and the reference-vector tests compare the package identity against the static
+fingerprint instead of vendored bytes. The reference vectors gained an L2 section: every
+registered tensor (121) at deterministic non-reference extents (each axis
+`max(1, min(6, (e + 1) // 2))`), hashed by the normative Python generator and reproduced
+bit for bit by the port, on top of the 121 tensor windows and 69 whole tensors. The
+The `call_realizations.json` fixture is strictly test-only: the `record` module is
+`#[cfg(test)]`, the release build compiles neither `record_text` nor the record parser, and the
+normal pin check (`vendored::check_pins`) validates the two embedded files byte for byte, the
+source commit, the three-file pin set and that the record's README pin is the corpus binding's
+`momentum.record.sha256` -- without opening the record file (a first draft read the fixture from
+`check_pins`; review caught it, and the strict full three-file byte check moved behind
+`#[cfg(test)]` as `check_pins_full`, with negatives for a wrong record pin, a dropped record pin,
+a wrong golden pin and a dropped contract pin). `seed-accept` was proven to run with the record
+file moved away (exit 0 at 1T and 4T, file restored unchanged, SHA `48f52392…`); its
+`momentum.record` acceptance is the static binding versus the README pin. A run, `verify` or
+`seed-gen` reads no manifest JSON and no provenance at all.
+
+Checks (local Slurm, sequential): `zqcbench_seed_sync.py --update --commit 3ef447c…` regenerates
+`static_corpus.rs` (4,977 lines, rustfmt-clean, byte-identical under `--check`), the sync unit
+tests pass, `git diff --check` and `cargo fmt --all -- --check` clean, `cargo clippy -p
+tcontract-bench --all-targets --features tblis -- -D warnings` and `RUSTDOCFLAGS="-D warnings"
+cargo doc -p tcontract-bench --features tblis --no-deps` clean, `cargo test -p tcontract-bench
+--features tblis` 164 tests green (82 lib: the static consistency, record-binding and
+golden/captured-calls fixtures among them), the regenerated L2 reference vectors compared in
+release, seed-accept 1T/4T, the standard capped verify 1T/4T (34 calls, 76 arms, 0
+disagreements, 252 census rows, exit 3), the three-family run smoke, and the release binary
+shown free of the fixture bytes. The campaign suites are not part of this phase; the pin
+`pins/tcontract-rs-v2.rev` is unchanged.

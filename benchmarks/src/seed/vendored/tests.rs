@@ -25,16 +25,12 @@ fn the_vendored_files_are_the_pinned_ones() {
         pins(),
         [
             (
-                "zqcbench_seed_manifest.json",
-                "f8d3538622a9fdb21a5e921b91061a57b71057dfee955de7b7acb271312e5d34"
+                "call_realizations.json",
+                "48f5239236cb3e3c916e5b6c9eafdf77b691fa795e7d75be6fa211de46d5e103"
             ),
             (
                 "golden_generator.json",
                 "8493bb7c0f3c5cc085a5599be63d416de2de336f700d54950e643ecbae19402e"
-            ),
-            (
-                "call_realizations.json",
-                "48f5239236cb3e3c916e5b6c9eafdf77b691fa795e7d75be6fa211de46d5e103"
             ),
             (
                 "generator_contract.json",
@@ -42,12 +38,57 @@ fn the_vendored_files_are_the_pinned_ones() {
             ),
         ]
     );
-    // The record is the one the manifest names.
-    let (_, record) = pins()
-        .into_iter()
-        .find(|(file, _)| *file == RECORD_FILE)
-        .expect("the record is pinned");
-    assert_eq!(record, hex(&sha256(RECORD.as_bytes())));
+    // The normal check holds without the record file: embedded digests, the
+    // pin set, and the record's pin the static binding names.
+    check_pins().expect("the normal pin check holds");
+    // The strict full check holds with the fixture bytes.
+    check_pins_full().expect("the full pin check holds");
+    // Negative, strict: a README whose record pin is not the binding's
+    // digest is refused, naming the binding.
+    let readme = README.replace(
+        "48f5239236cb3e3c916e5b6c9eafdf77b691fa795e7d75be6fa211de46d5e103",
+        "48f5239236cb3e3c916e5b6c9eafdf77b691fa795e7d75be6fa211de46d5e104",
+    );
+    let error =
+        check_pins_without_record(&readme, crate::seed::static_corpus::MOMENTUM_RECORD.sha256)
+            .expect_err("the record pin is not the binding's");
+    assert!(error.contains("not the digest the corpus binds"), "{error}");
+    // Negative, strict: a README that drops the record pin entirely.
+    let dropped = readme
+        .lines()
+        .filter(|line| !line.ends_with("call_realizations.json"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let error =
+        check_pins_without_record(&dropped, crate::seed::static_corpus::MOMENTUM_RECORD.sha256)
+            .expect_err("the record is not pinned");
+    assert!(error.contains("is not pinned"), "{error}");
+    // Negative, strict: an embedded file whose pin is another digest.
+    let golden_wrong = README.replace(
+        "8493bb7c0f3c5cc085a5599be63d416de2de336f700d54950e643ecbae19402e",
+        "8493bb7c0f3c5cc085a5599be63d416de2de336f700d54950e643ecbae19402d",
+    );
+    let error = check_pins_without_record(
+        &golden_wrong,
+        crate::seed::static_corpus::MOMENTUM_RECORD.sha256,
+    )
+    .expect_err("the golden pin is not the bytes'");
+    assert!(error.contains("hashes to"), "{error}");
+    // Negative, strict: a pin set missing the contract.
+    let no_contract = README
+        .lines()
+        .filter(|line| !line.ends_with("generator_contract.json"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let error = check_pins_without_record(
+        &no_contract,
+        crate::seed::static_corpus::MOMENTUM_RECORD.sha256,
+    )
+    .expect_err("the contract is not pinned");
+    assert!(
+        error.contains("generator_contract.json is vendored but not pinned"),
+        "{error}"
+    );
     // The source commit is the README's record alone (the files' pins are
     // what the code holds); it is a 40-digit hex id.
     let commit = source_commit().expect("the README names its commit");

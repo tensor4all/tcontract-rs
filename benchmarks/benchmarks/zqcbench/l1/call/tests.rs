@@ -52,7 +52,7 @@ fn alias_plan() -> SitePlan {
 
 #[test]
 fn every_call_that_plans_has_the_manifest_s_sides_and_macs() {
-    let manifest = SeedManifest::vendored().expect("the vendored manifest");
+    let manifest = SeedManifest::corpus();
     let (mut planned, mut refused) = (0, 0);
     for (index, row) in manifest.rows.iter().enumerate() {
         let name = row.name();
@@ -74,7 +74,7 @@ fn every_call_that_plans_has_the_manifest_s_sides_and_macs() {
 
 /// The plan of a row of the manifest that plans at the reference extents.
 fn plan_of(row_name: &str) -> (SitePlan, usize) {
-    let manifest = SeedManifest::vendored().expect("the vendored manifest");
+    let manifest = SeedManifest::corpus();
     let index = manifest
         .rows
         .iter()

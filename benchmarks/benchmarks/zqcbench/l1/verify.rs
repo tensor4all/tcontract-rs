@@ -171,14 +171,38 @@ pub fn accept(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) 
 
     println!("\n== the record of the realizations, against the binding of the manifest");
     let binding = &manifest.momentum.record;
-    match manifest.check_record(vendored::RECORD) {
-        Ok(record) => println!(
-            "accepted: momentum.record binds {} ({}): the vendored bytes, {} realized and {} \
-             stated rows as the manifest's, reference mesh {:?}, kconserv {}",
+    // The binding is held to the vendored record's pin: the fixture bytes
+    // themselves are a test fixture the normal binary neither embeds nor
+    // reads ([`tcontract_bench::seed::record`]).
+    let pinned = vendored::pins()
+        .into_iter()
+        .find(|(file, _)| *file == binding.file)
+        .map(|(_, digest)| digest);
+    match pinned {
+        Some(digest) if digest == binding.sha256 => println!(
+            "accepted: momentum.record binds {} ({}): the vendored bytes' pinned digest, \
+             {} realized and {} stated rows as the static corpus's, reference mesh {:?}, \
+             kconserv {}",
             binding.file,
             binding.schema,
-            record.realized.len(),
-            record.plan_only.len(),
+            manifest
+                .rows
+                .iter()
+                .filter(|row| {
+                    row.realization
+                        .as_ref()
+                        .is_some_and(|r| r.name() == "realized")
+                })
+                .count(),
+            manifest
+                .rows
+                .iter()
+                .filter(|row| {
+                    row.realization
+                        .as_ref()
+                        .is_some_and(|r| r.name() == "plan_only")
+                })
+                .count(),
             manifest.momentum.mesh.as_slice(),
             manifest
                 .momentum
@@ -186,8 +210,18 @@ pub fn accept(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) 
                 .digest()
                 .unwrap_or_else(|error| format!("refused: {error}"))
         ),
-        Err(error) => {
-            println!("FAILED: {error}");
+        Some(digest) => {
+            println!(
+                "FAILED: momentum.record binds {} at {}, but the vendored README pins {}",
+                binding.file, binding.sha256, digest
+            );
+            status = ExitCode::from(FAILED);
+        }
+        None => {
+            println!(
+                "FAILED: the vendored README pins no {} for momentum.record to name",
+                binding.file
+            );
             status = ExitCode::from(FAILED);
         }
     }

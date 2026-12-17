@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import json
 import subprocess
 import tempfile
 from pathlib import Path
@@ -14,7 +15,7 @@ spec = importlib.util.spec_from_file_location(
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 
-MANIFEST, GOLDEN, RECORD, CONTRACT = m.FILES
+GOLDEN, RECORD, CONTRACT = m.FILES
 README = (
     "# vendored\n"
     "\n"
@@ -25,11 +26,10 @@ README = (
     "%s  %s\n"
     "%s  %s\n"
     "%s  %s\n"
-    "%s  %s\n"
     "```\n"
 )
-# What the four files hold: the manifest, the golden fixture, the record and
-# the generator contract.
+# What the three files hold: the golden fixture, the record and the generator
+# contract.
 A, B, C = b'{"a": 1}\n', b'{"b": 2}\n', b'{"a": 3}\n'
 D, E = b'{"c": 4}\n', b'{"c": 5}\n'
 F = b'{"d": 6}\n'
@@ -41,6 +41,49 @@ def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def manifest_blob() -> bytes:
+    """A minimal valid runtime manifest: the development source the static
+    corpus is generated from."""
+    manifest = {
+        "schema": "zqcbench-seed-manifest/2",
+        "base_seed_default": 20261128,
+        "systems": {"demo": {"extents": {"o": 4, "v": 8}}},
+        "momentum": {
+            "domain": "nk",
+            "nk": 27,
+            "mesh": [3, 3, 3],
+            "gamma_index": 0,
+            "record": {
+                "file": "call_realizations.json",
+                "schema": "zqcbench-call-realizations/2",
+                "sha256": "48f5239236cb3e3c916e5b6c9eafdf77b691fa795e7d75be6fa211de46d5e103",
+            },
+        },
+        "tensors": {
+            "demo:a": {
+                "index_domains": "i:o,a:v",
+                "scope": {
+                    "zero_frac": 0.0,
+                    "im_frac": 0.5,
+                    "exactly_real": False,
+                    "abs_quantiles_log2": [float(-(i + 1)) for i in range(21)],
+                },
+            },
+        },
+        "rows": [
+            {
+                "corpus": "demo",
+                "case": "contract",
+                "equation": "ia,ia->",
+                "index_domains": "i:o,a:v",
+                "tier": 1,
+                "operands": {"A": {"tensor": "demo:a"}, "B": {"tensor": "demo:a"}},
+            },
+        ],
+    }
+    return (json.dumps(manifest, indent=1) + "\n").encode()
+
+
 def git(repo: Path, *args: str) -> bytes:
     run = subprocess.run(
         ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@invalid", *args],
@@ -50,12 +93,13 @@ def git(repo: Path, *args: str) -> bytes:
     return run.stdout
 
 
-def commit_files(repo: Path, manifest: bytes, golden: bytes, record: bytes, message: str,
-                 contract: bytes = F) -> str:
+def commit_files(repo: Path, golden: bytes, record: bytes, message: str,
+                 contract: bytes = F, manifest: bytes | None = None) -> str:
     (repo / m.SOURCE_DIR).mkdir(parents=True, exist_ok=True)
-    for name, blob in ((MANIFEST, manifest), (GOLDEN, golden), (RECORD, record),
-                       (CONTRACT, contract)):
+    for name, blob in ((GOLDEN, golden), (RECORD, record), (CONTRACT, contract)):
         (repo / m.SOURCE_DIR / name).write_bytes(blob)
+    (repo / m.SOURCE_DIR / m.SOURCE_MANIFEST).write_bytes(
+        manifest if manifest is not None else manifest_blob())
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "--allow-empty", "-m", message)
     return git(repo, "rev-parse", "HEAD").decode().strip()
@@ -64,7 +108,6 @@ def commit_files(repo: Path, manifest: bytes, golden: bytes, record: bytes, mess
 def vendored(
     root: Path,
     commit: str,
-    manifest: bytes,
     golden: bytes,
     record: bytes,
     readme: str | None = None,
@@ -72,31 +115,27 @@ def vendored(
 ) -> Path:
     seed = root / "seed"
     seed.mkdir()
-    for name, blob in ((MANIFEST, manifest), (GOLDEN, golden), (RECORD, record),
-                       (CONTRACT, contract)):
+    for name, blob in ((GOLDEN, golden), (RECORD, record), (CONTRACT, contract)):
         (seed / name).write_bytes(blob)
     (seed / "README.md").write_text(
         readme if readme is not None else
-        README % (commit, sha(manifest), MANIFEST, sha(golden), GOLDEN, sha(record), RECORD,
-                  sha(contract), CONTRACT),
+        README % (commit, sha(golden), GOLDEN, sha(record), RECORD, sha(contract), CONTRACT),
         encoding="utf-8")
     return seed
 
 
 def test_pins_are_the_digest_lines_and_nothing_else() -> None:
-    readme = README % ("0" * 40, sha(A), MANIFEST, sha(B), GOLDEN, sha(D), RECORD,
-                       sha(F), CONTRACT)
-    assert m.pins(readme) == {MANIFEST: sha(A), GOLDEN: sha(B), RECORD: sha(D),
-                              CONTRACT: sha(F)}
+    readme = README % ("0" * 40, sha(A), GOLDEN, sha(D), RECORD, sha(F), CONTRACT)
+    assert m.pins(readme) == {GOLDEN: sha(A), RECORD: sha(D), CONTRACT: sha(F)}
     # A short hash, a hash without its file and plain text are no pins.
-    assert m.pins("abcd  %s\n%s\njust text\n" % (MANIFEST, sha(A))) == {}
+    assert m.pins("abcd  %s\n%s\njust text\n" % (GOLDEN, sha(A))) == {}
     # Any digest line is read as a pin, of whatever file; `check` then refuses
     # a README that pins something else.
     assert m.pins("%s  notes.md\n" % sha(A)) == {"notes.md": sha(A)}
 
 
 def test_the_commit_line_is_read_or_refused() -> None:
-    assert m.pinned_commit(README % ("1" * 40, *[""] * 8)) == "1" * 40
+    assert m.pinned_commit(README % ("1" * 40, *[""] * 6)) == "1" * 40
     try:
         m.pinned_commit("no commit here")
     except m.Failure as exc:
@@ -112,28 +151,26 @@ def test_the_vendored_package_is_in_order() -> None:
 
 def test_a_copy_that_drifted_from_its_pin_is_named() -> None:
     with tempfile.TemporaryDirectory() as t:
-        seed = vendored(Path(t), "2" * 40, A, B, D)
-        (seed / MANIFEST).write_bytes(C)
+        seed = vendored(Path(t), "2" * 40, A, D)
+        (seed / GOLDEN).write_bytes(C)
         (seed / RECORD).write_bytes(E)
         problems = m.check(seed, None)
-        assert sorted(problem.split(" ")[0] for problem in problems) == sorted([MANIFEST, RECORD]), problems
-        (seed / MANIFEST).unlink()
+        assert sorted(problem.split(" ")[0] for problem in problems) == sorted([GOLDEN, RECORD]), problems
+        (seed / GOLDEN).unlink()
         (seed / RECORD).unlink()
         assert m.check(seed, None) == [
-            "%s is not vendored" % MANIFEST, "%s is not vendored" % RECORD]
+            "%s is not vendored" % GOLDEN, "%s is not vendored" % RECORD]
 
 
 def test_a_readme_that_pins_a_file_outside_the_package_is_refused() -> None:
     with tempfile.TemporaryDirectory() as t:
-        seed = vendored(Path(t), "2" * 40, A, B, D)
-        # The corpus's provenance evidence is not among the four files: a
-        # README that still pins it is refused by --check.
-        provenance, provenance_blob = "zqcbench_seed_provenance.json", b'{"provenance": true}\n'
-        readme = (seed / "README.md").read_text(encoding="utf-8")
-        stale = readme.replace(
+        seed = vendored(Path(t), "2" * 40, A, D)
+        # The corpus's runtime manifest is a development source, never
+        # vendored: a README that still pins it is refused by --check.
+        stale_name = "zqcbench_seed_manifest.json"
+        stale = (seed / "README.md").read_text(encoding="utf-8").replace(
             "%s  %s\n```\n" % (sha(F), CONTRACT),
-            "%s  %s\n%s  %s\n```\n" % (sha(F), CONTRACT, sha(provenance_blob), provenance))
-        assert stale != readme
+            "%s  %s\n%s  %s\n```\n" % (sha(F), CONTRACT, sha(B), stale_name))
         (seed / "README.md").write_text(stale, encoding="utf-8")
         problems = m.check(seed, None)
         assert problems == ["the README pins %s, not %s" % (
@@ -146,64 +183,89 @@ def test_a_checkout_at_the_pin_passes_and_one_that_moved_is_reported() -> None:
         repo = root / "corpus"
         repo.mkdir()
         git(repo, "init", "-q")
-        first = commit_files(repo, A, B, D, "the seed package")
-        seed = vendored(root, first, A, B, D)
-        assert m.check(seed, repo) == []
+        first = commit_files(repo, A, D, "the seed package")
+        seed = vendored(root, first, A, D)
+        static = root / "static_corpus.rs"
+        # The static corpus as the pinned commit's manifest generates it.
+        static.write_text(
+            m.rustfmt_normalize(m.static_rust(first, m.source_manifest_at(repo, first))),
+            encoding="utf-8")
+        assert m.check(seed, repo, static_path=static) == []
         assert m.moved_on(seed, repo) is None
 
-        # A later commit that touches one of the four files: the baseline is
+        # A later commit that touches one of the three files: the baseline is
         # stale, which is a note and not an error.
-        commit_files(repo, C, B, D, "refresh the manifest")
-        assert m.check(seed, repo) == []
+        commit_files(repo, C, D, "refresh the golden fixture")
+        assert m.check(seed, repo, static_path=static) == []
         note = m.moved_on(seed, repo)
         assert note and "contains the pinned commit %s" % first[:12] in note, note
-        assert "seed files changed since the pin: ['%s']" % MANIFEST in note, note
+        assert "seed files changed since the pin: ['%s']" % GOLDEN in note, note
 
         # A history that never had the commit.
         git(repo, "checkout", "-q", "--orphan", "other")
-        commit_files(repo, A, B, D, "an unrelated history")
+        commit_files(repo, A, D, "an unrelated history")
         note = m.moved_on(seed, repo)
         assert note and "does not contain the pinned commit" in note, note
 
 
-def test_update_copies_the_commit_and_rewrites_the_pins() -> None:
+def test_update_copies_the_commit_rewrites_the_pins_and_generates_the_static() -> None:
     with tempfile.TemporaryDirectory() as t:
         root = Path(t)
         repo = root / "corpus"
         repo.mkdir()
         git(repo, "init", "-q")
-        first = commit_files(repo, A, B, D, "the seed package")
-        seed = vendored(root, first, A, B, D)
-        second = commit_files(repo, C, A, E, "move the baseline")
+        first = commit_files(repo, A, D, "the seed package")
+        seed = vendored(root, first, A, D)
+        static = root / "seed" / "static_corpus.rs"
+        second = commit_files(repo, C, E, "move the baseline")
 
-        m.update(seed, repo, second)
-        assert (seed / MANIFEST).read_bytes() == C
-        assert (seed / GOLDEN).read_bytes() == A
+        m.update(seed, repo, second, static_path=static)
+        assert (seed / GOLDEN).read_bytes() == C
         assert (seed / RECORD).read_bytes() == E
         readme = (seed / "README.md").read_text(encoding="utf-8")
         assert m.pinned_commit(readme) == second
-        assert m.pins(readme) == {MANIFEST: sha(C), GOLDEN: sha(A), RECORD: sha(E),
-                                  CONTRACT: sha(F)}
-        assert m.check(seed, repo) == []
+        assert m.pins(readme) == {GOLDEN: sha(C), RECORD: sha(E), CONTRACT: sha(F)}
+        assert m.check(seed, repo, static_path=static) == []
         assert m.moved_on(seed, repo) is None
         # Everything else in the README is as it was.
         assert "example.invalid" in readme and readme.count("```\n") == 2
 
+        # The static corpus is written, rustfmt-clean, and carries the source
+        # identity: the commit and the digest of the manifest it was made of.
+        generated = static.read_text(encoding="utf-8")
+        assert "CORPUS_SOURCE_COMMIT: &str = \"%s\"" % second in generated
+        source_sha = m.__dict__["hashlib"].sha256(
+            m.source_manifest_at(repo, second)).hexdigest()
+        # rustfmt wraps the long digest onto its own line.
+        assert "CORPUS_SOURCE_SHA256" in generated and source_sha in generated
+        assert "pub const TENSORS: &[S::TensorSpec] = &[" in generated
+        assert "pub const ROWS: &[S::RowSpec] = &[" in generated
+
         # A copy that drifted from its pin is refused by the pin alone.
-        (seed / MANIFEST).write_bytes(A)
+        (seed / GOLDEN).write_bytes(A)
         problems = m.check(seed, None)
-        assert len(problems) == 1 and problems[0].startswith("%s differs from the README pin" % MANIFEST)
+        assert len(problems) == 1 and problems[0].startswith("%s differs from the README pin" % GOLDEN)
 
         # A copy whose pin was rewritten to match it, but that is not the file
         # of the commit the README names, is refused against the checkout.
         readme = (seed / "README.md").read_text(encoding="utf-8")
         (seed / "README.md").write_text(readme.replace(sha(C), sha(A)), encoding="utf-8")
         assert m.check(seed, None) == []
-        problems = m.check(seed, repo)
-        assert problems == ["%s is not the file of commit %s" % (MANIFEST, second)], problems
+        problems = m.check(seed, repo, static_path=static)
+        assert problems == ["%s is not the file of commit %s" % (GOLDEN, second)], problems
+
+        # A static corpus that is not what the pinned commit generates is
+        # named.  The golden fixture and its pin are restored first.
+        (seed / GOLDEN).write_bytes(C)
+        readme = (seed / "README.md").read_text(encoding="utf-8")
+        (seed / "README.md").write_text(readme.replace(sha(A), sha(C)), encoding="utf-8")
+        static.write_text("// another file\n")
+        problems = m.check(seed, repo, static_path=static)
+        assert problems == ["%s is not what the manifest of commit %s generates; run "
+                            "--update to regenerate it" % (m.STATIC_RS, second)], problems
 
         try:
-            m.update(seed, repo, "abc")
+            m.update(seed, repo, "abc", static_path=static)
         except m.Failure as exc:
             assert "40-digit" in str(exc)
         else:
@@ -216,28 +278,28 @@ def test_update_pins_a_file_the_readme_does_not_pin_yet() -> None:
         repo = root / "corpus"
         repo.mkdir()
         git(repo, "init", "-q")
-        first = commit_files(repo, A, B, D, "the seed package")
-        # A README of the three-file package, as it was before the contract.
-        three = "\n".join(line for line in (README % (first, sha(A), MANIFEST, sha(B), GOLDEN, sha(D), RECORD, "", "")).splitlines() if not line.endswith("  "))
-        seed = vendored(root, first, A, B, D, readme=three)
-        assert m.pins(three) == {MANIFEST: sha(A), GOLDEN: sha(B), RECORD: sha(D)}
-        second = commit_files(repo, C, A, E, "move the baseline")
+        first = commit_files(repo, A, D, "the seed package")
+        # A README of the two-file package, as it was before the contract.
+        two = "\n".join(line for line in (README % (first, sha(A), GOLDEN, sha(D), RECORD, "", "")).splitlines() if not line.endswith("  "))
+        seed = vendored(root, first, A, D, readme=two)
+        assert m.pins(two) == {GOLDEN: sha(A), RECORD: sha(D)}
+        second = commit_files(repo, C, E, "move the baseline")
+        static = root / "static.rs"
 
         # The contract is pinned after the last pinned line, inside the fence.
-        m.update(seed, repo, second)
+        m.update(seed, repo, second, static_path=static)
         readme = (seed / "README.md").read_text(encoding="utf-8")
-        assert m.pins(readme) == {MANIFEST: sha(C), GOLDEN: sha(A), RECORD: sha(E),
-                                  CONTRACT: sha(F)}
+        assert m.pins(readme) == {GOLDEN: sha(C), RECORD: sha(E), CONTRACT: sha(F)}
         lines = readme.splitlines()
         at = lines.index("%s  %s" % (sha(E), RECORD))
         assert lines[at + 1] == "%s  %s" % (sha(F), CONTRACT)
-        assert m.check(seed, repo) == []
+        assert m.check(seed, repo, static_path=static) == []
 
         # A README that pins none is refused: where the pins belong is not
         # the script's to say.
         (seed / "README.md").write_text("# no pins\n", encoding="utf-8")
         try:
-            m.update(seed, repo, second)
+            m.update(seed, repo, second, static_path=static)
         except m.Failure as exc:
             assert "pins none" in str(exc)
         else:
@@ -250,25 +312,24 @@ def test_update_drops_the_pin_of_a_file_outside_the_package() -> None:
         repo = root / "corpus"
         repo.mkdir()
         git(repo, "init", "-q")
-        first = commit_files(repo, A, B, D, "the seed package")
-        # A README of the old five-file package, still pinning the corpus's
-        # provenance evidence.
-        provenance, provenance_blob = "zqcbench_seed_provenance.json", b'{"provenance": true}\n'
-        five = README % (first, sha(A), MANIFEST, sha(B), GOLDEN, sha(D), RECORD,
-                         sha(F), CONTRACT)
-        head, _, _ = five.rpartition("```\n")
-        five = head + "%s  %s\n```\n" % (sha(provenance_blob), provenance)
-        seed = vendored(root, first, A, B, D, readme=five)
-        assert m.pins(five) == {MANIFEST: sha(A), GOLDEN: sha(B), RECORD: sha(D),
-                                CONTRACT: sha(F), provenance: sha(provenance_blob)}
-        second = commit_files(repo, C, A, E, "move the baseline")
+        first = commit_files(repo, A, D, "the seed package")
+        # A README of the old four-file package, still pinning the corpus's
+        # runtime manifest, a development source the harness never vendors.
+        stale, stale_blob = "zqcbench_seed_manifest.json", b'{"stale": true}\n'
+        four = README % (first, sha(A), GOLDEN, sha(D), RECORD, sha(F), CONTRACT)
+        head, _, _ = four.rpartition("```\n")
+        four = head + "%s  %s\n```\n" % (sha(stale_blob), stale)
+        seed = vendored(root, first, A, D, readme=four)
+        assert m.pins(four) == {GOLDEN: sha(A), RECORD: sha(D), CONTRACT: sha(F),
+                                stale: sha(stale_blob)}
+        second = commit_files(repo, C, E, "move the baseline")
+        static = root / "static.rs"
 
-        m.update(seed, repo, second)
+        m.update(seed, repo, second, static_path=static)
         readme = (seed / "README.md").read_text(encoding="utf-8")
-        assert m.pins(readme) == {MANIFEST: sha(C), GOLDEN: sha(A), RECORD: sha(E),
-                                  CONTRACT: sha(F)}
-        assert provenance not in readme
-        assert m.check(seed, repo) == []
+        assert m.pins(readme) == {GOLDEN: sha(C), RECORD: sha(E), CONTRACT: sha(F)}
+        assert stale not in readme
+        assert m.check(seed, repo, static_path=static) == []
 
 
 def test_main_exits_by_what_it_found() -> None:
@@ -277,7 +338,7 @@ def test_main_exits_by_what_it_found() -> None:
         assert m.main(["--check"]) == 0
     assert "ok:" in out.getvalue(), out.getvalue()
     with tempfile.TemporaryDirectory() as t:
-        seed = vendored(Path(t), "3" * 40, A, B, D)
+        seed = vendored(Path(t), "3" * 40, A, D)
         (seed / GOLDEN).write_bytes(C)
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):

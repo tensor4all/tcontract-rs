@@ -19,10 +19,15 @@
 //! element where the record holds them, and of one SHA-256 where it holds
 //! the digest alone.
 //!
+//! This module is a test fixture: the fixture's bytes (`RECORD`) are what
+//! the corpus's `momentum.record` binds (file, schema, SHA-256), and the
+//! corpus's `SeedManifest::check_record` (the tests) holds
+//! them to that binding, its mesh and its rows.  The normal release binary
+//! embeds none of the fixture: the runtime states the binding and checks it
+//! against the vendored README's pin.
+//!
 //! [`Record::parse`] reads a record and refuses one that did not pass.
-//! [`Record::vendored`] reads the one vendored with the manifest; the
-//! manifest's `momentum.record` names its schema and SHA-256
-//! ([`crate::seed::manifest::SeedManifest::check_record`]).
+//! [`Record::vendored`] reads the vendored bytes.
 
 use std::collections::BTreeMap;
 
@@ -30,6 +35,24 @@ use serde::Deserialize;
 
 use crate::seed::momentum::Mesh;
 use crate::seed::SeedError;
+
+/// The vendored bytes of `call_realizations.json`, the record the corpus's
+/// `momentum.record` binds -- read from the vendored file where it is
+/// checked out, never embedded in a binary.  A test fixture: nothing in the
+/// normal binary reads it.
+pub fn record_text() -> &'static str {
+    use std::path::Path;
+    use std::sync::OnceLock;
+    static TEXT: OnceLock<String> = OnceLock::new();
+    TEXT.get_or_init(|| {
+        std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("benchmarks/zqcbench/seed/call_realizations.json"),
+        )
+        .expect("the vendored call_realizations.json")
+    })
+    .as_str()
+}
 
 /// The schema line of a record.
 pub const SCHEMA: &str = "zqcbench-call-realizations/2";
@@ -160,10 +183,11 @@ impl Record {
         Ok(record)
     }
 
-    /// The vendored record: its pin is checked before the text is read.
+    /// The vendored record: the strict full pin check (all three vendored
+    /// files byte for byte, fixture included), then the bytes parsed.
     pub fn vendored() -> Result<Record, SeedError> {
-        crate::seed::vendored::check_pins().map_err(SeedError::Manifest)?;
-        Self::parse(crate::seed::vendored::RECORD)
+        crate::seed::vendored::check_pins_full().map_err(SeedError::Manifest)?;
+        Self::parse(record_text())
     }
 
     /// The fixture system `name`.

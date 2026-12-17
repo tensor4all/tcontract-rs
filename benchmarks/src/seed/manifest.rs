@@ -1,8 +1,9 @@
-//! The ZQCBench seed manifest (`zqcbench_seed_manifest.json`, schema
-//! `zqcbench-seed-manifest/2`): the runtime contract between the corpus and
+//! The ZQCBench seed corpus: the runtime contract between the corpus and
 //! the seed generator, and the only per-corpus case/tensor artifact a run
 //! reads (the shared normative constants are the generator contract's,
-//! [`crate::seed::contract`]).
+//! [`crate::seed::contract`]).  The corpus is compiled in as generated Rust
+//! ([`crate::seed::static_corpus`]); the corpus repository's JSON manifest is
+//! a development source the harness neither vendors nor parses.
 //!
 //! One row is one binary contraction of a corpus: its equation, the concrete
 //! tensor each operand names (with a view where it is one array with
@@ -20,30 +21,42 @@
 //! evidence -- scope provenance, recordings, canonical-call choices, anchors
 //! -- stays in the corpus repository; a run needs none of it.
 //!
-//! [`SeedManifest::parse`] accepts a manifest when it is consistent with
-//! itself, check for check as the package's builder does;
-//! [`SeedManifest::check_accepted`] adds the counts of the accepted manifest.
-//! The manifest binds the executable Rule 2A contract to the record it was
-//! accepted by: `momentum.record` names the record's file, schema and
-//! SHA-256, and [`SeedManifest::check_record`] holds `call_realizations.json`
-//! to that binding and to the manifest's mesh and rows.
+//! The corpus is built once from the generated static specs
+//! ([`crate::seed::static_corpus`]), constructed with the checks the manifest reader
+//! made: every extent, byte count and GEMM side derived, every scope float
+//! from its exact bits. [`SeedManifest::check_accepted`] holds the counts of
+//! the accepted corpus. The corpus binds the executable Rule 2A contract to
+//! the record it was accepted by: `momentum.record` names the record's file,
+//! schema and SHA-256, and the tests' `check_record` holds
+//! `call_realizations.json` to that binding and to the mesh and rows.
 //! [`SeedManifest::plan`] resolves a call of a row into the tensors and
 //! extents an engine runs, or says why it cannot; for a realized row the
 //! operands are what its reads build at the reference extents.
 
 use std::collections::{BTreeMap, BTreeSet};
-
-use serde::Deserialize;
+use std::sync::OnceLock;
 
 use crate::seed::generator::DType;
 use crate::seed::momentum::Mesh;
+#[cfg(test)]
 use crate::seed::record::Record;
 use crate::seed::scope::{scope_floats_sha256, ScopeSpec, ScopeTable};
-use crate::seed::sha256::{hex, sha256, Sha256};
-use crate::seed::{vendored, SeedError};
+#[cfg(test)]
+use crate::seed::sha256::sha256;
+use crate::seed::sha256::{hex, Sha256};
+use crate::seed::static_corpus as statics;
+#[cfg(test)]
+use crate::seed::vendored;
 
-/// The schema line of a seed manifest.
-pub const SCHEMA: &str = "zqcbench-seed-manifest/2";
+/// The built corpus with `alter` had its way with it: what a wrong
+/// generated file would have built, for the record-binding and mesh
+/// refusals to be tested against.
+#[cfg(test)]
+pub(crate) fn build(alter: impl FnOnce(&mut SeedManifest)) -> SeedManifest {
+    let mut manifest = construct();
+    alter(&mut manifest);
+    manifest
+}
 
 /// The digest of kconserv of the reference mesh, as the record and the
 /// manifest pin it: the table the package used to store, reproduced from
@@ -54,8 +67,104 @@ pub const REFERENCE_KCONSERV_SHA256: &str =
 /// The index domain of a momentum axis.
 const MOMENTUM: &str = "nk";
 
-/// Whether `text` is a SHA-256 digest as the artifacts write one: 64
-/// lowercase hexadecimal digits.
+/// The spec types the generated corpus fills
+/// ([`crate::seed::static_corpus`]): the shapes of the stored data, without
+/// anything the runtime derives. Every float is stored as its exact
+/// IEEE-754 bits and converted with `f64::from_bits`; every extent, byte
+/// count and GEMM side is computed from the equation, domains and system.
+///
+/// A reference system: its name, and the extent of every index domain.
+pub type SystemSpec = (&'static str, &'static [(&'static str, u64)]);
+
+/// One tensor of the shared registry: its stored axes, its index domains
+/// (or its recorded extents, for a side file), its storage dtype, and the
+/// four generator inputs as exact bits.
+pub struct TensorSpec {
+    pub id: &'static str,
+    pub labels: Option<&'static str>,
+    pub domains: Option<&'static str>,
+    pub extents: &'static [u64],
+    pub storage: Option<&'static str>,
+    pub zero_bits: u64,
+    pub im_bits: u64,
+    pub exactly_real: bool,
+    /// `log2 |x|` at the contract's quantile levels, as exact bits; `None`
+    /// for an all-zero scope.
+    pub quantiles: Option<&'static [u64]>,
+}
+
+/// An operand a row names: the tensor, and a view where it is one array
+/// with another.
+pub struct SpecOperand {
+    pub tensor: &'static str,
+    pub view: Option<View>,
+}
+
+/// A row of the corpus: its equation, its index domains, its tier, its
+/// concrete operands, and its Rule 2A realization, stated or realized.
+pub struct RowSpec {
+    pub corpus: &'static str,
+    pub case: &'static str,
+    pub equation: &'static str,
+    pub domains: &'static str,
+    pub tier: u8,
+    pub operands: [Option<SpecOperand>; 3],
+    pub realization: Option<SpecRealization>,
+}
+
+/// One operand of a realized call or of a stated call site, as stored: the
+/// parent, whether the route hands the conjugate, one index expression per
+/// momentum axis, and the block axes as the operand's labels.
+pub struct SpecRead {
+    pub tensor: &'static str,
+    pub conj: bool,
+    pub momenta: &'static [SpecExpr],
+    pub axes: &'static str,
+}
+
+/// A call site a plan-only row states.
+pub struct SpecSite {
+    pub equation: Option<&'static str>,
+    pub metadata: &'static [&'static str],
+    pub a: SpecRead,
+    pub b: SpecRead,
+}
+
+/// A row's realization, as stored.
+pub enum SpecRealization {
+    Realized {
+        metadata: &'static [&'static str],
+        r#loop: &'static str,
+        coefficient: &'static str,
+        a: SpecRead,
+        b: SpecRead,
+        alias: bool,
+        /// The k-point of the metadata `kc`, as an expression of the others,
+        /// for a (T) call.
+        kc: Option<&'static SpecExpr>,
+    },
+    PlanOnly {
+        metadata: &'static [&'static str],
+        reason: &'static str,
+        sites: &'static [SpecSite],
+    },
+}
+
+/// An index expression as stored: a name -- the Gamma point `0`, a metadata
+/// name, or a label of the operand -- or `["K", a, b, c]`.
+#[derive(Clone, Copy, Debug)]
+pub enum SpecExpr {
+    Name(&'static str),
+    K(&'static [SpecExpr]),
+}
+
+/// What `momentum.record` states of the record, as stored.
+pub struct RecordBindingSpec {
+    pub file: &'static str,
+    pub schema: &'static str,
+    pub sha256: &'static str,
+}
+
 fn is_sha256(text: &str) -> bool {
     text.len() == 64
         && text
@@ -85,10 +194,10 @@ pub struct Momentum {
     /// The index of the Gamma point: 0, as every realization writes it.
     pub gamma_index: usize,
     /// The binding of the executable Rule 2A contract to the record it was
-    /// accepted by: the record's file, schema and SHA-256
-    /// ([`SeedManifest::check_record`]).  Not general provenance: a run that
-    /// realizes a call may check its record, and nothing else of the evidence
-    /// is needed to run.
+    /// accepted by: the record's file, schema and SHA-256 (the tests'
+    /// `SeedManifest::check_record` holds the fixture to it).  Not general
+    /// provenance: a run that realizes a call may check its record, and
+    /// nothing else of the evidence is needed to run.
     pub record: RecordBinding,
 }
 
@@ -136,8 +245,7 @@ pub struct Tensor {
 }
 
 /// Whether every imaginary part of the tensor is exactly zero.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Structure {
     ExactlyReal,
     Complex,
@@ -181,7 +289,7 @@ impl Row {
 }
 
 /// The tensor an operand names.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OperandRef {
     /// The tensor's id.
     pub tensor: String,
@@ -189,8 +297,7 @@ pub struct OperandRef {
 }
 
 /// A view the harness takes of an operand that is one array with another.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
     /// The conjugate: the operand is the same array as another, conjugated.
     Conj,
@@ -206,7 +313,7 @@ impl View {
 }
 
 /// The shape of the row's GEMM at the reference extents.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Gemm {
     pub m: u64,
     pub n: u64,
@@ -640,332 +747,19 @@ pub fn derive(
 }
 
 impl SeedManifest {
-    /// A manifest from its JSON text, checked against itself.
-    pub fn parse(text: &str) -> Result<SeedManifest, SeedError> {
-        let raw: Raw = serde_json::from_str(text)
-            .map_err(|e| SeedError::Manifest(format!("not a manifest of schema {SCHEMA}: {e}")))?;
-        let mut problems = Vec::new();
-        if raw.schema != SCHEMA {
-            problems.push(format!(
-                "the manifest is schema {}, not {SCHEMA}",
-                raw.schema
-            ));
-        }
-        let systems: BTreeMap<String, BTreeMap<String, u64>> = raw
-            .systems
-            .iter()
-            .map(|(system, raw)| (system.clone(), raw.extents.clone()))
-            .collect();
-        for (system, extents) in &systems {
-            if extents.is_empty() {
-                problems.push(format!("system {system} has no extents"));
-            }
-            for (domain, extent) in extents {
-                if *extent == 0 {
-                    problems.push(format!("system {system}: domain {domain} has extent 0"));
-                }
-            }
-        }
-        let momentum = raw.momentum;
-        let mesh = Mesh::new(&momentum.mesh);
-        if let Err(error) = &mesh {
-            problems.push(format!("momentum.mesh {:?} {error}", momentum.mesh));
-        }
-        let mut momentum_problems = Vec::new();
-        if momentum.domain != MOMENTUM {
-            momentum_problems.push(format!(
-                "momentum.domain is {:?}, not {MOMENTUM:?}",
-                momentum.domain
-            ));
-        }
-        if momentum.gamma_index != 0 {
-            momentum_problems.push(format!(
-                "momentum.gamma_index is {}, not 0",
-                momentum.gamma_index
-            ));
-        }
-        if let Ok(mesh) = mesh {
-            if mesh.nk() != momentum.nk {
-                momentum_problems.push(format!(
-                    "momentum.nk is {}, but the mesh {:?} has {} k-points",
-                    momentum.nk,
-                    momentum.mesh,
-                    mesh.nk()
-                ));
-            }
-        }
-        let binding = RecordBinding {
-            file: momentum.record.file.clone(),
-            schema: momentum.record.schema.clone(),
-            sha256: momentum.record.sha256.clone(),
-        };
-        if binding.file.is_empty() || binding.schema.is_empty() {
-            momentum_problems.push("momentum.record names no file or schema".to_string());
-        }
-        if !is_sha256(&binding.sha256) {
-            momentum_problems.push(format!(
-                "momentum.record.sha256 is {:?}, not a 64-digit lowercase digest",
-                binding.sha256
-            ));
-        }
-        problems.extend(momentum_problems.iter().cloned());
-
-        let mut tensors: BTreeMap<String, Tensor> = BTreeMap::new();
-        for (id, tensor) in &raw.tensors {
-            let system = id.split(':').next().unwrap_or_default().to_string();
-            if !systems.contains_key(&system) {
-                problems.push(format!("{id}: its system {system:?} has no extents"));
-            }
-            let mut tensor_problems = Vec::new();
-            let (labels, extents) = match (
-                tensor.index_domains.as_deref(),
-                tensor.labels.as_deref(),
-                tensor.extents.as_deref(),
-            ) {
-                (Some(domains), None, None) => {
-                    let (labels, extents) =
-                        axes_of(domains, &system, &systems, &mut tensor_problems);
-                    (labels, extents)
-                }
-                (None, Some(labels), Some(extents))
-                    if !labels.is_empty() && !extents.is_empty() =>
-                {
-                    if labels.chars().count() != extents.len() {
-                        tensor_problems.push(format!(
-                            "{id}: {} axis names for {} extents",
-                            labels.chars().count(),
-                            extents.len()
-                        ));
-                    }
-                    (labels.to_string(), extents.to_vec())
-                }
-                (Some(_), _, _) | (None, _, _) => {
-                    tensor_problems.push(format!(
-                        "{id}: a tensor has index domains, or labels and extents, and not both \
-                         or neither"
-                    ));
-                    (String::new(), Vec::new())
-                }
-            };
-            let spec = ScopeSpec::new(&tensor.scope)
-                .map_err(|problem| tensor_problems.push(format!("{id}: {problem}")))
-                .ok();
-            let structure = if tensor.scope.exactly_real {
-                Structure::ExactlyReal
-            } else {
-                Structure::Complex
-            };
-            let storage_dtype = tensor.storage_dtype.as_deref().and_then(|dtype| {
-                DType::parse(dtype).or_else(|| {
-                    tensor_problems
-                        .push(format!("{id}: storage dtype {dtype:?} is not c64 or f64"));
-                    None
-                })
-            });
-            problems.append(&mut tensor_problems);
-            if let Some(spec) = spec {
-                tensors.insert(
-                    id.clone(),
-                    Tensor {
-                        system,
-                        labels,
-                        index_domains: tensor.index_domains.clone(),
-                        extents,
-                        structure,
-                        table: tensor.scope.clone(),
-                        spec,
-                        storage_dtype,
-                    },
-                );
-            }
-        }
-
-        let mut rows: Vec<Row> = Vec::with_capacity(raw.rows.len());
-        let mut names = BTreeSet::new();
-        for raw_row in &raw.rows {
-            let name = format!("{}/{}", raw_row.corpus, raw_row.case);
-            if raw_row.corpus.is_empty() || raw_row.case.is_empty() || raw_row.case.contains('/') {
-                problems.push(format!("{name}: a row is `corpus/case` of non-empty parts"));
-            }
-            if !names.insert(name.clone()) {
-                problems.push(format!("{name}: two rows have one name"));
-            }
-            if !matches!(raw_row.tier, 1 | 2) {
-                problems.push(format!("{name}: tier {} is not 1 or 2", raw_row.tier));
-            }
-            let mut row_problems = Vec::new();
-            let equation = Equation::parse(&raw_row.equation);
-            let domains = parse_domains(&raw_row.index_domains);
-            let mut operands: [Option<OperandRef>; 3] = [None, None, None];
-            let mut operand_system: Option<String> = None;
-            let operands_raw = [
-                &raw_row.operands.a,
-                &raw_row.operands.b,
-                &raw_row.operands.c,
-            ];
-            for role in Role::ALL {
-                let Some(operand) = operands_raw[role.index()] else {
-                    continue;
-                };
-                let at = format!("{name}: operand {}", role.name());
-                match tensors.get(&operand.tensor) {
-                    Some(tensor) => {
-                        // Every operand of a row is of one system, the one
-                        // the row's extents are derived at: an operand of
-                        // another system would be given extents that are not
-                        // its own.  A realized row's operands are parents the
-                        // realization reads a part of, checked there.
-                        match &operand_system {
-                            None => operand_system = Some(tensor.system.clone()),
-                            Some(first)
-                                if raw_row.realization.is_none() && *first != tensor.system =>
-                            {
-                                row_problems.push(format!(
-                                    "{at} is {} of system {:?}, but the row's first operand is of \
-                                     system {first:?}: a row's operands are of one system, the one \
-                                     its extents are derived at",
-                                    operand.tensor, tensor.system
-                                ));
-                            }
-                            Some(_) => {}
-                        }
-                        operands[role.index()] = Some(OperandRef {
-                            tensor: operand.tensor.clone(),
-                            view: operand.view,
-                        });
-                    }
-                    None => row_problems.push(format!(
-                        "{at} names the undefined tensor {}",
-                        operand.tensor
-                    )),
-                }
-            }
-            let Some(system) = operand_system else {
-                problems.push(format!("{name}: a row names no operand of the manifest"));
-                continue;
-            };
-            let base = match systems.get(&system) {
-                Some(base) => base,
-                None => {
-                    problems.push(format!("{name}: its system {system:?} has no extents"));
-                    continue;
-                }
-            };
-            let (equation, domains) = match (equation, domains) {
-                (Ok(equation), Ok(domains)) => (equation, domains),
-                (Err(problem), _) => {
-                    problems.push(format!("{name}: {problem}"));
-                    continue;
-                }
-                (_, Err(problem)) => {
-                    problems.push(format!("{name}: {problem}"));
-                    continue;
-                }
-            };
-            let numbers = match derive(&equation, &domains, base) {
-                Ok(numbers) => numbers,
-                Err(problem) => {
-                    problems.push(format!("{name}: {problem}"));
-                    continue;
-                }
-            };
-            // Every operand tensor has the extents of its labels; a realized
-            // or stated row's operands are parents the realization reads a
-            // part of, checked by the realization instead.
-            for role in Role::ALL
-                .into_iter()
-                .filter(|_| raw_row.realization.is_none())
-            {
-                let Some(operand) = &operands[role.index()] else {
-                    continue;
-                };
-                let text = equation.text(role);
-                let wanted: Option<Vec<u64>> = text
-                    .chars()
-                    .map(|label| {
-                        domains
-                            .iter()
-                            .find(|&&(found, _)| found == label)
-                            .and_then(|(_, domain)| base.get(domain))
-                            .copied()
-                    })
-                    .collect();
-                let tensor = &tensors[&operand.tensor];
-                if wanted.as_ref() != Some(&tensor.extents) {
-                    row_problems.push(format!(
-                        "{name}: operand {} is {} with extents {:?}, but its labels {text:?} have \
-                         {wanted:?} at the reference extents",
-                        role.name(),
-                        operand.tensor,
-                        tensor.extents
-                    ));
-                }
-            }
-            let realization = raw_row.realization.as_ref().and_then(|realization| {
-                realization_of(
-                    realization,
-                    &name,
-                    raw_row.tier,
-                    &equation,
-                    &domains,
-                    &systems,
-                    &tensors,
-                    &numbers,
-                    &operands,
-                    &mut row_problems,
-                )
-            });
-            if !row_problems.is_empty() {
-                problems.append(&mut row_problems);
-                continue;
-            }
-            rows.push(Row {
-                corpus: raw_row.corpus.clone(),
-                case: raw_row.case.clone(),
-                equation: raw_row.equation.clone(),
-                index_domains: raw_row.index_domains.clone(),
-                tier: raw_row.tier,
-                system,
-                operands,
-                footprint_bytes: numbers.footprint,
-                peak_bytes: numbers.peak,
-                operand_bytes: [numbers.a, numbers.b, numbers.c],
-                gemm: Gemm {
-                    m: numbers.m,
-                    n: numbers.n,
-                    k: numbers.k,
-                    batch: numbers.batch,
-                },
-                realization,
-            });
-        }
-        if problems.is_empty() {
-            Ok(SeedManifest {
-                base_seed_default: raw.base_seed_default,
-                systems,
-                tensors,
-                rows,
-                momentum: Momentum {
-                    domain: momentum.domain,
-                    mesh: mesh.expect("a mesh, checked above"),
-                    gamma_index: momentum.gamma_index,
-                    record: binding,
-                },
-            })
-        } else {
-            Err(SeedError::Manifest(problems.join("\n")))
-        }
+    /// The seed corpus the harness compiles in: built once from the
+    /// generated static specs ([`crate::seed::static_corpus`]) by the same construction
+    /// the manifest reader performed -- every extent, byte count and GEMM
+    /// side derived here, every scope float from its exact bits.  A problem
+    /// in the generated data is a panic naming it: the data was checked when
+    /// it was generated, and the static consistency tests hold the accepted
+    /// counts.
+    pub fn corpus() -> &'static SeedManifest {
+        static CORPUS: OnceLock<SeedManifest> = OnceLock::new();
+        CORPUS.get_or_init(construct)
     }
 
-    /// The vendored manifest: its pin is checked before the text is read,
-    /// and its counts are the accepted ones.
-    pub fn vendored() -> Result<SeedManifest, SeedError> {
-        vendored::check_pins().map_err(SeedError::Manifest)?;
-        let manifest = Self::parse(vendored::MANIFEST)?;
-        manifest.check_accepted().map_err(SeedError::Manifest)?;
-        Ok(manifest)
-    }
-
+    #[cfg(test)]
     /// Whether `text` is the record the manifest's `momentum.record` binds,
     /// and the record the manifest's mesh and rows name: it is the bytes of
     /// the digest the binding names, of the schema the binding names;
@@ -1381,6 +1175,294 @@ impl SeedManifest {
 
 /// The axes of a tensor from its index domains: the labels, and the extents
 /// the system gives their domains; a problem names the label and the domain.
+/// The corpus from the generated static specs ([`crate::seed::static_corpus`]).  The
+/// construction is the manifest reader's, minus the JSON: the same extents,
+/// bytes and GEMM sides are derived, the same checks are made, and a
+/// problem is a panic naming it, because the data is not a file a user
+/// handed over but reviewed source the generator wrote.
+fn construct() -> SeedManifest {
+    assert_eq!(
+        statics::MOMENTUM_DOMAIN,
+        MOMENTUM,
+        "the generated momentum domain"
+    );
+    assert_eq!(
+        statics::MOMENTUM_GAMMA_INDEX,
+        0,
+        "the generated Gamma point"
+    );
+    let mesh = Mesh::new(statics::MOMENTUM_MESH)
+        .expect("the generated reference mesh is three positive extents");
+    assert_eq!(mesh.nk(), statics::MOMENTUM_NK, "the generated momentum.nk");
+    assert!(
+        is_sha256(statics::MOMENTUM_RECORD.sha256),
+        "the generated momentum.record.sha256 is not a 64-digit lowercase digest"
+    );
+    let mut problems = Vec::new();
+    let systems: BTreeMap<String, BTreeMap<String, u64>> = statics::SYSTEMS
+        .iter()
+        .map(|(system, domains)| {
+            (
+                system.to_string(),
+                domains
+                    .iter()
+                    .map(|(domain, extent)| (domain.to_string(), *extent))
+                    .collect(),
+            )
+        })
+        .collect();
+    let mut tensors: BTreeMap<String, Tensor> = BTreeMap::new();
+    for tensor in statics::TENSORS {
+        let id = tensor.id;
+        let system = id.split(':').next().unwrap_or_default().to_string();
+        if !systems.contains_key(&system) {
+            problems.push(format!("{id}: its system {system:?} has no extents"));
+        }
+        let mut tensor_problems = Vec::new();
+        let (labels, extents) = match (tensor.domains, tensor.labels) {
+            (Some(domains), None) => axes_of(domains, &system, &systems, &mut tensor_problems),
+            (None, Some(labels)) if !labels.is_empty() && !tensor.extents.is_empty() => {
+                if labels.chars().count() != tensor.extents.len() {
+                    tensor_problems.push(format!(
+                        "{id}: {} axis names for {} extents",
+                        labels.chars().count(),
+                        tensor.extents.len()
+                    ));
+                }
+                (labels.to_string(), tensor.extents.to_vec())
+            }
+            _ => {
+                tensor_problems.push(format!(
+                    "{id}: a tensor has index domains, or labels and extents, and not both or \
+                     neither"
+                ));
+                (String::new(), Vec::new())
+            }
+        };
+        let table = ScopeTable {
+            elements: None,
+            denormal_frac: None,
+            nonfinite: None,
+            max_abs: None,
+            rms: None,
+            zero_frac: f64::from_bits(tensor.zero_bits),
+            im_frac: f64::from_bits(tensor.im_bits),
+            exactly_real: tensor.exactly_real,
+            abs_quantiles: None,
+            abs_quantiles_log2: tensor.quantiles.map(|bits| {
+                bits.iter()
+                    .map(|bits| f64::from_bits(*bits))
+                    .collect::<Vec<f64>>()
+            }),
+        };
+        let spec = ScopeSpec::new(&table)
+            .map_err(|problem| tensor_problems.push(format!("{id}: {problem}")))
+            .ok();
+        let structure = if tensor.exactly_real {
+            Structure::ExactlyReal
+        } else {
+            Structure::Complex
+        };
+        let storage_dtype = tensor.storage.and_then(|dtype| {
+            DType::parse(dtype).or_else(|| {
+                tensor_problems.push(format!("{id}: storage dtype {dtype:?} is not c64 or f64"));
+                None
+            })
+        });
+        problems.append(&mut tensor_problems);
+        if let Some(spec) = spec {
+            tensors.insert(
+                id.to_string(),
+                Tensor {
+                    system,
+                    labels,
+                    index_domains: tensor.domains.map(str::to_string),
+                    extents,
+                    structure,
+                    table,
+                    spec,
+                    storage_dtype,
+                },
+            );
+        }
+    }
+
+    let mut rows: Vec<Row> = Vec::with_capacity(statics::ROWS.len());
+    let mut names = BTreeSet::new();
+    for raw_row in statics::ROWS {
+        let name = format!("{}/{}", raw_row.corpus, raw_row.case);
+        if raw_row.corpus.is_empty() || raw_row.case.is_empty() || raw_row.case.contains('/') {
+            problems.push(format!("{name}: a row is `corpus/case` of non-empty parts"));
+        }
+        if !names.insert(name.clone()) {
+            problems.push(format!("{name}: two rows have one name"));
+        }
+        if !matches!(raw_row.tier, 1 | 2) {
+            problems.push(format!("{name}: tier {} is not 1 or 2", raw_row.tier));
+        }
+        let mut row_problems = Vec::new();
+        let equation = Equation::parse(raw_row.equation);
+        let domains = parse_domains(raw_row.domains);
+        let mut operands: [Option<OperandRef>; 3] = [None, None, None];
+        let mut operand_system: Option<String> = None;
+        for role in Role::ALL {
+            let Some(operand) = raw_row.operands[role.index()].as_ref() else {
+                continue;
+            };
+            let at = format!("{name}: operand {}", role.name());
+            match tensors.get(operand.tensor) {
+                Some(tensor) => {
+                    // Every operand of a row is of one system, the one
+                    // the row's extents are derived at: an operand of
+                    // another system would be given extents that are not
+                    // its own.  A realized row's operands are parents the
+                    // realization reads a part of, checked there.
+                    match &operand_system {
+                        None => operand_system = Some(tensor.system.clone()),
+                        Some(first) if raw_row.realization.is_none() && *first != tensor.system => {
+                            row_problems.push(format!(
+                                "{at} is {} of system {:?}, but the row's first operand is of \
+                                 system {first:?}: a row's operands are of one system, the one \
+                                 its extents are derived at",
+                                operand.tensor, tensor.system
+                            ));
+                        }
+                        Some(_) => {}
+                    }
+                    operands[role.index()] = Some(OperandRef {
+                        tensor: operand.tensor.to_string(),
+                        view: operand.view,
+                    });
+                }
+                None => row_problems.push(format!(
+                    "{at} names the undefined tensor {}",
+                    operand.tensor
+                )),
+            }
+        }
+        let Some(system) = operand_system else {
+            problems.push(format!("{name}: a row names no operand of the manifest"));
+            continue;
+        };
+        let base = match systems.get(&system) {
+            Some(base) => base,
+            None => {
+                problems.push(format!("{name}: its system {system:?} has no extents"));
+                continue;
+            }
+        };
+        let (equation, domains) = match (equation, domains) {
+            (Ok(equation), Ok(domains)) => (equation, domains),
+            (Err(problem), _) => {
+                problems.push(format!("{name}: {problem}"));
+                continue;
+            }
+            (_, Err(problem)) => {
+                problems.push(format!("{name}: {problem}"));
+                continue;
+            }
+        };
+        let numbers = match derive(&equation, &domains, base) {
+            Ok(numbers) => numbers,
+            Err(problem) => {
+                problems.push(format!("{name}: {problem}"));
+                continue;
+            }
+        };
+        // Every operand tensor has the extents of its labels; a realized
+        // or stated row's operands are parents the realization reads a
+        // part of, checked by the realization instead.
+        for role in Role::ALL
+            .into_iter()
+            .filter(|_| raw_row.realization.is_none())
+        {
+            let Some(operand) = &operands[role.index()] else {
+                continue;
+            };
+            let text = equation.text(role);
+            let wanted: Option<Vec<u64>> = text
+                .chars()
+                .map(|label| {
+                    domains
+                        .iter()
+                        .find(|&&(found, _)| found == label)
+                        .and_then(|(_, domain)| base.get(domain))
+                        .copied()
+                })
+                .collect();
+            let tensor = &tensors[&operand.tensor];
+            if wanted.as_ref() != Some(&tensor.extents) {
+                row_problems.push(format!(
+                    "{name}: operand {} is {} with extents {:?}, but its labels {text:?} have \
+                     {wanted:?} at the reference extents",
+                    role.name(),
+                    operand.tensor,
+                    tensor.extents
+                ));
+            }
+        }
+        let realization = raw_row.realization.as_ref().and_then(|realization| {
+            realization_of(
+                realization,
+                &name,
+                raw_row.tier,
+                &equation,
+                &domains,
+                &systems,
+                &tensors,
+                &numbers,
+                &operands,
+                &mut row_problems,
+            )
+        });
+        if !row_problems.is_empty() {
+            problems.append(&mut row_problems);
+            continue;
+        }
+        rows.push(Row {
+            corpus: raw_row.corpus.to_string(),
+            case: raw_row.case.to_string(),
+            equation: raw_row.equation.to_string(),
+            index_domains: raw_row.domains.to_string(),
+            tier: raw_row.tier,
+            system,
+            operands,
+            footprint_bytes: numbers.footprint,
+            peak_bytes: numbers.peak,
+            operand_bytes: [numbers.a, numbers.b, numbers.c],
+            gemm: Gemm {
+                m: numbers.m,
+                n: numbers.n,
+                k: numbers.k,
+                batch: numbers.batch,
+            },
+            realization,
+        });
+    }
+    if !problems.is_empty() {
+        panic!(
+            "the generated seed corpus is inconsistent:\n  {}",
+            problems.join("\n  ")
+        );
+    }
+    SeedManifest {
+        base_seed_default: statics::BASE_SEED_DEFAULT,
+        systems,
+        tensors,
+        rows,
+        momentum: Momentum {
+            domain: statics::MOMENTUM_DOMAIN.to_string(),
+            mesh,
+            gamma_index: statics::MOMENTUM_GAMMA_INDEX,
+            record: RecordBinding {
+                file: statics::MOMENTUM_RECORD.file.to_string(),
+                schema: statics::MOMENTUM_RECORD.schema.to_string(),
+                sha256: statics::MOMENTUM_RECORD.sha256.to_string(),
+            },
+        },
+    }
+}
+
 fn axes_of(
     domains: &str,
     system: &str,
@@ -1417,9 +1499,9 @@ fn axes_of(
 /// its tensor, its equation and its system.
 fn read_of(
     role: Role,
-    raw: &RawRead,
+    raw: &SpecRead,
     labels: &str,
-    metadata: &[String],
+    metadata: &[&str],
     domains: &[(char, String)],
     systems: &BTreeMap<String, BTreeMap<String, u64>>,
     tensors: &BTreeMap<String, Tensor>,
@@ -1428,7 +1510,7 @@ fn read_of(
     problems: &mut Vec<String>,
 ) -> Option<Read> {
     let operand: Vec<char> = labels.chars().collect();
-    let Some(tensor) = tensors.get(&raw.tensor) else {
+    let Some(tensor) = tensors.get(raw.tensor) else {
         problems.push(format!(
             "{where_}: operand {}: read from the undefined tensor {}",
             role.name(),
@@ -1487,9 +1569,9 @@ fn read_of(
     };
     let mut taken = Vec::new();
     let mut sources: Vec<Expr> = Vec::with_capacity(parent.len());
-    for expr in &raw.momenta {
+    for expr in raw.momenta {
         sources.push(resolve(
-            expr, labels, metadata, &mut taken, where_, problems,
+            *expr, labels, metadata, &mut taken, where_, problems,
         ));
     }
     let left: Vec<usize> = (0..operand.len())
@@ -1542,7 +1624,7 @@ fn read_of(
         }
     }
     Some(Read {
-        tensor: raw.tensor.clone(),
+        tensor: raw.tensor.to_string(),
         labels: labels.to_string(),
         extents,
         conj: raw.conj,
@@ -1568,7 +1650,7 @@ fn refused(problems: &mut Vec<String>, where_: &str, role: Role, tensor: &str, w
 
 /// The names of a call's metadata: none empty, no two equal, and none a
 /// label of the equation it belongs to.
-fn check_metadata(names: &[String], equation: &str, where_: &str, problems: &mut Vec<String>) {
+fn check_metadata(names: &[&str], equation: &str, where_: &str, problems: &mut Vec<String>) {
     let labels: Vec<char> = equation
         .split("->")
         .next()
@@ -1576,11 +1658,11 @@ fn check_metadata(names: &[String], equation: &str, where_: &str, problems: &mut
         .chars()
         .filter(|c| c.is_ascii_alphabetic())
         .collect();
-    if names.iter().any(String::is_empty) {
+    if names.iter().any(|name| name.is_empty()) {
         problems.push(format!("{where_}: a name of the call's metadata is empty"));
     }
     let mut distinct = names.to_vec();
-    distinct.sort();
+    distinct.sort_unstable();
     distinct.dedup();
     if distinct.len() != names.len() {
         problems.push(format!(
@@ -1600,7 +1682,7 @@ fn check_metadata(names: &[String], equation: &str, where_: &str, problems: &mut
 /// A row's realization, checked against its equation, its labels' extents
 /// and its tensors; `None` where the row has none.
 fn realization_of(
-    raw: &RawRealization,
+    raw: &SpecRealization,
     name: &str,
     tier: u8,
     equation: &Equation,
@@ -1613,7 +1695,7 @@ fn realization_of(
 ) -> Option<Realization> {
     let counted = [numbers.a, numbers.b, numbers.c];
     match raw {
-        RawRealization::PlanOnly {
+        SpecRealization::PlanOnly {
             metadata: names,
             reason,
             sites,
@@ -1627,7 +1709,7 @@ fn realization_of(
             }
             for (index, site) in sites.iter().enumerate() {
                 let row_equation = equation_string(equation);
-                let text = site.equation.as_deref().unwrap_or(&row_equation);
+                let text = site.equation.unwrap_or(&row_equation);
                 let stated = match Equation::parse(text) {
                     Ok(stated) => stated,
                     Err(problem) => {
@@ -1636,7 +1718,7 @@ fn realization_of(
                     }
                 };
                 check_metadata(
-                    &site.metadata,
+                    site.metadata,
                     text,
                     &format!("{name}, call site {index}"),
                     problems,
@@ -1646,7 +1728,7 @@ fn realization_of(
                         role,
                         if role == Role::A { &site.a } else { &site.b },
                         stated.text(role),
-                        &site.metadata,
+                        site.metadata,
                         domains,
                         systems,
                         tensors,
@@ -1657,11 +1739,11 @@ fn realization_of(
                 }
             }
             Some(Realization::PlanOnly {
-                reason: reason.clone(),
+                reason: reason.to_string(),
                 sites: sites.len(),
             })
         }
-        RawRealization::Realized {
+        SpecRealization::Realized {
             metadata: names,
             r#loop,
             coefficient,
@@ -1746,10 +1828,10 @@ fn realization_of(
             if operands[Role::C.index()].is_some() {
                 problems.push(format!("{name}: a realized row names an output tensor"));
             }
-            let sector = kc.as_ref().map(|of| Sector {
+            let sector = kc.map(|of| Sector {
                 name: "kc".to_string(),
                 of: resolve(
-                    of,
+                    *of,
                     "",
                     names,
                     &mut Vec::new(),
@@ -1757,13 +1839,13 @@ fn realization_of(
                     problems,
                 ),
             });
-            if sector.is_some() && !names.iter().any(|n| n == "kc") {
+            if sector.is_some() && !names.contains(&"kc") {
                 problems.push(format!("{name}: the realization gives the k-point of the metadata kc, which the call's metadata does not name"));
             }
             Some(Realization::Realized(Box::new(Realized {
-                metadata: names.clone(),
-                calls: r#loop.clone(),
-                coefficient: coefficient.clone(),
+                metadata: names.iter().map(|name| name.to_string()).collect(),
+                calls: r#loop.to_string(),
+                coefficient: coefficient.to_string(),
                 a: a?,
                 b: b?,
                 alias: *alias,
@@ -1784,9 +1866,9 @@ fn equation_string(equation: &Equation) -> String {
 /// reads are collected in `taken`; one that resolves to nothing is named and
 /// read as the Gamma point.
 fn resolve(
-    raw: &RawExpr,
+    raw: SpecExpr,
     labels: &str,
-    metadata: &[String],
+    metadata: &[&str],
     taken: &mut Vec<usize>,
     where_: &str,
     problems: &mut Vec<String>,
@@ -1798,10 +1880,10 @@ fn resolve(
         }};
     }
     match raw {
-        RawExpr::Name(text) => {
+        SpecExpr::Name(text) => {
             if text == "0" {
                 Expr::Gamma
-            } else if let Some(position) = metadata.iter().position(|name| name == text) {
+            } else if let Some(position) = metadata.iter().position(|name| **name == *text) {
                 Expr::Meta(position)
             } else if let Some(position) =
                 labels.chars().position(|label| label.to_string() == *text)
@@ -1815,142 +1897,15 @@ fn resolve(
                 ))
             }
         }
-        RawExpr::K(parts) => match parts.as_slice() {
-            [RawExpr::Name(k), a, b, c] if k == "K" => Expr::K(
-                Box::new(resolve(a, labels, metadata, taken, where_, problems)),
-                Box::new(resolve(b, labels, metadata, taken, where_, problems)),
-                Box::new(resolve(c, labels, metadata, taken, where_, problems)),
+        SpecExpr::K(parts) => match parts {
+            [SpecExpr::Name(k), a, b, c] if *k == "K" => Expr::K(
+                Box::new(resolve(*a, labels, metadata, taken, where_, problems)),
+                Box::new(resolve(*b, labels, metadata, taken, where_, problems)),
+                Box::new(resolve(*c, labels, metadata, taken, where_, problems)),
             ),
             _ => refuse!(format!("{parts:?} is not [\"K\", a, b, c]")),
         },
     }
-}
-
-// ---------------------------------------------------------------- raw shapes --
-
-#[derive(Deserialize)]
-struct Raw {
-    schema: String,
-    base_seed_default: u64,
-    systems: BTreeMap<String, RawSystem>,
-    momentum: RawMomentum,
-    tensors: BTreeMap<String, RawTensor>,
-    rows: Vec<RawRow>,
-}
-
-/// A reference system: the extent of every index domain.
-#[derive(Deserialize)]
-struct RawSystem {
-    extents: BTreeMap<String, u64>,
-}
-
-#[derive(Deserialize)]
-struct RawMomentum {
-    domain: String,
-    nk: usize,
-    mesh: Vec<usize>,
-    gamma_index: usize,
-    record: RawRecordBinding,
-}
-
-/// What `momentum.record` states, as the manifest writes it.
-#[derive(Debug, Deserialize)]
-struct RawRecordBinding {
-    file: String,
-    schema: String,
-    sha256: String,
-}
-
-#[derive(Deserialize)]
-struct RawTensor {
-    #[serde(default)]
-    index_domains: Option<String>,
-    #[serde(default)]
-    labels: Option<String>,
-    #[serde(default)]
-    extents: Option<Vec<u64>>,
-    #[serde(default)]
-    storage_dtype: Option<String>,
-    scope: ScopeTable,
-}
-
-#[derive(Deserialize)]
-struct RawRow {
-    corpus: String,
-    case: String,
-    equation: String,
-    index_domains: String,
-    tier: u8,
-    operands: RawOperands,
-    #[serde(default)]
-    realization: Option<RawRealization>,
-}
-
-/// A row's operands by role; `None` where the row has no such operand.
-#[derive(Deserialize, Default)]
-struct RawOperands {
-    #[serde(rename = "A", default)]
-    a: Option<RawOperand>,
-    #[serde(rename = "B", default)]
-    b: Option<RawOperand>,
-    #[serde(rename = "C", default)]
-    c: Option<RawOperand>,
-}
-
-#[derive(Deserialize)]
-struct RawOperand {
-    tensor: String,
-    #[serde(default)]
-    view: Option<View>,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum RawRealization {
-    Realized {
-        metadata: Vec<String>,
-        #[serde(rename = "loop")]
-        r#loop: String,
-        coefficient: String,
-        #[serde(rename = "A")]
-        a: RawRead,
-        #[serde(rename = "B")]
-        b: RawRead,
-        alias: bool,
-        #[serde(default)]
-        kc: Option<RawExpr>,
-    },
-    PlanOnly {
-        metadata: Vec<String>,
-        reason: String,
-        sites: Vec<RawSite>,
-    },
-}
-
-#[derive(Deserialize)]
-struct RawSite {
-    #[serde(default)]
-    equation: Option<String>,
-    metadata: Vec<String>,
-    #[serde(rename = "A")]
-    a: RawRead,
-    #[serde(rename = "B")]
-    b: RawRead,
-}
-
-#[derive(Deserialize)]
-struct RawRead {
-    tensor: String,
-    conj: bool,
-    momenta: Vec<RawExpr>,
-    axes: String,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum RawExpr {
-    Name(String),
-    K(Vec<RawExpr>),
 }
 
 #[cfg(test)]

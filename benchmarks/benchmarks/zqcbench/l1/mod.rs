@@ -32,7 +32,7 @@ use std::process::ExitCode;
 
 use tcontract_bench::seed::generator::DType;
 use tcontract_bench::seed::manifest::SeedManifest;
-use tcontract_bench::seed::{sha256, vendored};
+use tcontract_bench::seed::static_corpus::{CORPUS_SOURCE_COMMIT, CORPUS_SOURCE_SHA256};
 use tcontract_exec::Exec;
 
 use crate::{die, Options, Statistic, ENGINE_ORDER};
@@ -351,7 +351,7 @@ pub(crate) fn argument_error(cmd: &str, args: &[String], threads: usize) -> Opti
         return None;
     }
     let opts = SeedOptions::parse_mode(args, threads, true);
-    let manifest = SeedManifest::vendored().ok()?;
+    let manifest = SeedManifest::corpus();
     let unmatched: Vec<String> = opts
         .bench
         .families
@@ -410,18 +410,12 @@ pub fn run(cmd: &str, args: &[String], threads: usize, exec: &mut Exec<'_>) -> E
     } else {
         SeedOptions::parse(args, threads)
     };
-    let manifest = match SeedManifest::vendored() {
-        Ok(manifest) => manifest,
-        Err(error) => {
-            eprintln!("zqcbench: {error}");
-            return ExitCode::from(FAILED);
-        }
-    };
+    let manifest = SeedManifest::corpus();
     match cmd {
-        "verify" => verify::run(&opts, &manifest, exec),
-        "run" => run::run(&opts, &manifest, exec),
-        "seed-accept" => verify::accept(&opts, &manifest, exec),
-        _ => gen::run(&opts, &manifest, exec),
+        "verify" => verify::run(&opts, manifest, exec),
+        "run" => run::run(&opts, manifest, exec),
+        "seed-accept" => verify::accept(&opts, manifest, exec),
+        _ => gen::run(&opts, manifest, exec),
     }
 }
 
@@ -493,9 +487,9 @@ pub fn print_environment(opts: &SeedOptions, manifest: &SeedManifest) {
         recorded("ZQCBENCH_TCONTRACT_COMMIT", "not recorded")
     );
     println!(
-        "seed package: manifest {} from corpus commit {}",
-        &sha256::hex(&sha256::sha256(vendored::MANIFEST.as_bytes()))[..16],
-        vendored::source_commit().unwrap_or("unnamed")
+        "seed corpus : source manifest {} from corpus commit {}",
+        &CORPUS_SOURCE_SHA256[..16],
+        CORPUS_SOURCE_COMMIT
     );
     println!(
         "operands    : every row on the seed generator; the application's recorded operands \

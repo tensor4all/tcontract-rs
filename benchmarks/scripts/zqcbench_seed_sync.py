@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 """Check or refresh the vendored ZQCBench seed package against its corpus repository.
 
-`benchmarks/benchmarks/zqcbench/seed/` holds verbatim copies of four files of
-the corpus repository (tcontract-qcbench): the runtime manifest, the golden
-fixture, the call realizations and the generator contract; its README records
-the source commit and the SHA-256 of each file. The corpus keeps the
-provenance evidence; the harness vendors none of it. This script keeps the
-copies in step mechanically:
+`benchmarks/benchmarks/zqcbench/seed/` holds verbatim copies of three files of
+the corpus repository (tcontract-qcbench): the golden fixture, the call
+realizations and the generator contract; its README records the source commit
+and the SHA-256 of each file. The runtime manifest is NOT vendored as JSON:
+`benchmarks/src/seed/static_corpus.rs` is generated from it, as reviewed Rust
+source. The corpus keeps the provenance evidence; the harness vendors none of
+it. This script keeps the copies in step mechanically:
 
     zqcbench_seed_sync.py --check                  # vendored files == README pins
                                                    # == the bytes of the pinned commit
-    zqcbench_seed_sync.py --update --commit SHA    # copy the files from SHA, rewrite README
+                                                   # static_corpus.rs == what the pinned
+                                                   #   commit's manifest generates
+    zqcbench_seed_sync.py --update --commit SHA    # copy the files from SHA, regenerate
+                                                   #   static_corpus.rs, rewrite README
 
 The corpus checkout is the sibling directory `../tcontract-qcbench` unless
 `--corpus DIR` or `ZQCBENCH_CORPUS` names it. `--check` passes without one and
@@ -24,19 +28,22 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import re
+import struct
 import subprocess
 import sys
 from pathlib import Path
 
 FILES = (
-    "zqcbench_seed_manifest.json",
     "golden_generator.json",
     "call_realizations.json",
     "generator_contract.json",
 )
 SOURCE_DIR = "corpus/seed_generator"
+SOURCE_MANIFEST = "zqcbench_seed_manifest.json"
+STATIC_RS = Path("benchmarks/src/seed/static_corpus.rs")
 REPO = Path(__file__).resolve().parents[2]
 SEED_DIR = REPO / "benchmarks" / "benchmarks" / "zqcbench" / "seed"
 COMMIT_LINE = re.compile(r"at commit `([0-9a-f]{40})`")
@@ -82,7 +89,13 @@ def blob_at(corpus: Path, commit: str, name: str) -> bytes:
     return git(corpus, "show", "%s:%s/%s" % (commit, SOURCE_DIR, name))
 
 
-def check(seed_dir: Path, corpus: Path | None) -> list[str]:
+def source_manifest_at(corpus: Path, commit: str) -> bytes:
+    """The corpus's runtime manifest at `commit`: the development source the
+    static corpus is generated from."""
+    return git(corpus, "show", "%s:%s/%s" % (commit, SOURCE_DIR, SOURCE_MANIFEST))
+
+
+def check(seed_dir: Path, corpus: Path | None, static_path: Path | None = None) -> list[str]:
     """Everything that is out of order; empty when the copies are the pinned bytes."""
     readme = (seed_dir / "README.md").read_text(encoding="utf-8")
     problems: list[str] = []
@@ -104,6 +117,15 @@ def check(seed_dir: Path, corpus: Path | None) -> list[str]:
     for name in FILES:
         if blob_at(corpus, commit, name) != (seed_dir / name).read_bytes():
             problems.append("%s is not the file of commit %s" % (name, commit))
+    # The static corpus: exactly what the pinned commit's manifest generates.
+    static_path = static_path or REPO / STATIC_RS
+    if not static_path.is_file():
+        problems.append("%s is missing; run --update to generate it" % STATIC_RS)
+    else:
+        generated = rustfmt_normalize(static_rust(commit, source_manifest_at(corpus, commit)))
+        if static_path.read_text(encoding="utf-8") != generated:
+            problems.append("%s is not what the manifest of commit %s generates; run "
+                            "--update to regenerate it" % (STATIC_RS, commit))
     return problems
 
 
@@ -127,7 +149,7 @@ def moved_on(seed_dir: Path, corpus: Path) -> str | None:
         head[:12], where, commit[:12], [Path(c).name for c in changed] or "none")
 
 
-def update(seed_dir: Path, corpus: Path, commit: str) -> None:
+def update(seed_dir: Path, corpus: Path, commit: str, static_path: Path | None = None) -> None:
     """Copy the files from `commit` and rewrite the README's commit and pins.
 
     A file the README does not pin yet is pinned after the last pinned line;
@@ -161,6 +183,238 @@ def update(seed_dir: Path, corpus: Path, commit: str) -> None:
             pinned_at += 1
             lines.insert(pinned_at, "%s  %s" % (hashlib.sha256(blobs[name]).hexdigest(), name))
     readme_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    # The static corpus from the same commit's manifest, rustfmt-clean.
+    static_path = static_path or REPO / STATIC_RS
+    static_path.parent.mkdir(parents=True, exist_ok=True)
+    static_path.write_text(
+        rustfmt_normalize(static_rust(commit, source_manifest_at(corpus, commit))),
+        encoding="utf-8")
+
+
+# ----------------------------------------------------------- static Rust corpus --
+
+def _bits(value: float) -> str:
+    """A float's exact IEEE-754 double bits, as a Rust hexadecimal literal."""
+    return "0x%016x" % struct.unpack("<Q", struct.pack("<d", value))[0]
+
+
+def _rust_str(text: str) -> str:
+    out = text.replace("\\", "\\\\").replace('"', '\\"')
+    return '"%s"' % out
+
+
+def _expr_rust(expr) -> str:
+    """An index expression as a Rust `SpecExpr` literal: the stored JSON's
+    shapes, `["K", a, b, c]` and names, verbatim."""
+    if isinstance(expr, list):
+        parts = ", ".join(_expr_rust(part) for part in expr)
+        return "K(&[%s])" % parts
+    return "Name(%s)" % _rust_str(expr)
+
+
+def _read_rust(read: dict, indent: int) -> list[str]:
+    """A read's fields at `indent` spaces (`S::SpecRead {` sits 4 less)."""
+    pad = " " * indent
+    momenta = ", ".join(_expr_rust(e) for e in read["momenta"])
+    return [
+        "%stensor: %s," % (pad, _rust_str(read["tensor"])),
+        "%sconj: %s," % (pad, "true" if read["conj"] else "false"),
+        "%smomenta: &[%s]," % (pad, momenta),
+        "%saxes: %s," % (pad, _rust_str(read["axes"])),
+    ]
+
+
+def _realization_rust(realization: dict) -> list[str]:
+    """A realization as `Some(S::SpecRealization::…` at the row field's
+    position (8 spaces), in rustfmt's layout."""
+    if "plan_only" in realization["status"]:
+        out = [
+            "Some(S::SpecRealization::PlanOnly {",
+            "            metadata: &[%s]," % ", ".join(
+                _rust_str(n) for n in realization["metadata"]),
+            "            reason: %s," % _rust_str(realization["reason"]),
+            "            sites: &[",
+        ]
+        for site in realization["sites"]:
+            equation = ("Some(%s)" % _rust_str(site["equation"])
+                        if site.get("equation") else "None")
+            metadata = ", ".join(_rust_str(n) for n in site["metadata"])
+            out.append("                S::SpecSite {")
+            out.append("                    equation: %s," % equation)
+            out.append("                    metadata: &[%s]," % metadata)
+            out.append("                    a: S::SpecRead {")
+            out.extend(_read_rust(site["A"], 24))
+            out.append("                    },")
+            out.append("                    b: S::SpecRead {")
+            out.extend(_read_rust(site["B"], 24))
+            out.append("                    },")
+            out.append("                },")
+        out.append("            ],")
+        out.append("        }),")
+        return out
+    kc = ("Some(&%s)" % _expr_rust(realization["kc"])
+          if realization.get("kc") is not None else "None")
+    out = [
+        "Some(S::SpecRealization::Realized {",
+        "            metadata: &[%s]," % ", ".join(
+            _rust_str(n) for n in realization["metadata"]),
+        "            r#loop: %s," % _rust_str(realization["loop"]),
+        "            coefficient: %s," % _rust_str(realization["coefficient"]),
+        "            a: S::SpecRead {",
+        *_read_rust(realization["A"], 16),
+        "            },",
+        "            b: S::SpecRead {",
+        *_read_rust(realization["B"], 16),
+        "            },",
+        "            alias: %s," % ("true" if realization["alias"] else "false"),
+        "            kc: %s," % kc,
+        "        }),",
+    ]
+    return out
+
+
+def _quantiles_rust(scope: dict) -> str:
+    quantiles = scope.get("abs_quantiles_log2")
+    if quantiles is None:
+        return "None"
+    bits = "\n".join("            %s," % _bits(value) for value in quantiles)
+    return "Some(&[\n%s\n        ])" % bits
+
+
+def _tensor_rust(tid: str, tensor: dict) -> list[str]:
+    scope = tensor["scope"]
+    labels = ("Some(%s)" % _rust_str(tensor["labels"])
+              if tensor.get("labels") is not None else "None")
+    domains = ("Some(%s)" % _rust_str(tensor["index_domains"])
+               if tensor.get("index_domains") is not None else "None")
+    storage = ("Some(%s)" % _rust_str(tensor["storage_dtype"])
+               if tensor.get("storage_dtype") is not None else "None")
+    extents = ", ".join(str(extent) for extent in tensor.get("extents", []))
+    return [
+        "    S::TensorSpec {",
+        "        id: %s," % _rust_str(tid),
+        "        labels: %s," % labels,
+        "        domains: %s," % domains,
+        "        extents: &[%s]," % extents,
+        "        storage: %s," % storage,
+        "        zero_bits: %s," % _bits(scope["zero_frac"]),
+        "        im_bits: %s," % _bits(scope["im_frac"]),
+        "        exactly_real: %s," % ("true" if scope["exactly_real"] else "false"),
+        "        quantiles: %s," % _quantiles_rust(scope),
+        "    },"]
+
+
+def static_rust(commit: str, source: bytes) -> str:
+    """The checked-in static corpus as reviewed Rust source, from the corpus's
+    runtime manifest at `commit`: every tensor and row, every scope float as
+    exact `f64` bits, nothing the runtime derives."""
+    manifest = json.loads(source)
+    out = [
+        "//! The ZQCBench seed corpus, generated: the runtime contract the harness",
+        "//! compiles in, as static reviewed Rust. GENERATED by",
+        "//! benchmarks/scripts/zqcbench_seed_sync.py --update from the corpus",
+        "//! repository's runtime manifest; do not edit by hand, and do not vendor",
+        "//! the JSON: a change to the corpus is a new commit there and a",
+        "//! regenerated copy of this file.",
+        "//!",
+        "//! Source: corpus commit %s;" % commit,
+        "//! source manifest SHA-256 %s;" % hashlib.sha256(source).hexdigest(),
+        "//! the provenance evidence and the anchor bundle stay in the corpus",
+        "//! repository, which alone owns them.  Every scope float is the exact",
+        "//! IEEE-754 double of the source (`f64::from_bits` of these bits), and",
+        "//! the derived numbers (extents, bytes, GEMM sides) are computed, not",
+        "//! stored.",
+        "",
+        "use super::manifest as S;",
+        "use super::manifest::SpecExpr::{K, Name};",
+        "use super::manifest::View;",
+        "",
+        "/// The corpus commit this corpus was generated from.",
+        "pub const CORPUS_SOURCE_COMMIT: &str = %s;" % _rust_str(commit),
+        "",
+        "/// The SHA-256 of the source manifest's bytes: the fingerprint a",
+        "/// reference-vector file must name to be compared with this corpus.",
+        "pub const CORPUS_SOURCE_SHA256: &str = %s;"
+        % _rust_str(hashlib.sha256(source).hexdigest()),
+        "",
+        "/// The default base seed.",
+        "pub const BASE_SEED_DEFAULT: u64 = %d;" % manifest["base_seed_default"],
+        "",
+        "// ---- the reference mesh ------------------------------------------------",
+        "",
+        "pub const MOMENTUM_DOMAIN: &str = %s;" % _rust_str(manifest["momentum"]["domain"]),
+        "pub const MOMENTUM_NK: usize = %d;" % manifest["momentum"]["nk"],
+        "pub const MOMENTUM_MESH: &[usize] = &[%s];"
+        % ", ".join(str(n) for n in manifest["momentum"]["mesh"]),
+        "pub const MOMENTUM_GAMMA_INDEX: usize = %d;" % manifest["momentum"]["gamma_index"],
+        "",
+        "/// The binding of the executable Rule 2A contract to the record that",
+        "/// accepted it: names, schema and digest only -- the record's bytes are",
+        "/// test fixtures, not runtime data.",
+        "pub const MOMENTUM_RECORD: S::RecordBindingSpec = S::RecordBindingSpec {",
+        "    file: %s," % _rust_str(manifest["momentum"]["record"]["file"]),
+        "    schema: %s," % _rust_str(manifest["momentum"]["record"]["schema"]),
+        "    sha256: %s," % _rust_str(manifest["momentum"]["record"]["sha256"]),
+        "};",
+        "",
+        "// ---- the shared tensor registry ---------------------------------------",
+        "",
+        "pub const SYSTEMS: &[S::SystemSpec] = &[",
+    ]
+    for system, raw in manifest["systems"].items():
+        extents = ", ".join(
+            "(%s, %d)" % (_rust_str(domain), extent)
+            for domain, extent in raw["extents"].items())
+        out.append("    (%s, &[%s])," % (_rust_str(system), extents))
+    out.append("];")
+    out.append("")
+    out.append("pub const TENSORS: &[S::TensorSpec] = &[")
+    for tid, tensor in manifest["tensors"].items():
+        out.extend(_tensor_rust(tid, tensor))
+    out.append("];")
+    out.append("")
+    out.append("pub const ROWS: &[S::RowSpec] = &[")
+    for row in manifest["rows"]:
+        operands = []
+        for role in ("A", "B", "C"):
+            operand = row["operands"].get(role)
+            if operand is None:
+                operands.append("None")
+            else:
+                view = "Some(View::Conj)" if operand.get("view") == "conj" else "None"
+                operands.append("Some(S::SpecOperand { tensor: %s, view: %s })"
+                                % (_rust_str(operand["tensor"]), view))
+        out.append("    S::RowSpec {")
+        out.append("        corpus: %s," % _rust_str(row["corpus"]))
+        out.append("        case: %s," % _rust_str(row["case"]))
+        out.append("        equation: %s," % _rust_str(row["equation"]))
+        out.append("        domains: %s," % _rust_str(row["index_domains"]))
+        out.append("        tier: %d," % row["tier"])
+        out.append("        operands: [%s]," % ", ".join(operands))
+        realization = row.get("realization")
+        if realization is None:
+            out.append("        realization: None,")
+        else:
+            out.append("        realization: "
+                       + "\n".join(_realization_rust(realization)))
+        out.append("    },")
+    out.append("];")
+    return "\n".join(out) + "\n"
+
+
+def rustfmt_normalize(text: str) -> str:
+    """The generated source as `rustfmt` writes it, so the checked-in file is
+    rustfmt-clean and the regeneration check compares like with like.  Without
+    `rustfmt` on PATH, the text is used as generated."""
+    try:
+        run = subprocess.run(["rustfmt", "--edition", "2021", "--emit", "stdout"],
+                             input=text.encode(), capture_output=True, check=False)
+    except FileNotFoundError:
+        return text
+    if run.returncode != 0:
+        raise Failure("rustfmt refused the generated source:\n%s"
+                      % run.stderr.decode(errors="replace")[:2000])
+    return run.stdout.decode()
 
 
 def main(argv: list[str], seed_dir: Path = SEED_DIR) -> int:

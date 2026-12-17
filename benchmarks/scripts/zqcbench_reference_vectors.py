@@ -22,6 +22,12 @@ needs numpy, and records what they produced:
            SHA-256 of the whole tensor generated row-major in both storages,
            and of the same tensor with its axes stored reversed: in memory
            order, and in logical order.
+  l2       of every tensor of the manifest (121), at deterministic
+           non-reference extents (the L2 shapes: each axis `max(1, min(6,
+           (e + 1) // 2))`, so an arbitrary solver-chosen shape, never the
+           reference one unless the reference axis is 1), the SHA-256 of the
+           whole tensor generated row-major in complex128 and in float64:
+           the value at an index depends on the extents not at all.
 
 A tensor's extents are its index domains on its system's extents, or the
 explicit extents of a side file without domains, as the runtime manifest
@@ -46,6 +52,9 @@ SOURCE_DIR = "corpus/seed_generator"
 WINDOW = 4096
 WHOLE_LIMIT_BYTES = 128 * 2**20
 
+# The package files the identity digests cover: the corpus checkout's
+# development-source manifest (compared against
+# static_corpus::CORPUS_SOURCE_SHA256) and the vendored golden fixture.
 FILES = ("zqcbench_seed_manifest.json", "golden_generator.json")
 STORAGES = ("complex128", "float64")
 
@@ -81,6 +90,7 @@ def vectors(package: Path) -> dict:
         },
         "windows": [],
         "full": [],
+        "l2": [],
     }
     for tid, tensor in manifest["tensors"].items():
         extents = runtime_extents(manifest, tid)
@@ -115,6 +125,20 @@ def vectors(package: Path) -> dict:
         whole["rev_layout_logical"] = digest(stored.tobytes())
         whole["rev_layout_memory"] = digest(stored.base.tobytes())
         out["full"].append(whole)
+
+    # Every tensor at deterministic non-reference extents (the L2 shapes an
+    # arbitrary solver would pick): the value at an index is independent of
+    # the extents, so the port must reproduce these byte for byte too.
+    for tid, tensor in manifest["tensors"].items():
+        extents = runtime_extents(manifest, tid)
+        scope = tensor["scope"]
+        l2 = [max(1, min(6, (e + 1) // 2)) for e in extents]
+        row = {"tid": tid, "extents": l2}
+        for storage in STORAGES:
+            values = generator.generate(
+                tid, l2, scope, base, None, storage, chunk_elems=1 << 12)
+            row[storage] = digest(values.tobytes())
+        out["l2"].append(row)
     return out
 
 
@@ -142,12 +166,14 @@ def main(argv: list[str]) -> int:
         return 1
     args.output.write_text(json.dumps(out, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     print(
-        "wrote %s: %d windows of %d tensors, %d whole tensors; manifest %s"
+        "wrote %s: %d windows of %d tensors, %d whole tensors, %d L2 tensors; "
+        "manifest %s"
         % (
             args.output,
             sum(len(t["windows"]) for t in out["windows"]),
             len(out["windows"]),
             len(out["full"]),
+            len(out["l2"]),
             out["package"]["manifest_sha256"][:16],
         )
     )

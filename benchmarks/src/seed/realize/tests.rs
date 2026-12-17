@@ -187,17 +187,17 @@ fn check_calls(exec: &mut Exec<'_>, manifest: &SeedManifest, record: &Record) ->
 
 #[test]
 fn every_captured_call_is_built_as_the_route_built_it() {
-    let manifest = SeedManifest::vendored().expect("the vendored manifest");
+    let manifest = SeedManifest::corpus();
     let record = Record::vendored().expect("the vendored record");
-    let checked = with_exec(1, |exec| check_calls(exec, &manifest, &record));
+    let checked = with_exec(1, |exec| check_calls(exec, manifest, &record));
     assert_eq!(checked, 545);
 }
 
 #[test]
 fn the_same_on_four_threads() {
-    let manifest = SeedManifest::vendored().expect("the vendored manifest");
+    let manifest = SeedManifest::corpus();
     let record = Record::vendored().expect("the vendored record");
-    let checked = with_exec(4, |exec| check_calls(exec, &manifest, &record));
+    let checked = with_exec(4, |exec| check_calls(exec, manifest, &record));
     assert_eq!(checked, 545);
 }
 
@@ -252,7 +252,7 @@ fn check_generated(
 
 #[test]
 fn a_generated_operand_is_its_parents_elements() {
-    let manifest = SeedManifest::vendored().expect("the vendored manifest");
+    let manifest = SeedManifest::corpus();
     let record = Record::vendored().expect("the vendored record");
     let base_seed = manifest.base_seed_default;
     with_exec(4, |exec| {
@@ -274,7 +274,7 @@ fn a_generated_operand_is_its_parents_elements() {
                 for call in system.calls_of(&row.name()) {
                     for read in [&realized.a, &realized.b] {
                         let read = at_system(read, &domains, system);
-                        check_generated(exec, &read, &call.metadata, &mesh, &manifest, base_seed);
+                        check_generated(exec, &read, &call.metadata, &mesh, manifest, base_seed);
                     }
                 }
             }
@@ -292,7 +292,7 @@ fn a_generated_operand_is_its_parents_elements() {
                 if read.elements > 1 << 20 {
                     continue;
                 }
-                check_generated(exec, read, &metadata, mesh, &manifest, base_seed);
+                check_generated(exec, read, &metadata, mesh, manifest, base_seed);
                 at_reference += 1;
             }
         }
@@ -302,7 +302,7 @@ fn a_generated_operand_is_its_parents_elements() {
 
 #[test]
 fn the_metadata_is_checked_before_anything_is_read() {
-    let manifest = SeedManifest::vendored().expect("the vendored manifest");
+    let manifest = SeedManifest::corpus();
     let mesh = &manifest.momentum.mesh;
     let realized = |name: &str| match &manifest
         .rows
@@ -345,7 +345,7 @@ fn the_metadata_is_checked_before_anything_is_read() {
 /// k-point `kk`, so its B is a stretch of the parent's own elements.
 #[test]
 fn the_operands_of_a_call_read_the_parent() {
-    let manifest = SeedManifest::vendored().expect("the vendored manifest");
+    let manifest = SeedManifest::corpus();
     let base_seed = manifest.base_seed_default;
     let row = manifest
         .rows
@@ -366,7 +366,7 @@ fn the_operands_of_a_call_read_the_parent() {
         for (kk, metadata) in [(0, [0, 0, 0, 0, 0, 0]), (5, [1, 1, 5, 1, 1, 5])] {
             call_metadata(realized, &metadata, &manifest.momentum.mesh)
                 .expect("a conserving sextuple");
-            let made = operands::<C>(realized, &metadata, &manifest, base_seed, exec)
+            let made = operands::<C>(realized, &metadata, manifest, base_seed, exec)
                 .expect("the operands");
             assert_eq!(made.arrays().len(), 2, "A and B are two tensors");
             assert_eq!(made.array(1).len(), o * v);

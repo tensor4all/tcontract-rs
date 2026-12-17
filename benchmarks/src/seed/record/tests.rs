@@ -7,9 +7,9 @@ use crate::seed::momentum::{Mesh, REFERENCE};
 
 #[test]
 fn the_vendored_record_is_the_manifest_s() {
-    let manifest = SeedManifest::vendored().expect("the vendored manifest");
+    let manifest = SeedManifest::corpus();
     let record = manifest
-        .check_record(crate::seed::vendored::RECORD)
+        .check_record(record_text())
         .expect("the bound record");
     assert_eq!(record.schema, SCHEMA);
     assert_eq!(record.schema, manifest.momentum.record.schema);
@@ -80,7 +80,7 @@ fn the_vendored_record_is_the_manifest_s() {
 
 #[test]
 fn a_record_that_did_not_pass_is_refused() {
-    let text = crate::seed::vendored::RECORD;
+    let text = record_text();
     let not_passed = text.replace("\"passed\": true", "\"passed\": false");
     assert_ne!(not_passed, text, "the record states that it passed");
     let error = Record::parse(&not_passed)
@@ -126,11 +126,33 @@ fn a_fixture_mesh_of_another_size_is_refused() {
 }
 
 #[test]
+fn the_vendored_bytes_are_what_the_binding_names() {
+    use crate::seed::sha256::{hex, sha256};
+    let binding = &SeedManifest::corpus().momentum.record;
+    assert_eq!(
+        hex(&sha256(record_text().as_bytes())),
+        binding.sha256,
+        "the vendored bytes are the ones momentum.record binds"
+    );
+    assert_eq!(
+        binding.sha256,
+        "48f5239236cb3e3c916e5b6c9eafdf77b691fa795e7d75be6fa211de46d5e103"
+    );
+    // The vendored README pins the same digest, and the fixture bytes are
+    // not runtime data: nothing but the tests reads them.
+    let (_, record_pin) = crate::seed::vendored::pins()
+        .into_iter()
+        .find(|(file, _)| *file == crate::seed::vendored::RECORD_FILE)
+        .expect("the record is pinned");
+    assert_eq!(record_pin, binding.sha256);
+}
+
+#[test]
 fn the_binding_refuses_another_record() {
-    let manifest = SeedManifest::vendored().expect("the vendored manifest");
+    let manifest = SeedManifest::corpus();
     // Another byte: another record, whatever its words.
-    let altered = crate::seed::vendored::RECORD.replace("\"passed\": true", "\"passed\": true ");
-    assert_ne!(altered, crate::seed::vendored::RECORD);
+    let altered = record_text().replace("\"passed\": true", "\"passed\": true ");
+    assert_ne!(altered, record_text());
     let error = manifest
         .check_record(&altered)
         .expect_err("another digest")

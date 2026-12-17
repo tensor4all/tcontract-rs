@@ -70,7 +70,7 @@ fn standard_options_follow_the_timing_v2_recorder_contract() {
 
 #[test]
 fn standard_run_times_one_canonical_call_per_row() {
-    let manifest = SeedManifest::vendored().expect("the vendored manifest");
+    let manifest = SeedManifest::corpus();
     let csv = output("one-call-per-row");
     let rows = crate::ENGINE_ORDER.join(",");
     let mut opts = options(&[
@@ -81,7 +81,7 @@ fn standard_run_times_one_canonical_call_per_row() {
         "--csv",
     ]);
     opts.csv = Some(csv.clone());
-    let status = with_exec(|exec| run(&opts, &manifest, exec));
+    let status = with_exec(|exec| run(&opts, manifest, exec));
     assert_eq!(status, ExitCode::SUCCESS);
 
     let text = std::fs::read_to_string(&csv).expect("the standard run CSV");

@@ -28,7 +28,7 @@ fn golden(name: &str) -> ScopeSpec {
 /// The scope, the reference extents and the storage type of a tensor of the
 /// vendored manifest.
 fn tensor(id: &str) -> (ScopeSpec, Vec<u64>, Option<DType>) {
-    let manifest = SeedManifest::vendored().expect("the vendored manifest");
+    let manifest = SeedManifest::corpus();
     let tensor = &manifest.tensors[id];
     (
         tensor.spec.clone(),
@@ -38,9 +38,7 @@ fn tensor(id: &str) -> (ScopeSpec, Vec<u64>, Option<DType>) {
 }
 
 fn base_seed() -> u64 {
-    SeedManifest::vendored()
-        .expect("the vendored manifest")
-        .base_seed_default
+    SeedManifest::corpus().base_seed_default
 }
 
 /// A table whose quantiles run evenly from `low` to `high`.
@@ -528,6 +526,7 @@ struct Vectors {
     package: Package,
     windows: Vec<WindowTensor>,
     full: Vec<FullTensor>,
+    l2: Vec<L2Tensor>,
 }
 
 /// The package the vectors were made from.
@@ -553,6 +552,15 @@ struct Window {
     float64: String,
 }
 
+/// One tensor at deterministic non-reference extents (the L2 shapes).
+#[derive(serde::Deserialize)]
+struct L2Tensor {
+    tid: String,
+    extents: Vec<u64>,
+    complex128: String,
+    float64: String,
+}
+
 #[derive(serde::Deserialize)]
 struct FullTensor {
     tid: String,
@@ -573,7 +581,7 @@ fn vectors() -> Option<Vectors> {
     // vendored here: a vectors file of another revision compares nothing.
     assert_eq!(
         vectors.package.manifest_sha256,
-        sha256::hex(&sha256::sha256(vendored::MANIFEST.as_bytes())),
+        crate::seed::static_corpus::CORPUS_SOURCE_SHA256,
         "the vectors were made from another manifest than the vendored one"
     );
     assert_eq!(
@@ -583,10 +591,7 @@ fn vectors() -> Option<Vectors> {
     );
     assert_eq!(
         vectors.package.base_seed,
-        SeedManifest::vendored()
-            .expect("the vendored manifest")
-            .base_seed_default
-            .to_string(),
+        SeedManifest::corpus().base_seed_default.to_string(),
         "the vectors were made with another base seed than the manifest's default"
     );
     Some(vectors)
@@ -598,7 +603,7 @@ fn every_tensor_window_is_the_package_s() {
         eprintln!("ZQCBENCH_REFERENCE_VECTORS is not set: not compared with the package");
         return;
     };
-    let manifest = SeedManifest::vendored().expect("the vendored manifest");
+    let manifest = SeedManifest::corpus();
     let base = manifest.base_seed_default;
     let mut compared = 0;
     for window in &vectors.windows {
@@ -633,6 +638,45 @@ fn every_tensor_window_is_the_package_s() {
     assert_eq!(compared, 121 * 3);
 }
 
+/// Every registered tensor, at deterministic non-reference extents (the L2
+/// shapes the vectors file records): the port reproduces the package's bytes
+/// for arbitrary solver-chosen shapes, not only the reference ones.
+#[test]
+fn every_tensor_at_l2_extents_is_the_package_s() {
+    let Some(vectors) = vectors() else {
+        eprintln!("ZQCBENCH_REFERENCE_VECTORS is not set: not compared with the package");
+        return;
+    };
+    let manifest = SeedManifest::corpus();
+    let base = manifest.base_seed_default;
+    let tids: std::collections::BTreeSet<&str> =
+        manifest.tensors.keys().map(String::as_str).collect();
+    let l2_tids: std::collections::BTreeSet<&str> =
+        vectors.l2.iter().map(|l2| l2.tid.as_str()).collect();
+    assert_eq!(l2_tids, tids, "the L2 vectors name every registered tensor");
+    assert_eq!(vectors.l2.len(), 121);
+    for l2 in &vectors.l2 {
+        let spec = &manifest.tensors[&l2.tid].spec;
+        let reference = &manifest.tensors[&l2.tid].extents;
+        assert_ne!(
+            l2.extents.as_slice(),
+            reference.as_slice(),
+            "{}: the L2 extents are the reference ones",
+            l2.tid
+        );
+        with_exec(4, |exec| {
+            let c: Vec<C> = TensorRequest::new(&l2.tid, &l2.extents, spec)
+                .generate(base, exec, DEFAULT_CHUNK_ELEMS)
+                .unwrap();
+            assert_eq!(digest(&to_le_bytes(&c)), l2.complex128, "{}", l2.tid);
+            let f: Vec<f64> = TensorRequest::new(&l2.tid, &l2.extents, spec)
+                .generate(base, exec, DEFAULT_CHUNK_ELEMS)
+                .unwrap();
+            assert_eq!(digest(&to_le_bytes(&f)), l2.float64, "{}", l2.tid);
+        });
+    }
+}
+
 #[test]
 fn every_small_tensor_is_the_package_s() {
     let Some(vectors) = vectors() else {
@@ -646,7 +690,7 @@ fn every_small_tensor_is_the_package_s() {
         );
         return;
     }
-    let manifest = SeedManifest::vendored().expect("the vendored manifest");
+    let manifest = SeedManifest::corpus();
     let base = manifest.base_seed_default;
     assert_eq!(vectors.full.len(), 69);
     for full in &vectors.full {

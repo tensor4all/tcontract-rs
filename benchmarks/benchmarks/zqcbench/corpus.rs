@@ -1,7 +1,8 @@
 //! Shared tensor and layout types for the manifest-driven ZQCBench corpus.
 //!
-//! The active corpus is `seed/zqcbench_seed_manifest.json`: 63 tier-1 rows and
-//! 7 tier-2 rows. No fixed family list or second static case set lives here.
+//! The active corpus is the compiled-in seed corpus
+//! (`benchmarks/src/seed/static_corpus.rs`): 63 tier-1 rows and 7 tier-2
+//! rows. No fixed family list or second static case set lives here.
 
 pub use crate::layout::Permute;
 use crate::layout::{CaseAxes, DeclaredCase, LayoutOrder};

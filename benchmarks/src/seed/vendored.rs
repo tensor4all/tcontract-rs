@@ -1,42 +1,33 @@
 //! The seed package's files, vendored verbatim.
 //!
-//! [`SEED_DIR`] holds byte-for-byte copies of four files of the corpus
-//! repository at one recorded commit: the runtime manifest, the golden
-//! fixture, the call realizations and the generator contract (the anchor
+//! [`SEED_DIR`] holds byte-for-byte copies of three files of the corpus
+//! repository at one recorded commit: the golden fixture, the call
+//! realizations (a test fixture) and the generator contract (the anchor
 //! bundle and the provenance evidence are not among them: they are external
-//! evidence the corpus repository owns, and stay outside git).  The
-//! directory's README is the single record of that commit and of each file's
-//! SHA-256; [`pins`] reads it, so no hash or commit is repeated in code.
-//! `benchmarks/scripts/zqcbench_seed_sync.py` checks a corpus checkout
-//! against the README and refreshes the copies.
+//! evidence the corpus repository owns, and stay outside git; the runtime
+//! manifest is not vendored at all -- [`crate::seed::static_corpus`] is
+//! generated Rust from it).  The directory's README is the single record of
+//! that commit and of each file's SHA-256; [`pins`] reads it, so no hash or
+//! commit is repeated in code.  `benchmarks/scripts/zqcbench_seed_sync.py`
+//! checks a corpus checkout against the README, refreshes the copies and
+//! regenerates the static corpus.
 //!
 //! Nothing edits the files or rewrites their values by hand: a change to
 //! the seed package is a new commit there and a refreshed copy here.
 
 use crate::seed::sha256::{hex, sha256};
+use crate::seed::static_corpus as statics;
 
 /// The directory of the vendored files, from the repository root.
 pub const SEED_DIR: &str = "benchmarks/benchmarks/zqcbench/seed";
-
-/// `zqcbench_seed_manifest.json`: the runtime contract -- the extents of
-/// every system, every tensor's index domains and generator inputs, every
-/// row's concrete operands and Rule 2A realization, and the reference mesh.
-pub const MANIFEST: &str =
-    include_str!("../../benchmarks/zqcbench/seed/zqcbench_seed_manifest.json");
 
 /// `golden_generator.json`: the bytes the normative generator writes for
 /// thirteen tensors.
 pub const GOLDEN: &str = include_str!("../../benchmarks/zqcbench/seed/golden_generator.json");
 
-/// `call_realizations.json`: what running the application's own routes said
-/// of the realizations of the periodic CCSD and (T) rows -- the checks, the
-/// reference mesh and the digest of the k-point table derived from it, and a
-/// fixture of parents and calls.  The manifest's `momentum.record` binds the
-/// bytes: their schema and SHA-256.
-pub const RECORD: &str = include_str!("../../benchmarks/zqcbench/seed/call_realizations.json");
-
-/// The file `call_realizations.json` is vendored as, which the manifest's
-/// `momentum.record` names.
+/// The file `call_realizations.json` is vendored as, which the corpus's
+/// `momentum.record` names.  Its bytes are a test fixture (the `record`
+/// module, `#[cfg(test)]`), not runtime data.
 pub const RECORD_FILE: &str = "call_realizations.json";
 
 /// `generator_contract.json`: the generator's normative constants -- the
@@ -47,13 +38,18 @@ pub const CONTRACT: &str = include_str!("../../benchmarks/zqcbench/seed/generato
 /// The README of the vendored directory.
 pub const README: &str = include_str!("../../benchmarks/zqcbench/seed/README.md");
 
-/// The vendored files by name.
-const CONTENTS: [(&str, &str); 4] = [
-    ("zqcbench_seed_manifest.json", MANIFEST),
-    (RECORD_FILE, RECORD),
-    ("golden_generator.json", GOLDEN),
-    ("generator_contract.json", CONTRACT),
-];
+/// The file the golden fixture is vendored as.
+pub const GOLDEN_FILE: &str = "golden_generator.json";
+/// The file the generator contract is vendored as.
+pub const CONTRACT_FILE: &str = "generator_contract.json";
+
+/// The embedded files by name, with their bytes.  The call realizations are
+/// NOT here: they are a test fixture the normal binary neither embeds nor
+/// reads (the `record` module, `#[cfg(test)]`); their pin is checked
+/// against the static binding only ([`check_pins`]).
+fn embedded() -> [(&'static str, &'static str); 2] {
+    [(GOLDEN_FILE, GOLDEN), (CONTRACT_FILE, CONTRACT)]
+}
 
 /// The `sha256  file` lines of a README, in its order.
 pub fn pins_of(readme: &str) -> Vec<(&str, &str)> {
@@ -79,7 +75,10 @@ pub fn source_commit_of(readme: &str) -> Result<&str, String> {
 
 /// Whether the `files` are exactly the ones a README pins: each present
 /// with the pinned SHA-256, none unpinned, none pinned but absent; names
-/// every file that is not.  The README must name its source commit.
+/// every file that is not.  The README must name its source commit.  The
+/// strict full check; the normal binary uses [`check_pins`], which never
+/// opens the record fixture.
+#[cfg(test)]
 pub fn check_pins_of(readme: &str, files: &[(&str, &str)]) -> Result<(), String> {
     let mut problems: Vec<String> = source_commit_of(readme).err().into_iter().collect();
     let pinned = pins_of(readme);
@@ -112,9 +111,70 @@ pub fn source_commit() -> Result<&'static str, String> {
     source_commit_of(README)
 }
 
-/// Whether the vendored files are the ones the vendored README pins.
+/// Whether the vendored files are the ones the vendored README pins, as far
+/// as the normal binary can check without the record fixture: the two
+/// embedded files byte for byte, the source commit, the pin set exactly the
+/// three names, and the record's pin the digest the corpus's
+/// `momentum.record` binds.  The fixture bytes themselves are checked by the
+/// tests (`check_pins_full`, `#[cfg(test)]`).
 pub fn check_pins() -> Result<(), String> {
-    check_pins_of(README, &CONTENTS)
+    check_pins_without_record(README, statics::MOMENTUM_RECORD.sha256)
+}
+
+/// The check of [`check_pins`], over a given README and a given binding
+/// digest, so the negative directions are testable.
+fn check_pins_without_record(readme: &str, record_binding_sha256: &str) -> Result<(), String> {
+    let mut problems: Vec<String> = source_commit_of(readme).err().into_iter().collect();
+    let pinned = pins_of(readme);
+    let expected = {
+        let mut names = [RECORD_FILE, GOLDEN_FILE, CONTRACT_FILE];
+        names.sort_unstable();
+        names
+    };
+    let mut pinned_names: Vec<&str> = pinned.iter().map(|(file, _)| *file).collect();
+    pinned_names.sort_unstable();
+    if pinned_names != expected {
+        problems.push(format!(
+            "the README pins {pinned_names:?}, not {expected:?}"
+        ));
+    }
+    for (name, text) in embedded() {
+        let actual = hex(&sha256(text.as_bytes()));
+        match pinned.iter().find(|(file, _)| *file == name) {
+            Some((_, digest)) if *digest == actual => {}
+            Some((_, digest)) => problems.push(format!("{name} hashes to {actual}, not {digest}")),
+            None => problems.push(format!("{name} is vendored but not pinned in the README")),
+        }
+    }
+    match pinned.iter().find(|(file, _)| *file == RECORD_FILE) {
+        Some((_, digest)) if *digest == record_binding_sha256 => {}
+        Some((_, digest)) => problems.push(format!(
+            "{RECORD_FILE} is pinned as {digest}, not the digest the corpus binds \
+             ({record_binding_sha256})"
+        )),
+        None => problems.push(format!(
+            "{RECORD_FILE} is not pinned; the corpus binds its bytes at \
+             {record_binding_sha256}"
+        )),
+    }
+    match problems.is_empty() {
+        true => Ok(()),
+        false => Err(problems.join("; ")),
+    }
+}
+
+/// The strict full check for the tests: all three vendored files byte for
+/// byte, the record fixture read from the vendored file (`record_text`).
+#[cfg(test)]
+pub(crate) fn check_pins_full() -> Result<(), String> {
+    check_pins_of(
+        README,
+        &[
+            (RECORD_FILE, crate::seed::record::record_text()),
+            (GOLDEN_FILE, GOLDEN),
+            (CONTRACT_FILE, CONTRACT),
+        ],
+    )
 }
 
 #[cfg(test)]

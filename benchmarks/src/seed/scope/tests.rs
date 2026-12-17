@@ -46,11 +46,7 @@ fn table_of(table: Table) -> ScopeTable {
         Table::Golden(name) => {
             Golden::vendored().expect("the vendored fixture").tables[name].clone()
         }
-        Table::Tensor(id) => SeedManifest::vendored()
-            .expect("the vendored manifest")
-            .tensors[id]
-            .table
-            .clone(),
+        Table::Tensor(id) => SeedManifest::corpus().tensors[id].table.clone(),
     }
 }
 
