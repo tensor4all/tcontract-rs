@@ -116,6 +116,12 @@ fn the_same_request_gives_the_same_tensor_and_another_seed_another() {
     assert_eq!(run("ghf:v_inv", base_seed()), reference);
     assert_ne!(run("ghf:v_inv", base_seed() + 1), reference);
     assert_ne!(run("ghf:v_half_inv", base_seed()), reference);
+    // Two tensors of one scope table share the table, never the stream.
+    let (t2, _, _) = tensor("x2camf:t2");
+    let (r2, _, _) = tensor("x2camf:eom.r2");
+    assert_eq!(t2, r2, "x2camf:t2 and x2camf:eom.r2 hold one scope table");
+    let stream = |id: &str| -> Vec<f64> { generate_range(id, &t2, base_seed(), 0, 512).unwrap() };
+    assert_ne!(stream("x2camf:t2"), stream("x2camf:eom.r2"));
 }
 
 #[test]

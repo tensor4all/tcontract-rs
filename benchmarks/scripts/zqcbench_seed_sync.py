@@ -281,8 +281,31 @@ def _quantiles_rust(scope: dict) -> str:
     return "Some(&[\n%s\n        ])" % bits
 
 
-def _tensor_rust(tid: str, tensor: dict) -> list[str]:
-    scope = tensor["scope"]
+def _scope_key(scope: dict) -> tuple:
+    """A scope's full bit pattern, as the Rust literals carry it: what two
+    tensors must share to share one table -- zero_frac, im_frac, exactly_real
+    and every quantile (`-0.0` and `0.0` are different bits)."""
+    quantiles = scope.get("abs_quantiles_log2")
+    return (
+        _bits(scope["zero_frac"]),
+        _bits(scope["im_frac"]),
+        bool(scope["exactly_real"]),
+        None if quantiles is None else tuple(_bits(value) for value in quantiles),
+    )
+
+
+def _scope_rust(scope: dict) -> list[str]:
+    """A scope table as `S::SpecScope {` (4 spaces), in rustfmt's layout."""
+    return [
+        "    S::SpecScope {",
+        "        zero_bits: %s," % _bits(scope["zero_frac"]),
+        "        im_bits: %s," % _bits(scope["im_frac"]),
+        "        exactly_real: %s," % ("true" if scope["exactly_real"] else "false"),
+        "        quantiles: %s," % _quantiles_rust(scope),
+        "    },"]
+
+
+def _tensor_rust(tid: str, tensor: dict, scope: int) -> list[str]:
     labels = ("Some(%s)" % _rust_str(tensor["labels"])
               if tensor.get("labels") is not None else "None")
     domains = ("Some(%s)" % _rust_str(tensor["index_domains"])
@@ -297,17 +320,15 @@ def _tensor_rust(tid: str, tensor: dict) -> list[str]:
         "        domains: %s," % domains,
         "        extents: &[%s]," % extents,
         "        storage: %s," % storage,
-        "        zero_bits: %s," % _bits(scope["zero_frac"]),
-        "        im_bits: %s," % _bits(scope["im_frac"]),
-        "        exactly_real: %s," % ("true" if scope["exactly_real"] else "false"),
-        "        quantiles: %s," % _quantiles_rust(scope),
+        "        scope: %d," % scope,
         "    },"]
 
 
 def static_rust(commit: str, source: bytes) -> str:
     """The checked-in static corpus as reviewed Rust source, from the corpus's
-    runtime manifest at `commit`: every tensor and row, every scope float as
-    exact `f64` bits, nothing the runtime derives."""
+    runtime manifest at `commit`: every tensor and row, every scope table
+    deduplicated by its exact bit pattern and numbered by first use, every
+    scope float as exact `f64` bits, nothing the runtime derives."""
     manifest = json.loads(source)
     out = [
         "//! The ZQCBench seed corpus, generated: the runtime contract the harness",
@@ -367,10 +388,37 @@ def static_rust(commit: str, source: bytes) -> str:
             for domain, extent in raw["extents"].items())
         out.append("    (%s, &[%s])," % (_rust_str(system), extents))
     out.append("];")
+    # The scope tables, deduplicated by their exact bits and numbered by first
+    # use: a tensor names its table's position.  Only the table is shared: a
+    # tensor's stream is keyed by its own id.
+    tables: dict[tuple, dict] = {}
+    positions: dict[tuple, int] = {}
+    for tid, tensor in manifest["tensors"].items():
+        key = _scope_key(tensor["scope"])
+        if key not in tables:
+            tables[key] = {"scope": tensor["scope"], "tensors": []}
+            positions[key] = len(tables) - 1
+        tables[key]["tensors"].append(tid)
+    out += [
+        "",
+        "// ---- the scope tables -------------------------------------------------",
+        "/// The scope tables of the registry, deduplicated: %d tables for %d"
+        % (len(tables), len(manifest["tensors"])),
+        "/// tensors, numbered by first use.  A tensor whose four generator inputs",
+        "/// are the bits of another's names the same table.  A table is shared,",
+        "/// never a stream: a tensor's seed is keyed by its own id.",
+        "pub const SCOPES: &[S::SpecScope] = &[",
+    ]
+    for table in tables.values():
+        lines = _scope_rust(table["scope"])
+        if len(table["tensors"]) > 1:
+            lines[0] += "  // shared: %s" % ", ".join(table["tensors"])
+        out.extend(lines)
+    out.append("];")
     out.append("")
     out.append("pub const TENSORS: &[S::TensorSpec] = &[")
     for tid, tensor in manifest["tensors"].items():
-        out.extend(_tensor_rust(tid, tensor))
+        out.extend(_tensor_rust(tid, tensor, positions[_scope_key(tensor["scope"])]))
     out.append("];")
     out.append("")
     out.append("pub const ROWS: &[S::RowSpec] = &[")

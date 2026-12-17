@@ -72,24 +72,6 @@ pub struct ScopeTable {
 /// `(a, g b) / |(a, g b)|` for `(a, b)` a uniform point of the unit disk and
 /// `g` the imaginary weight.  Real-only scopes (exactly real, or `im_frac` 0)
 /// take the sign rule instead of a phase.
-impl ScopeTable {
-    /// The table of a tensor whose every element is zero.
-    pub fn all_zero() -> ScopeTable {
-        ScopeTable {
-            elements: None,
-            zero_frac: 1.0,
-            denormal_frac: None,
-            nonfinite: None,
-            max_abs: None,
-            rms: None,
-            im_frac: 0.0,
-            exactly_real: true,
-            abs_quantiles: None,
-            abs_quantiles_log2: None,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScopeSpec {
     pub zero_frac: f64,

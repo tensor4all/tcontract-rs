@@ -41,6 +41,16 @@ def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def manifest_scope() -> dict:
+    """The scope of demo:a: complex, half imaginary, quantiles at -1 .. -21."""
+    return {
+        "zero_frac": 0.0,
+        "im_frac": 0.5,
+        "exactly_real": False,
+        "abs_quantiles_log2": [float(-(i + 1)) for i in range(21)],
+    }
+
+
 def manifest_blob() -> bytes:
     """A minimal valid runtime manifest: the development source the static
     corpus is generated from."""
@@ -60,13 +70,15 @@ def manifest_blob() -> bytes:
             },
         },
         "tensors": {
-            "demo:a": {
+            "demo:a": {"index_domains": "i:o,a:v", "scope": manifest_scope()},
+            # A tensor of demo:a's scope: the two share one table.
+            "demo:b": {"index_domains": "i:o,a:v", "scope": manifest_scope()},
+            # The same scope except one quantile: another table.
+            "demo:c": {
                 "index_domains": "i:o,a:v",
                 "scope": {
-                    "zero_frac": 0.0,
-                    "im_frac": 0.5,
-                    "exactly_real": False,
-                    "abs_quantiles_log2": [float(-(i + 1)) for i in range(21)],
+                    **manifest_scope(),
+                    "abs_quantiles_log2": manifest_scope()["abs_quantiles_log2"][:-1] + [-0.5],
                 },
             },
         },
@@ -238,6 +250,7 @@ def test_update_copies_the_commit_rewrites_the_pins_and_generates_the_static() -
             m.source_manifest_at(repo, second)).hexdigest()
         # rustfmt wraps the long digest onto its own line.
         assert "CORPUS_SOURCE_SHA256" in generated and source_sha in generated
+        assert "pub const SCOPES: &[S::SpecScope] = &[" in generated
         assert "pub const TENSORS: &[S::TensorSpec] = &[" in generated
         assert "pub const ROWS: &[S::RowSpec] = &[" in generated
 
@@ -283,6 +296,53 @@ def test_a_row_name_is_corpus_slash_case() -> None:
         assert "corpus/case" in str(exc) and "bad/case" in str(exc), exc
     else:
         raise AssertionError("a row case containing `/` was accepted")
+
+
+def test_scopes_are_shared_by_exact_bits_and_numbered_by_first_use() -> None:
+    generated = m.static_rust("4" * 40, manifest_blob())
+    tables, _, tensors = generated.partition("pub const TENSORS:")
+    assert "pub const SCOPES: &[S::SpecScope] = &[" in tables
+    # demo:a and demo:b hold one bit pattern; demo:c differs in one quantile.
+    assert tables.count("    S::SpecScope {") == 2
+    assert "// shared: demo:a, demo:b" in tables and "demo:c" not in tables
+    for tid, position in (("demo:a", 0), ("demo:b", 0), ("demo:c", 1)):
+        block = tensors.partition('id: "%s",' % tid)[2].partition("    },")[0]
+        assert "        scope: %d,\n" % position in block, (tid, block)
+        assert "zero_bits" not in block and "quantiles" not in block
+    # The key is the full bit pattern: a quantile, exactly_real, the sign of
+    # a zero and a missing quantile list each make another table.
+    scope = manifest_scope()
+    key = m._scope_key
+    assert key(scope) == key(dict(scope))
+    assert key({**scope, "abs_quantiles_log2": scope["abs_quantiles_log2"][:-1] + [-0.5]}) != key(scope)
+    assert key({**scope, "exactly_real": True}) != key(scope)
+    assert key({**scope, "zero_frac": -0.0}) != key(scope)
+    assert key({**scope, "abs_quantiles_log2": None}) != key(scope)
+
+
+def test_a_static_corpus_whose_scope_reference_or_table_drifted_is_named() -> None:
+    with tempfile.TemporaryDirectory() as t:
+        root = Path(t)
+        repo = root / "corpus"
+        repo.mkdir()
+        git(repo, "init", "-q")
+        commit = commit_files(repo, A, D, "the seed package")
+        seed = vendored(root, commit, A, D)
+        static = root / "static_corpus.rs"
+        m.update(seed, repo, commit, static_path=static)
+        good = static.read_text(encoding="utf-8")
+        refused = ["%s is not what the manifest of commit %s generates; run "
+                   "--update to regenerate it" % (m.STATIC_RS, commit)]
+        for old, new in (
+            ("        scope: 0,", "        scope: 1,"),
+            ("        im_bits: 0x3fe0000000000000,", "        im_bits: 0x3fe0000000000001,"),
+            ("// shared: demo:a, demo:b", "// shared: demo:a"),
+        ):
+            assert old in good, old
+            static.write_text(good.replace(old, new, 1), encoding="utf-8")
+            assert m.check(seed, repo, static_path=static) == refused, (old, new)
+        static.write_text(good, encoding="utf-8")
+        assert m.check(seed, repo, static_path=static) == []
 
 
 def test_update_pins_a_file_the_readme_does_not_pin_yet() -> None:

@@ -555,3 +555,50 @@ fn the_corpus_source_is_the_pinned_commit_and_manifest() {
         "the fixture is read from the vendored file, not embedded"
     );
 }
+
+/// The scope tables are shared by exact bits: the registry holds 97 distinct
+/// ones, no two alike, every tensor names one, and every tensor's table
+/// builds a valid scope -- the check the lazy scope build no longer makes
+/// at startup.
+#[test]
+fn the_scope_tables_are_deduplicated_by_their_exact_bits() {
+    let pattern = |scope: &SpecScope| {
+        (
+            scope.zero_bits,
+            scope.im_bits,
+            scope.exactly_real,
+            scope.quantiles.map(|bits| bits.to_vec()),
+        )
+    };
+    assert_eq!(statics::SCOPES.len(), 97);
+    let mut patterns = BTreeSet::new();
+    for scope in statics::SCOPES {
+        assert!(
+            patterns.insert(pattern(scope)),
+            "two scope tables hold one bit pattern"
+        );
+    }
+    let mut used = BTreeSet::new();
+    for tensor in statics::TENSORS {
+        assert!(
+            tensor.scope < statics::SCOPES.len(),
+            "{}: scope {}",
+            tensor.id,
+            tensor.scope
+        );
+        used.insert(pattern(&statics::SCOPES[tensor.scope]));
+    }
+    assert_eq!(
+        used.len(),
+        statics::SCOPES.len(),
+        "a scope table is named by no tensor"
+    );
+    for (id, tensor) in &SeedManifest::corpus().tensors {
+        let spec = tensor.scope_spec().expect(id);
+        assert_eq!(
+            spec.exactly_real,
+            tensor.structure == Structure::ExactlyReal,
+            "{id}: the structure and the scope table's exactly_real"
+        );
+    }
+}

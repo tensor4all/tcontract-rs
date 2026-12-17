@@ -78,21 +78,30 @@ const MOMENTUM: &str = "nk";
 /// A reference system: its name, and the extent of every index domain.
 pub type SystemSpec = (&'static str, &'static [(&'static str, u64)]);
 
-/// One tensor of the shared registry: its stored axes, its index domains
-/// (or its recorded extents, for a side file), its storage dtype, and the
-/// four generator inputs as exact bits.
-pub struct TensorSpec {
-    pub id: &'static str,
-    pub labels: Option<&'static str>,
-    pub domains: Option<&'static str>,
-    pub extents: &'static [u64],
-    pub storage: Option<&'static str>,
+/// A scope table as stored: the four generator inputs of a tensor as exact
+/// bits, shared by every tensor whose inputs are the same bits
+/// ([`crate::seed::static_corpus::SCOPES`]).
+pub struct SpecScope {
     pub zero_bits: u64,
     pub im_bits: u64,
     pub exactly_real: bool,
     /// `log2 |x|` at the contract's quantile levels, as exact bits; `None`
     /// for an all-zero scope.
     pub quantiles: Option<&'static [u64]>,
+}
+
+/// One tensor of the shared registry: its stored axes, its index domains
+/// (or its recorded extents, for a side file), its storage dtype, and the
+/// position of its scope table.
+pub struct TensorSpec {
+    pub id: &'static str,
+    pub labels: Option<&'static str>,
+    pub domains: Option<&'static str>,
+    pub extents: &'static [u64],
+    pub storage: Option<&'static str>,
+    /// The tensor's scope: its position in the deduplicated
+    /// [`crate::seed::static_corpus::SCOPES`].
+    pub scope: usize,
 }
 
 /// An operand a row names: the tensor, and a view where it is one array
@@ -1215,23 +1224,31 @@ fn construct() -> SeedManifest {
                 (String::new(), Vec::new(), Vec::new())
             }
         };
+        let Some(scope) = statics::SCOPES.get(tensor.scope) else {
+            problems.push(format!(
+                "{id}: scope {} names none of the {} scope tables",
+                tensor.scope,
+                statics::SCOPES.len()
+            ));
+            continue;
+        };
         let table = ScopeTable {
             elements: None,
             denormal_frac: None,
             nonfinite: None,
             max_abs: None,
             rms: None,
-            zero_frac: f64::from_bits(tensor.zero_bits),
-            im_frac: f64::from_bits(tensor.im_bits),
-            exactly_real: tensor.exactly_real,
+            zero_frac: f64::from_bits(scope.zero_bits),
+            im_frac: f64::from_bits(scope.im_bits),
+            exactly_real: scope.exactly_real,
             abs_quantiles: None,
-            abs_quantiles_log2: tensor.quantiles.map(|bits| {
+            abs_quantiles_log2: scope.quantiles.map(|bits| {
                 bits.iter()
                     .map(|bits| f64::from_bits(*bits))
                     .collect::<Vec<f64>>()
             }),
         };
-        let structure = if tensor.exactly_real {
+        let structure = if scope.exactly_real {
             Structure::ExactlyReal
         } else {
             Structure::Complex
