@@ -4,11 +4,16 @@
 //! (`benchmarks/src/seed/static_corpus.rs`): 63 tier-1 rows and 7 tier-2
 //! rows. No fixed family list or second static case set lives here.
 
+// INVARIANT: compile-only: every caller is a fixed-corpus driver this binary never runs
+// (`tcbench/engines/run.rs:49`, `tcbench/engines/verify.rs:32`); zqcbench compiles them by path
+// and cannot drop a submodule, so the shells stay until the shared engines are split.
+#![allow(dead_code)]
+
 pub use crate::layout::Permute;
 use crate::layout::{CaseAxes, DeclaredCase, LayoutOrder};
+use tcontract_bench::seed::manifest::{Equation, Gemm};
 
 /// Which orbital-count convention a case declares.
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
     Spatial,
@@ -40,7 +45,6 @@ impl Extents {
 }
 
 /// Index domain of one einsum letter.
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dom {
     O,
@@ -180,12 +184,6 @@ impl Sized {
         self.layout.as_deref().unwrap_or("base")
     }
 
-    #[cfg(test)]
-    #[allow(dead_code)]
-    pub fn extent_of(&self, ch: char) -> i64 {
-        self.extents[self.labels.iter().position(|&c| c == ch).unwrap()]
-    }
-
     pub fn macs(&self) -> u64 {
         self.extents.iter().map(|&e| e as u64).product()
     }
@@ -202,28 +200,33 @@ impl Sized {
         self.lc.storage_len() as usize
     }
 
+    /// The GEMM sides by the labels' roles: the one derivation
+    /// ([`tcontract_bench::seed::manifest::Gemm::of`]).
+    pub fn gemm(&self) -> Gemm {
+        let labels: Vec<(char, u64)> = self
+            .labels
+            .iter()
+            .copied()
+            .zip(self.extents.iter().map(|&e| e as u64))
+            .collect();
+        Gemm::of(
+            &Equation {
+                a: self.case.a,
+                b: self.case.b,
+                c: self.case.c,
+            },
+            &labels,
+        )
+        .expect("a planned call's extents fit")
+    }
+
     pub fn mnk(&self) -> (u64, u64, u64) {
-        let inm = |ch: char| self.case.c.contains(ch) && self.case.a.contains(ch);
-        let inn = |ch: char| self.case.c.contains(ch) && self.case.b.contains(ch);
-        let mut m = 1u64;
-        let mut n = 1u64;
-        let mut k = 1u64;
-        for (i, &ch) in self.labels.iter().enumerate() {
-            let e = self.extents[i] as u64;
-            if inm(ch) {
-                m *= e;
-            } else if inn(ch) {
-                n *= e;
-            } else {
-                k *= e;
-            }
-        }
-        (m, n, k)
+        let gemm = self.gemm();
+        (gemm.m, gemm.n, gemm.k)
     }
 }
 
 /// The manifest, not this function, owns the active case set.
-#[allow(dead_code)]
 pub fn corpus() -> Vec<Case> {
     Vec::new()
 }
@@ -232,7 +235,6 @@ pub fn corpus() -> Vec<Case> {
 pub type Declared = DeclaredCase<Case>;
 
 /// The base order of every case, in corpus order.
-#[allow(dead_code)]
 pub fn declared_cases(_mode: Permute) -> Vec<Declared> {
     corpus()
         .into_iter()
@@ -244,13 +246,11 @@ pub fn declared_cases(_mode: Permute) -> Vec<Declared> {
 }
 
 /// The base order only; the manifest-driven corpus exposes no layout knob.
-#[allow(dead_code)]
 pub fn variants(case: &Case, _mode: Permute) -> Vec<LayoutOrder> {
     vec![LayoutOrder::base(case)]
 }
 
 /// The base layout; the manifest-driven corpus declares no axis-order families.
-#[allow(dead_code)]
 pub fn size_variant(case: &Case, tensor_bytes: f64, stress: Stress, order: &LayoutOrder) -> Sized {
     assert!(
         order.is_base(case),
@@ -266,10 +266,6 @@ pub enum Stress {
 }
 
 impl Stress {
-    pub fn parse(s: &str) -> Option<Stress> {
-        (s == "none").then_some(Stress::None)
-    }
-
     pub fn name(self) -> &'static str {
         "none"
     }
@@ -293,7 +289,6 @@ fn known_value_fixture() -> Sized {
 static KNOWN_VALUE_EXTENTS: Extents = Extents { o: 2, v: 3, k: 1.0 };
 
 /// Build a sized case from its declared domains.
-#[allow(dead_code)]
 pub fn size_case(case: &Case, tensor_bytes: f64) -> Sized {
     if tensor_bytes > 0.0 {
         known_value_fixture()

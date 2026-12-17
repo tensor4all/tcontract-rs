@@ -467,27 +467,37 @@ pub fn fill<T: SeedElem>(
 /// A parent's values as the generator makes them: the element at a
 /// canonical index is a pure function of the base seed, the parent's id and
 /// the index.
-#[derive(Clone, Copy, Debug)]
-pub struct Generated<'a> {
+#[derive(Clone, Debug)]
+pub struct Generated {
     key: Key,
-    spec: &'a ScopeSpec,
+    spec: ScopeSpec,
 }
 
-impl<'a> Generated<'a> {
-    /// The parent `tensor` at `base_seed`; `None` for a tensor the manifest
-    /// does not hold.
-    pub fn new(manifest: &'a SeedManifest, base_seed: u64, tensor: &str) -> Option<Generated<'a>> {
-        let entry = manifest.tensors.get(tensor)?;
-        Some(Generated {
+impl Generated {
+    /// The parent `tensor` at `base_seed`; `Ok(None)` for a tensor the
+    /// manifest does not hold.
+    ///
+    /// # Errors
+    ///
+    /// [`SeedError::Scope`] when the tensor's scope table is invalid.
+    pub fn new(
+        manifest: &SeedManifest,
+        base_seed: u64,
+        tensor: &str,
+    ) -> Result<Option<Generated>, SeedError> {
+        let Some(entry) = manifest.tensors.get(tensor) else {
+            return Ok(None);
+        };
+        Ok(Some(Generated {
             key: tensor_key(base_seed, tensor),
-            spec: &entry.spec,
-        })
+            spec: entry.scope_spec()?,
+        }))
     }
 
     /// Writes the parent's elements from the canonical index `from` on into
     /// `out`.
     pub fn values<T: SeedElem>(&self, out: &mut [T], from: u64) -> Result<(), SeedError> {
-        fill_words(out, self.key, self.spec, from)
+        fill_words(out, self.key, &self.spec, from)
     }
 }
 
@@ -511,7 +521,7 @@ pub fn operands<T: SeedElem>(
     let metadata = call_metadata(realized, metadata, mesh).map_err(SeedError::Manifest)?;
     let mut one = |read: &Read| -> Result<Vec<T>, SeedError> {
         let mapping = Mapping::new(read, &metadata, mesh)?;
-        let generated = Generated::new(manifest, base_seed, &read.tensor).ok_or_else(|| {
+        let generated = Generated::new(manifest, base_seed, read.tensor)?.ok_or_else(|| {
             SeedError::Manifest(format!("{} is not a tensor of the manifest", read.tensor))
         })?;
         let mut out = vec![T::parts(0.0, 0.0); mapping.total()];

@@ -356,7 +356,12 @@ pub(crate) fn argument_error(cmd: &str, args: &[String], threads: usize) -> Opti
         .bench
         .families
         .iter()
-        .filter(|family| !manifest.rows.iter().any(|row| row.name() == **family))
+        .filter(|family| {
+            !manifest
+                .rows
+                .iter()
+                .any(|row| row.name() == family.as_str())
+        })
         .cloned()
         .collect();
     if !unmatched.is_empty() {
@@ -376,7 +381,7 @@ pub(crate) fn argument_error(cmd: &str, args: &[String], threads: usize) -> Opti
     let selected = manifest
         .rows
         .iter()
-        .filter(|row| opts.bench.case_selected(&row.name(), &row.name()))
+        .filter(|row| opts.bench.case_selected(row.name(), row.name()))
         .count();
     (asked && selected == 0).then(|| {
         "zqcbench: --family/--case selects no declared case; name a case this corpus declares"

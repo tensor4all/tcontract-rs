@@ -272,6 +272,19 @@ def test_update_copies_the_commit_rewrites_the_pins_and_generates_the_static() -
             raise AssertionError("a short commit id was accepted")
 
 
+def test_a_row_name_is_corpus_slash_case() -> None:
+    generated = m.static_rust("3" * 40, manifest_blob())
+    assert 'name: "demo/contract",' in generated
+    manifest = json.loads(manifest_blob())
+    manifest["rows"][0]["case"] = "bad/case"
+    try:
+        m.static_rust("3" * 40, (json.dumps(manifest, indent=1) + "\n").encode())
+    except m.Failure as exc:
+        assert "corpus/case" in str(exc) and "bad/case" in str(exc), exc
+    else:
+        raise AssertionError("a row case containing `/` was accepted")
+
+
 def test_update_pins_a_file_the_readme_does_not_pin_yet() -> None:
     with tempfile.TemporaryDirectory() as t:
         root = Path(t)

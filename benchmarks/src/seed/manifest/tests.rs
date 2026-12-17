@@ -35,12 +35,12 @@ fn the_static_corpus_is_the_accepted_one() {
     let count = |test: fn(&Row) -> bool| manifest.rows.iter().filter(|row| test(row)).count();
     assert_eq!(count(|row| row.tier == 1), 63);
     assert_eq!(count(|row| row.tier == 2), 7);
-    assert!(manifest.rows.iter().all(|row| row.footprint_bytes > 0));
+    assert!(manifest.rows.iter().all(|row| row.numbers.footprint > 0));
     let smallest_tier2 = manifest
         .rows
         .iter()
         .filter(|row| row.tier == 2)
-        .map(|row| row.footprint_bytes)
+        .map(|row| row.numbers.footprint)
         .min()
         .unwrap();
     assert_eq!(smallest_tier2, 100_268_036_352);
@@ -54,7 +54,7 @@ fn the_static_corpus_is_the_accepted_one() {
                     .as_ref()
                     .is_some_and(|realization| realization.name() == status)
             })
-            .map(Row::name)
+            .map(|row| row.name().to_string())
             .collect::<Vec<_>>()
     };
     let names = |names: &[&str]| {
@@ -89,7 +89,7 @@ fn the_static_corpus_is_the_accepted_one() {
                 operand.tensor
             );
             assert!(
-                manifest.tensors.contains_key(&operand.tensor),
+                manifest.tensors.contains_key(operand.tensor),
                 "{}: {}",
                 row.name(),
                 operand.tensor
@@ -148,8 +148,8 @@ fn the_derived_numbers_are_the_accepted_ones() {
         // The peak counts the output's storage twice; the sides multiply to
         // the multiply-add count where no label is summed inside an operand.
         assert_eq!(
-            row.peak_bytes,
-            row.footprint_bytes + row.operand_bytes[2],
+            row.numbers.peak,
+            row.numbers.footprint + row.numbers.operand_bytes[2],
             "{}",
             row.name()
         );
@@ -158,10 +158,10 @@ fn the_derived_numbers_are_the_accepted_ones() {
     let trace = manifest
         .rows
         .iter()
-        .find(|row| row.case == "energy.trace")
+        .find(|row| row.name().ends_with("/energy.trace"))
         .unwrap();
-    assert!(trace.equation.ends_with("->"));
-    assert_eq!(trace.operand_bytes[2], 16);
+    assert!(trace.equation.scalar());
+    assert_eq!(trace.numbers.operand_bytes[2], 16);
     assert_eq!(trace.operands[2], None);
 }
 
@@ -204,7 +204,7 @@ fn every_call_is_planned_or_names_why_not() {
                     let Some(operand) = operand else {
                         continue;
                     };
-                    let tensor = &manifest.tensors[&operand.tensor];
+                    let tensor = &manifest.tensors[operand.tensor];
                     assert_eq!(operand.extents, tensor.extents, "{name}: role {role}");
                     assert_eq!(
                         row.operands[role].as_ref().unwrap().view,
@@ -226,7 +226,7 @@ fn a_call_names_its_tensors_extents_and_view() {
     let index = manifest
         .rows
         .iter()
-        .position(|row| row.case == "exchange.matrix" && row.corpus == "pbc_r_ri_gdf_hf_corpus")
+        .position(|row| row.name() == "pbc_r_ri_gdf_hf_corpus/exchange.matrix")
         .unwrap();
     let row = &manifest.rows[index];
     // The alias row: A and B are one array and its conjugate view.
@@ -248,12 +248,28 @@ fn a_call_names_its_tensors_extents_and_view() {
     for row in &manifest.rows {
         for operand in row.operands.iter().flatten() {
             assert_eq!(
-                manifest.tensors[&operand.tensor].system,
+                manifest.tensors[operand.tensor].system,
                 row.system,
                 "{}",
                 row.name()
             );
         }
+    }
+}
+
+#[test]
+fn every_tensor_scope_is_prepared() {
+    let manifest = SeedManifest::corpus();
+    assert_eq!(manifest.tensors.len(), 121);
+    for (id, tensor) in &manifest.tensors {
+        let spec = tensor
+            .scope_spec()
+            .unwrap_or_else(|error| panic!("{id}: {error}"));
+        assert_eq!(
+            spec.exactly_real,
+            tensor.structure == Structure::ExactlyReal,
+            "{id}"
+        );
     }
 }
 
@@ -271,7 +287,7 @@ fn a_realized_row_plans_what_its_reads_build_and_a_stated_one_does_not() {
     assert_eq!(realized.a.extents, [27, 27, 54, 4, 4, 4]);
     assert_eq!(realized.a.elements, 27 * 27 * 54 * 64);
     assert_eq!(realized.a.bytes, 16 * realized.a.elements);
-    assert_eq!(row.operand_bytes[0], realized.a.bytes);
+    assert_eq!(row.numbers.operand_bytes[0], realized.a.bytes);
     assert!(!realized.alias);
     assert_eq!(realized.sector, None);
     let plan = manifest
@@ -287,8 +303,8 @@ fn a_realized_row_plans_what_its_reads_build_and_a_stated_one_does_not() {
         ("o".to_string(), 2),
         ("v".to_string(), 3),
     ]);
-    let small = manifest
-        .plan_realized_at(index, &fixture)
+    let small = manifest.rows[index]
+        .at(|d| fixture.get(d).copied())
         .expect("plans at the fixture");
     assert_eq!(
         small.operands[0].as_ref().unwrap().extents,
@@ -319,20 +335,20 @@ fn a_realized_row_plans_what_its_reads_build_and_a_stated_one_does_not() {
 #[test]
 fn equations_domains_are_the_grammar_the_corpus_uses() {
     assert_eq!(
-        Equation::parse("rPiu,rPiv->uv").expect("an equation"),
+        Equation::split("rPiu,rPiv->uv").expect("an equation"),
         Equation {
-            a: "rPiu".to_string(),
-            b: "rPiv".to_string(),
-            c: Some("uv".to_string())
+            a: "rPiu",
+            b: "rPiv",
+            c: "uv"
         }
     );
-    assert_eq!(Equation::parse("ruv,rvu->").expect("scalar").c, None);
+    assert_eq!(Equation::split("ruv,rvu->").expect("scalar").c, "");
     for text in ["uv", "a,b", "a,b->c,d", "a1,b->c", ",b->c"] {
-        assert!(Equation::parse(text).is_err(), "{text}");
+        assert!(Equation::split(text).is_err(), "{text}");
     }
     assert_eq!(
         parse_domains("r:nk,P:naux").expect("domains"),
-        [('r', "nk".to_string()), ('P', "naux".to_string())]
+        [('r', "nk"), ('P', "naux")]
     );
     for text in ["r", "r:", "nk", "rr:nk", "r:nk,r:naux", "r:n-k", "r:,s:o"] {
         assert!(parse_domains(text).is_err(), "{text}");
@@ -347,7 +363,7 @@ fn every_operand_of_a_row_is_of_one_system() {
     for row in &manifest.rows {
         for operand in row.operands.iter().flatten() {
             assert_eq!(
-                manifest.tensors[&operand.tensor].system,
+                manifest.tensors[operand.tensor].system,
                 row.system,
                 "{}: {}",
                 row.name(),

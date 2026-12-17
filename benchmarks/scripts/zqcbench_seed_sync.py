@@ -384,9 +384,13 @@ def static_rust(commit: str, source: bytes) -> str:
                 view = "Some(View::Conj)" if operand.get("view") == "conj" else "None"
                 operands.append("Some(S::SpecOperand { tensor: %s, view: %s })"
                                 % (_rust_str(operand["tensor"]), view))
+        corpus, case = row["corpus"], row["case"]
+        if not corpus or not case or "/" in corpus or "/" in case:
+            raise Failure(
+                "row %r/%r: `corpus/case` must be two non-empty parts with no `/`"
+                % (corpus, case))
         out.append("    S::RowSpec {")
-        out.append("        corpus: %s," % _rust_str(row["corpus"]))
-        out.append("        case: %s," % _rust_str(row["case"]))
+        out.append("        name: %s," % _rust_str("%s/%s" % (corpus, case)))
         out.append("        equation: %s," % _rust_str(row["equation"]))
         out.append("        domains: %s," % _rust_str(row["index_domains"]))
         out.append("        tier: %d," % row["tier"])

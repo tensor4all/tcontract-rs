@@ -12,7 +12,7 @@ use tcontract_exec::Exec;
 
 use super::{call_metadata, fill, operands, Generated, Mapping};
 use crate::seed::generator::{element, to_le_bytes, TensorRequest, DEFAULT_CHUNK_ELEMS};
-use crate::seed::manifest::{parse_domains, Read, Realization, SeedManifest};
+use crate::seed::manifest::{Read, Realization, SeedManifest};
 use crate::seed::momentum::Mesh;
 use crate::seed::record::{Call, Record, System};
 use crate::seed::sha256::{hex, sha256};
@@ -31,13 +31,12 @@ const SYSTEMS: [(&str, usize, usize); 2] = [("ccsd-nk2", 17, 17), ("he2-112", 52
 
 /// The read at the extents of `system`: a label's extent is its domain's
 /// there, and the parent is as the record holds it.
-fn at_system(read: &Read, domains: &[(char, String)], system: &System) -> Read {
+fn at_system(read: &Read, domains: &[(char, &str)], system: &System) -> Read {
     let extent = |label: char| match domains
         .iter()
         .find(|&&(seen, _)| seen == label)
         .expect("a label of the equation")
         .1
-        .as_str()
     {
         "nk" => u64::try_from(system.nk).expect("k-points"),
         "o" => system.o,
@@ -47,7 +46,7 @@ fn at_system(read: &Read, domains: &[(char, String)], system: &System) -> Read {
     let extents: Vec<u64> = read.labels.chars().map(extent).collect();
     let elements = extents.iter().product();
     Read {
-        parent: system.tensors[&read.tensor].extents.clone(),
+        parent: system.tensors[read.tensor].extents.clone(),
         elements,
         bytes: elements * 16,
         extents,
@@ -136,16 +135,16 @@ fn check_calls(exec: &mut Exec<'_>, manifest: &SeedManifest, record: &Record) ->
             let Some(Realization::Realized(realized)) = &row.realization else {
                 panic!("{} is not realized", call.row)
             };
-            assert_eq!(call.equation, row.equation, "{}", call.row);
+            assert_eq!(call.equation, row.equation.to_string(), "{}", call.row);
             assert_eq!(call.metadata.len(), realized.metadata.len(), "{}", call.row);
             call_metadata(realized, &call.metadata, &mesh).expect("the call conserves momentum");
-            let domains = parse_domains(&row.index_domains).expect("the row's domains");
+            let domains = row.labels.clone();
             for (role, read, wanted, held) in [
                 ("A", &realized.a, &call.a_sha256, &call.a),
                 ("B", &realized.b, &call.b_sha256, &call.b),
             ] {
                 let read = at_system(read, &domains, system);
-                let parent = parent_of(system, &read.tensor);
+                let parent = parent_of(system, read.tensor);
                 // Every fibre cut as fine as it can be, then whole: the same
                 // operand, and the route's.
                 let operand = built(exec, &read, &call.metadata, &mesh, &parent, 1, call, role);
@@ -212,8 +211,10 @@ fn check_generated(
     base_seed: u64,
 ) {
     let mapping = Mapping::new(read, metadata, mesh).expect("the read maps");
-    let spec = &manifest.tensors[&read.tensor].spec;
-    let generated = Generated::new(manifest, base_seed, &read.tensor).expect("a tensor");
+    let spec = manifest.tensors[read.tensor].scope_spec().expect("a scope");
+    let generated = Generated::new(manifest, base_seed, read.tensor)
+        .expect("a scope")
+        .expect("a tensor");
     let mut out = vec![C::new(0.0, 0.0); mapping.total()];
     fill(
         &mut out,
@@ -226,8 +227,8 @@ fn check_generated(
     .expect("the operand is built");
     for (at, got) in out.iter().enumerate() {
         let mut want = element::<C>(
-            &read.tensor,
-            spec,
+            read.tensor,
+            &spec,
             base_seed,
             mapping.parent_of(at, metadata, mesh),
         )
@@ -265,13 +266,13 @@ fn a_generated_operand_is_its_parents_elements() {
                 row.realization
                     .as_ref()
                     .is_some_and(|r| r.name() == "realized")
-                    && system.calls_of(&row.name()).next().is_some()
+                    && system.calls_of(row.name()).next().is_some()
             }) {
                 let Some(Realization::Realized(realized)) = &row.realization else {
                     continue;
                 };
-                let domains = parse_domains(&row.index_domains).expect("the row's domains");
-                for call in system.calls_of(&row.name()) {
+                let domains = row.labels.clone();
+                for call in system.calls_of(row.name()) {
                     for read in [&realized.a, &realized.b] {
                         let read = at_system(read, &domains, system);
                         check_generated(exec, &read, &call.metadata, &mesh, manifest, base_seed);
@@ -357,11 +358,11 @@ fn the_operands_of_a_call_read_the_parent() {
     };
     assert!(!realized.alias);
     with_exec(4, |exec| {
-        let tensor = &manifest.tensors[&realized.b.tensor];
-        let parent =
-            TensorRequest::new(&realized.b.tensor, tensor.extents.as_slice(), &tensor.spec)
-                .generate::<C>(base_seed, exec, DEFAULT_CHUNK_ELEMS)
-                .expect("the parent");
+        let tensor = &manifest.tensors[realized.b.tensor];
+        let spec = tensor.scope_spec().expect("a scope");
+        let parent = TensorRequest::new(realized.b.tensor, tensor.extents.as_slice(), &spec)
+            .generate::<C>(base_seed, exec, DEFAULT_CHUNK_ELEMS)
+            .expect("the parent");
         let (o, v) = (4usize, 54usize);
         for (kk, metadata) in [(0, [0, 0, 0, 0, 0, 0]), (5, [1, 1, 5, 1, 1, 5])] {
             call_metadata(realized, &metadata, &manifest.momentum.mesh)

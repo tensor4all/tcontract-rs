@@ -31,7 +31,7 @@ fn tensor(id: &str) -> (ScopeSpec, Vec<u64>, Option<DType>) {
     let manifest = SeedManifest::corpus();
     let tensor = &manifest.tensors[id];
     (
-        tensor.spec.clone(),
+        tensor.scope_spec().expect("a scope"),
         tensor.extents.clone(),
         tensor.storage_dtype,
     )
@@ -612,11 +612,10 @@ fn every_tensor_window_is_the_package_s() {
             Some(tensor.extents.as_slice()),
             Some(window.extents.as_slice())
         );
+        let spec = tensor.scope_spec().expect("a scope");
         for at in &window.windows {
-            let c: Vec<C> =
-                generate_range(&window.tid, &tensor.spec, base, at.j0, at.take).unwrap();
-            let f: Vec<f64> =
-                generate_range(&window.tid, &tensor.spec, base, at.j0, at.take).unwrap();
+            let c: Vec<C> = generate_range(&window.tid, &spec, base, at.j0, at.take).unwrap();
+            let f: Vec<f64> = generate_range(&window.tid, &spec, base, at.j0, at.take).unwrap();
             assert_eq!(
                 digest(&to_le_bytes(&c)),
                 at.complex128,
@@ -656,7 +655,7 @@ fn every_tensor_at_l2_extents_is_the_package_s() {
     assert_eq!(l2_tids, tids, "the L2 vectors name every registered tensor");
     assert_eq!(vectors.l2.len(), 121);
     for l2 in &vectors.l2 {
-        let spec = &manifest.tensors[&l2.tid].spec;
+        let spec = manifest.tensors[&l2.tid].scope_spec().expect("a scope");
         let reference = &manifest.tensors[&l2.tid].extents;
         assert_ne!(
             l2.extents.as_slice(),
@@ -665,11 +664,11 @@ fn every_tensor_at_l2_extents_is_the_package_s() {
             l2.tid
         );
         with_exec(4, |exec| {
-            let c: Vec<C> = TensorRequest::new(&l2.tid, &l2.extents, spec)
+            let c: Vec<C> = TensorRequest::new(&l2.tid, &l2.extents, &spec)
                 .generate(base, exec, DEFAULT_CHUNK_ELEMS)
                 .unwrap();
             assert_eq!(digest(&to_le_bytes(&c)), l2.complex128, "{}", l2.tid);
-            let f: Vec<f64> = TensorRequest::new(&l2.tid, &l2.extents, spec)
+            let f: Vec<f64> = TensorRequest::new(&l2.tid, &l2.extents, &spec)
                 .generate(base, exec, DEFAULT_CHUNK_ELEMS)
                 .unwrap();
             assert_eq!(digest(&to_le_bytes(&f)), l2.float64, "{}", l2.tid);
@@ -694,21 +693,21 @@ fn every_small_tensor_is_the_package_s() {
     let base = manifest.base_seed_default;
     assert_eq!(vectors.full.len(), 69);
     for full in &vectors.full {
-        let spec = &manifest.tensors[&full.tid].spec;
+        let spec = manifest.tensors[&full.tid].scope_spec().expect("a scope");
         let extents = &full.extents;
         with_exec(4, |exec| {
-            let c: Vec<C> = TensorRequest::new(&full.tid, extents, spec)
+            let c: Vec<C> = TensorRequest::new(&full.tid, extents, &spec)
                 .generate(base, exec, DEFAULT_CHUNK_ELEMS)
                 .unwrap();
             assert_eq!(digest(&to_le_bytes(&c)), full.complex128, "{}", full.tid);
-            let f: Vec<f64> = TensorRequest::new(&full.tid, extents, spec)
+            let f: Vec<f64> = TensorRequest::new(&full.tid, extents, &spec)
                 .generate(base, exec, DEFAULT_CHUNK_ELEMS)
                 .unwrap();
             assert_eq!(digest(&to_le_bytes(&f)), full.float64, "{}", full.tid);
             // The axes stored slowest first, generated through a small slab:
             // another memory order of the same tensor.
             let layout: Vec<usize> = (0..extents.len()).rev().collect();
-            let rev: Vec<C> = TensorRequest::new(&full.tid, extents, spec)
+            let rev: Vec<C> = TensorRequest::new(&full.tid, extents, &spec)
                 .with_layout(&layout)
                 .generate(base, exec, 1009)
                 .unwrap();

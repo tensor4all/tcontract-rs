@@ -34,7 +34,7 @@ use tcontract_bench::seed::manifest::{Realization, Row, SeedManifest, SitePlan};
 use tcontract_bench::seed::vendored;
 use tcontract_exec::Exec;
 
-use super::call::{self, call_name, conjugate_view_plans, Call, Source, L2};
+use super::call::{self, call_name, conjugate_view_plans, Call, CallSpec, Source, L2};
 use super::{peak_rss_bytes, print_environment, size, SeedOptions, FAILED, INCOMPLETE};
 use crate::engines::run::run_operands;
 use crate::engines::{distance, problem_with, BenchElem, Distance, Measured};
@@ -43,63 +43,6 @@ use crate::Options as BenchOptions;
 
 /// The relative Frobenius error two outputs of one call agree to.
 const TOLERANCE: f64 = 1e-10;
-
-/// The calls an experimental `seed-*` command takes when `--rows` names none:
-/// one of each kind, and what each one shows.
-const ACCEPTANCE: [(&str, Source, Option<f64>, &str); 7] = [
-    (
-        "pbc_r_ri_gdf_hf_corpus/exchange.matrix",
-        Source::Seeded,
-        None,
-        "a real row whose A and B are one array and its conjugate view",
-    ),
-    (
-        "pbc_r_ri_gdf_hf_corpus/energy.coulomb",
-        Source::Seeded,
-        None,
-        "a real row with a scalar output",
-    ),
-    (
-        "complex_ri_ghf_gks_corpus/coulomb.metric",
-        Source::Seeded,
-        None,
-        "a real row that is float64 end to end",
-    ),
-    (
-        "pbc_r_ri_gdf_hf_corpus/coulomb.matrix",
-        Source::Seeded,
-        None,
-        "a row generated at the reference extents",
-    ),
-    (
-        "pbc_r_ri_gdf_hf_corpus/coulomb.aux_density",
-        Source::OtherExtents,
-        Some(0.5),
-        "changed extents and memory order, the L2 path's shapes: away from the \
-         reference extents, where timing is unverified",
-    ),
-    (
-        "pbc_r_ri_gw_corpus/screened.left",
-        Source::Seeded,
-        None,
-        "a PBC row whose k-points (r = 27) are one call",
-    ),
-    (
-        "complex_ri_ghf_gks_corpus/energy.trace",
-        Source::Seeded,
-        None,
-        "a row of declared scope that reads B conjugated",
-    ),
-];
-
-/// A call the run selected, and where its operands are to come from.
-pub(super) struct Entry {
-    pub row: String,
-    pub source: Source,
-    /// The factor of the L2 shapes for an [`Source::OtherExtents`] call.
-    pub factor: Option<f64>,
-    pub why: String,
-}
 
 /// `seed-accept`: the port against its golden fixture, the accepted
 /// manifest, and the record against the binding of the manifest.
@@ -185,23 +128,11 @@ pub fn accept(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) 
              kconserv {}",
             binding.file,
             binding.schema,
+            manifest.rows.iter().filter(|row| row.is_realized()).count(),
             manifest
                 .rows
                 .iter()
-                .filter(|row| {
-                    row.realization
-                        .as_ref()
-                        .is_some_and(|r| r.name() == "realized")
-                })
-                .count(),
-            manifest
-                .rows
-                .iter()
-                .filter(|row| {
-                    row.realization
-                        .as_ref()
-                        .is_some_and(|r| r.name() == "plan_only")
-                })
+                .filter(|row| row.is_plan_only())
                 .count(),
             manifest.momentum.mesh.as_slice(),
             manifest
@@ -230,17 +161,6 @@ pub fn accept(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) 
 
 /// The manifest's account of itself in the report's words.
 fn counts(manifest: &SeedManifest) -> String {
-    let realized = |status: &'static str| {
-        manifest
-            .rows
-            .iter()
-            .filter(|row| {
-                row.realization
-                    .as_ref()
-                    .is_some_and(|realization| realization.name() == status)
-            })
-            .count()
-    };
     let tier = |tier: u8| manifest.rows.iter().filter(|row| row.tier == tier).count();
     format!(
         "{} rows ({} tier 1, {} tier 2); {} tensors; {} realized rows, {} stated as plan only",
@@ -248,13 +168,18 @@ fn counts(manifest: &SeedManifest) -> String {
         tier(1),
         tier(2),
         manifest.tensors.len(),
-        realized("realized"),
-        realized("plan_only")
+        manifest.rows.iter().filter(|row| row.is_realized()).count(),
+        manifest
+            .rows
+            .iter()
+            .filter(|row| row.is_plan_only())
+            .count()
     )
 }
 
 /// What keeps a row from running here.  A row is never shrunk, nor given
 /// extents other than the reference, to make it run.
+#[derive(Clone)]
 pub(super) enum Blocker {
     /// Tier 2: its size at the reference extents is beyond one host of this
     /// milestone.  `unplanned` says it has no plan there, on top.
@@ -268,7 +193,7 @@ pub(super) enum Blocker {
     PlanOnly {
         bytes: u64,
         sites: usize,
-        reason: String,
+        reason: &'static str,
     },
     /// A tensor of the row does not fit its equation at the reference extents.
     NoPlan(String),
@@ -351,9 +276,9 @@ pub(super) fn plan_and_blocker(
         return (
             None,
             Some(Blocker::PlanOnly {
-                bytes: row.footprint_bytes,
+                bytes: row.numbers.footprint,
                 sites: *sites,
-                reason: reason.clone(),
+                reason,
             }),
         );
     }
@@ -366,7 +291,7 @@ pub(super) fn plan_and_blocker(
         return (
             plan.ok(),
             Some(Blocker::Tier2 {
-                bytes: row.footprint_bytes,
+                bytes: row.numbers.footprint,
                 unplanned,
             }),
         );
@@ -375,11 +300,11 @@ pub(super) fn plan_and_blocker(
         Ok(plan) => plan,
         Err(problems) => return (None, Some(Blocker::NoPlan(problems[0].clone()))),
     };
-    if row.footprint_bytes as f64 / (1u64 << 30) as f64 > opts.max_gib {
+    if row.numbers.footprint as f64 / (1u64 << 30) as f64 > opts.max_gib {
         return (
             Some(plan),
             Some(Blocker::AboveCap {
-                bytes: row.footprint_bytes,
+                bytes: row.numbers.footprint,
                 cap_gib: opts.max_gib,
             }),
         );
@@ -387,108 +312,250 @@ pub(super) fn plan_and_blocker(
     (Some(plan), None)
 }
 
-/// The calls the run selected.
-pub(super) fn selection(manifest: &SeedManifest, opts: &SeedOptions) -> Vec<Entry> {
-    if opts.rows.is_empty() {
-        return ACCEPTANCE
+/// One selected call, prepared once for `run` and for `verify`.  No metadata
+/// and no name: `call()` makes them at the point the loop reaches them, so a
+/// bad `--call` is refused at the same place as today (run: before the
+/// blocker; verify: only after the dtype filter).
+#[derive(Clone)]
+pub(super) struct Selected<'a> {
+    pub row: &'a Row,
+    pub index: usize,
+    pub base_seed: u64,
+    pub source: Source,
+    /// `L2`'s factor; `reverse_b` is always true for an L2 call.
+    pub factor: Option<f64>,
+    /// The `SitePlan` at the target extents: the reference extents, or the
+    /// L2-scaled extents; `None` for a plan-only row or a row without one.
+    pub plan: Option<SitePlan>,
+    /// Decided from the reference footprint (`plan_and_blocker`), never from
+    /// the scaled extents.
+    pub blocker: Option<Blocker>,
+    /// `"f64"` / `"c64"`; `None` without a plan.
+    pub dtype: Option<&'static str>,
+}
+
+impl Selected<'_> {
+    /// `(metadata, name)`: [`call::metadata`] (a bad `--call` dies here, exit
+    /// code 2, at the same place as before) and [`call_name`].
+    pub(super) fn call(&self, opts: &SeedOptions) -> (Vec<u64>, String) {
+        let metadata = match call::metadata(self.row, &opts.call) {
+            Ok(metadata) => metadata,
+            Err(error) => crate::die(&error),
+        };
+        let name = call_name(self.row, &metadata);
+        (metadata, name)
+    }
+
+    pub(super) fn l2(&self) -> Option<L2> {
+        self.factor.map(|factor| L2 {
+            factor,
+            reverse_b: true,
+        })
+    }
+
+    pub(super) fn spec<'s>(&'s self, metadata: &'s [u64], name: &'s str) -> CallSpec<'s> {
+        CallSpec {
+            row: self.row,
+            plan: self
+                .plan
+                .as_ref()
+                .expect("a row without a blocker has its plan"),
+            metadata,
+            name,
+        }
+    }
+
+    fn declared(&self) -> crate::corpus::Declared {
+        call::declared(self.row)
+    }
+}
+
+/// The selected calls and the census grid they declare, built once for `run`
+/// and for `verify`.  `registry = true` (verify) also computes the reference
+/// plan and blocker of every manifest row for the registry; `registry =
+/// false` (run) computes them for the selected rows only.
+pub(super) struct Selection<'a> {
+    pub calls: Vec<Selected<'a>>,
+    pub census: Census,
+    shapes: Vec<(Option<SitePlan>, Option<Blocker>)>,
+}
+
+impl<'a> Selection<'a> {
+    /// Selects the rows (`--rows`, `--tiers`, `--case`/`--family`), dies on a
+    /// `--rows` name that is no row of the selected tiers, and plans each
+    /// selected row at the reference extents or the L2-scaled extents.
+    pub fn new(
+        manifest: &'a SeedManifest,
+        opts: &SeedOptions,
+        exec: &Exec<'_>,
+        registry: bool,
+    ) -> Selection<'a> {
+        let all = opts.rows.iter().any(|row| row == "all");
+        let wanted: Vec<&String> = opts
+            .rows
             .iter()
-            .map(|&(row, source, factor, why)| Entry {
-                row: row.to_string(),
-                source,
-                factor,
-                why: why.to_string(),
+            .filter(|row| row.as_str() != "all")
+            .collect();
+        let mut picked: Vec<usize> = Vec::new();
+        for (index, row) in manifest.rows.iter().enumerate() {
+            let named = wanted.iter().any(|name| name.as_str() == row.name());
+            if (all || named) && opts.tiers.contains(&row.tier) {
+                picked.push(index);
+            }
+        }
+        for name in &wanted {
+            if !picked
+                .iter()
+                .any(|&index| manifest.rows[index].name() == name.as_str())
+            {
+                crate::die(&format!(
+                    "--rows {name:?}: no row of that name in the selected tiers"
+                ));
+            }
+        }
+        let shapes: Vec<(Option<SitePlan>, Option<Blocker>)> = if registry {
+            (0..manifest.rows.len())
+                .map(|index| plan_and_blocker(manifest, index, &manifest.rows[index], opts))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let base_seed = opts.base_seed(manifest);
+        let calls: Vec<Selected<'a>> = picked
+            .into_iter()
+            .filter(|&index| {
+                let name = manifest.rows[index].name();
+                opts.bench.case_selected(name, name)
+            })
+            .map(|index| {
+                let row = &manifest.rows[index];
+                let (reference_plan, mut blocker) = if registry {
+                    shapes[index].clone()
+                } else {
+                    plan_and_blocker(manifest, index, row, opts)
+                };
+                let source = match opts.l2 {
+                    Some(_) => Source::OtherExtents,
+                    None => Source::Seeded,
+                };
+                let (plan, dtype) = if row.is_plan_only() {
+                    (None, None)
+                } else if let Some(factor) = opts.l2 {
+                    let l2 = L2 {
+                        factor,
+                        reverse_b: true,
+                    };
+                    let reference = &manifest.systems[&row.system];
+                    match row.at(|domain| reference.get(domain).map(|&n| l2.of(n))) {
+                        Ok(plan) => {
+                            let dtype = if call::all_real(manifest, &plan) {
+                                "f64"
+                            } else {
+                                "c64"
+                            };
+                            (Some(plan), Some(dtype))
+                        }
+                        Err(problems) => {
+                            if blocker.is_none() {
+                                blocker = Some(Blocker::NoPlan(problems[0].clone()));
+                            }
+                            (None, None)
+                        }
+                    }
+                } else {
+                    let dtype = reference_plan.as_ref().map(|plan| {
+                        if call::all_real(manifest, plan) {
+                            "f64"
+                        } else {
+                            "c64"
+                        }
+                    });
+                    (reference_plan, dtype)
+                };
+                Selected {
+                    row,
+                    index,
+                    base_seed,
+                    source,
+                    factor: opts.l2,
+                    plan,
+                    blocker,
+                    dtype,
+                }
             })
             .collect();
-    }
-    let all = opts.rows.iter().any(|row| row == "all");
-    let wanted: Vec<&String> = opts
-        .rows
-        .iter()
-        .filter(|row| row.as_str() != "all")
-        .collect();
-    let mut entries = Vec::new();
-    let named = |row: &Row| wanted.iter().any(|name| name.as_str() == row.name());
-    for row in manifest.rows.iter().filter(|row| all || named(row)) {
-        if !opts.tiers.contains(&row.tier) {
-            continue;
-        }
-        entries.push(Entry {
-            source: match opts.l2 {
-                Some(_) => Source::OtherExtents,
-                None => Source::Seeded,
-            },
-            factor: opts.l2,
-            why: String::new(),
-            row: row.name(),
-        });
-    }
-    for name in &wanted {
-        if !entries.iter().any(|entry| &entry.row == *name) {
-            crate::die(&format!(
-                "--rows {name:?}: no row of that name in the selected tiers"
-            ));
+        let cases: Vec<crate::corpus::Declared> = calls.iter().map(Selected::declared).collect();
+        let census = Census::declared(
+            &opts.bench.regime,
+            &opts.bench.n_spec,
+            &opts.bench.batch,
+            exec.budget(),
+            &cases,
+            &opts.bench.dtypes,
+            &opts.bench.exec_order(),
+        );
+        Selection {
+            calls,
+            census,
+            shapes,
         }
     }
-    entries
+
+    /// Every manifest row's reference plan and blocker, in registry order;
+    /// only `registry = true` fills it.
+    pub fn shapes(&self) -> &[(Option<SitePlan>, Option<Blocker>)] {
+        &self.shapes
+    }
+
+    /// Marks every declared cell of `call`'s row skipped with `note`.
+    pub fn skip(&mut self, call: &Selected<'_>, opts: &SeedOptions, note: &str) {
+        for dtype in &opts.bench.dtypes {
+            for engine in opts.bench.exec_order() {
+                self.census
+                    .mark_skipped(call.row.name(), dtype, &engine, note);
+            }
+        }
+    }
+
+    /// Marks every declared cell of `call`'s row of a dtype other than
+    /// `own` skipped: the row runs in one storage type only.
+    pub fn skip_other_dtypes(&mut self, call: &Selected<'_>, opts: &SeedOptions, own: &str) {
+        let note = format!("not the row's storage type ({own})");
+        for dtype in &opts.bench.dtypes {
+            if dtype != own {
+                for engine in opts.bench.exec_order() {
+                    self.census
+                        .mark_skipped(call.row.name(), dtype, &engine, &note);
+                }
+            }
+        }
+    }
+
+    /// Whether `row` was selected: the registry's `sel` column.
+    pub fn selected(&self, row: &Row) -> bool {
+        self.calls.iter().any(|call| call.row.name() == row.name())
+    }
 }
 
 /// Standard `verify`.
 pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> ExitCode {
-    let entries = selection(manifest, opts)
-        .into_iter()
-        .filter(|entry| opts.bench.case_selected(&entry.row, &entry.row))
-        .collect::<Vec<_>>();
     print_environment(opts, manifest);
-    let cases = entries
-        .iter()
-        .filter_map(|entry| {
-            manifest
-                .rows
-                .iter()
-                .find(|row| row.name() == entry.row)
-                .map(|row| call::declared_for_row(&entry.row, row))
-        })
-        .collect::<Vec<_>>();
-    let mut census = Census::declared(
-        &opts.bench.regime,
-        &opts.bench.n_spec,
-        &opts.bench.batch,
-        exec.budget(),
-        &cases,
-        &opts.bench.dtypes,
-        &opts.bench.exec_order(),
-    );
-
+    let mut selection = Selection::new(manifest, opts, exec, true);
     // Every row of the manifest with what this run does with it, tier by
     // tier: a row is never left out.  A row's calls share one status.
-    let shapes: Vec<(Option<SitePlan>, Option<Blocker>)> = (0..manifest.rows.len())
-        .map(|index| plan_and_blocker(manifest, index, &manifest.rows[index], opts))
-        .collect();
-    registry(manifest, &shapes, |row| {
-        entries.iter().any(|entry| entry.row == row.name())
-    });
+    registry(manifest, &selection);
 
     // The selected calls, through the engines.
     let bench = opts.correctness();
-    let base_seed = opts.base_seed(manifest);
     let mut outcome = Outcome::default();
-    for entry in &entries {
-        let Some(index) = manifest.rows.iter().position(|row| row.name() == entry.row) else {
-            continue;
-        };
-        let row = &manifest.rows[index];
-        let dtype = shapes[index].0.as_ref().map(|plan| {
-            if call::all_real(manifest, plan) {
-                "f64"
-            } else {
-                "c64"
-            }
-        });
-        if let Some(dtype) = dtype {
+    for index in 0..selection.calls.len() {
+        let selected = selection.calls[index].clone();
+        debug_assert_eq!(manifest.rows[selected.index].name(), selected.row.name());
+        let row = selected.row;
+        if let Some(dtype) = selected.dtype {
             if !opts.bench.dtypes.iter().any(|requested| requested == dtype) {
-                skip_row(
-                    &mut census,
-                    row,
+                selection.skip(
+                    &selected,
                     opts,
                     &format!("not the row's storage type ({dtype})"),
                 );
@@ -497,15 +564,11 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
         }
         // The call this run exercises: the k-points `--call` names, the
         // Gamma point for a name it does not.
-        let metadata = match call::metadata(row, &opts.call) {
-            Ok(metadata) => metadata,
-            Err(error) => crate::die(&error),
-        };
-        let name = call_name(row, &metadata);
+        let (metadata, name) = selected.call(opts);
         let mut engines_ok = Vec::new();
         {
-            println!("\n== {name}: {}", entry.why);
-            if let Some(blocker) = &shapes[index].1 {
+            println!("\n== {name}: ");
+            if let Some(blocker) = &selected.blocker {
                 let why = format!(
                     "{}, {}",
                     blocker.short().trim_start_matches("NOT RUN: "),
@@ -514,27 +577,16 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
                 outcome.not_run(&name, &why);
                 continue;
             }
-            let plan = shapes[index]
-                .0
+            let plan = selected
+                .plan
                 .as_ref()
                 .expect("a row without a blocker has its plan");
-            let args = CallArgs {
-                base_seed,
-                source: entry.source,
-                metadata: metadata.clone(),
-                // An L2 call stores B with its axes reversed.
-                l2: entry.factor.map(|factor| L2 {
-                    factor,
-                    reverse_b: true,
-                }),
-            };
             if call::all_real(manifest, plan) {
                 run_call::<f64>(
                     manifest,
-                    row,
-                    plan,
+                    &selected,
                     &name,
-                    args,
+                    &metadata,
                     &bench,
                     exec,
                     &mut outcome,
@@ -543,10 +595,9 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
             } else {
                 run_call::<Complex<f64>>(
                     manifest,
-                    row,
-                    plan,
+                    &selected,
                     &name,
-                    args,
+                    &metadata,
                     &bench,
                     exec,
                     &mut outcome,
@@ -554,20 +605,20 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
                 );
             }
         }
-        if let Some(dtype) = dtype {
+        if let Some(dtype) = selected.dtype {
             for engine in &engines_ok {
-                census.mark_ok(&entry.row, dtype, engine);
+                selection.census.mark_ok(row.name(), dtype, engine);
             }
             if !engines_ok.is_empty() {
-                skip_other_dtypes(&mut census, row, opts, dtype);
+                selection.skip_other_dtypes(&selected, opts, dtype);
             }
             if engines_ok.is_empty() {
-                let note = shapes[index]
-                    .1
+                let note = selected
+                    .blocker
                     .as_ref()
                     .map(|blocker| blocker.detail())
                     .unwrap_or_else(|| "no call went through the engines".to_string());
-                skip_row(&mut census, row, opts, &note);
+                selection.skip(&selected, opts, &note);
             }
         }
     }
@@ -576,14 +627,14 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
         println!("\nall comparisons within tolerance");
     }
     if let Some(path) = &opts.csv {
-        if let Err(error) = census.write_csv(&path.to_string_lossy()) {
+        if let Err(error) = selection.census.write_csv(&path.to_string_lossy()) {
             eprintln!("zqcbench: cannot write {}: {error}", path.display());
             return ExitCode::from(FAILED);
         }
         println!("wrote {}", path.display());
     }
     if let Some(path) = &opts.bench.census_csv {
-        if let Err(error) = census.write_csv(path) {
+        if let Err(error) = selection.census.write_csv(path) {
             eprintln!("zqcbench: cannot write {path}: {error}");
             return ExitCode::from(FAILED);
         }
@@ -598,32 +649,9 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
     }
 }
 
-fn skip_row(census: &mut Census, row: &Row, opts: &SeedOptions, note: &str) {
-    for dtype in &opts.bench.dtypes {
-        for engine in opts.bench.exec_order() {
-            census.mark_skipped(&row.name(), dtype, &engine, note);
-        }
-    }
-}
-
-fn skip_other_dtypes(census: &mut Census, row: &Row, opts: &SeedOptions, own: &str) {
-    let note = format!("not the row's storage type ({own})");
-    for dtype in &opts.bench.dtypes {
-        if dtype != own {
-            for engine in opts.bench.exec_order() {
-                census.mark_skipped(&row.name(), dtype, &engine, &note);
-            }
-        }
-    }
-}
-
 /// Every row of the manifest: its size and what this run does with it, tier
 /// by tier; then the reasons of the rows not run.
-fn registry(
-    manifest: &SeedManifest,
-    shapes: &[(Option<SitePlan>, Option<Blocker>)],
-    selected: impl Fn(&Row) -> bool,
-) {
+fn registry(manifest: &SeedManifest, selection: &Selection<'_>) {
     println!(
         "\n== the manifest: {} rows, tier by tier",
         manifest.rows.len()
@@ -632,7 +660,7 @@ fn registry(
     // Per tier: the rows runnable here, and the rest.
     let mut counted = [[0usize; 2]; 2];
     let mut groups: [Vec<(&Row, &Blocker)>; 3] = Default::default();
-    for (row, (_, blocker)) in manifest.rows.iter().zip(shapes) {
+    for (row, (_, blocker)) in manifest.rows.iter().zip(selection.shapes()) {
         let tier = usize::from(row.tier == 2);
         let here = match blocker {
             Some(blocker) => {
@@ -646,10 +674,10 @@ fn registry(
             }
         };
         table.row(vec![
-            row.name(),
+            row.name().to_string(),
             row.tier.to_string(),
-            size(row.footprint_bytes),
-            if selected(row) { "yes" } else { "" }.to_string(),
+            size(row.numbers.footprint),
+            if selection.selected(row) { "yes" } else { "" }.to_string(),
             here,
         ]);
     }
@@ -701,15 +729,6 @@ fn registry(
             println!("      {line}");
         }
     }
-}
-
-/// Where a call's operands come from, for [`run_call`].
-struct CallArgs {
-    base_seed: u64,
-    source: Source,
-    /// The k-points of the call's metadata names.
-    metadata: Vec<u64>,
-    l2: Option<L2>,
 }
 
 /// What the run found.
@@ -818,10 +837,9 @@ fn measure<T: BenchElem>(call: &Call<T>, bench: &BenchOptions, exec: &mut Exec<'
 #[allow(clippy::too_many_arguments)]
 fn run_call<T>(
     manifest: &SeedManifest,
-    row: &Row,
-    plan: &SitePlan,
+    selected: &Selected<'_>,
     name: &str,
-    args: CallArgs,
+    metadata: &[u64],
     bench: &BenchOptions,
     exec: &mut Exec<'_>,
     outcome: &mut Outcome,
@@ -830,15 +848,13 @@ fn run_call<T>(
     T: BenchElem + SeedElem,
 {
     let name = name.to_string();
+    let l2 = selected.l2();
     let made = call::seeded(
         manifest,
-        args.base_seed,
-        row,
-        plan,
-        &args.metadata,
+        selected.base_seed,
+        selected.spec(metadata, &name),
         exec,
-        args.l2,
-        &name,
+        l2,
     );
     let Some(call) = kept(outcome, &name, made) else {
         return;
@@ -849,7 +865,7 @@ fn run_call<T>(
     let call: Call<T> = call;
     // A call stored with B reversed is read against the same tensor,
     // row-major, by every engine.
-    let row_major: Option<Measured<T>> = match args.l2.filter(|l2| l2.reverse_b) {
+    let row_major: Option<Measured<T>> = match l2.filter(|l2| l2.reverse_b) {
         Some(l2) => {
             let plain = L2 {
                 factor: l2.factor,
@@ -857,13 +873,10 @@ fn run_call<T>(
             };
             let made = call::seeded(
                 manifest,
-                args.base_seed,
-                row,
-                plan,
-                &args.metadata,
+                selected.base_seed,
+                selected.spec(metadata, &name),
                 exec,
                 Some(plain),
-                &name,
             )
             .and_then(|plain| plain.with_rounding_bound(exec));
             let Some(plain) = kept(outcome, &name, made) else {
@@ -877,7 +890,7 @@ fn run_call<T>(
     let dtype = if T::NAME == "f64" { "f64" } else { "c64" };
     // The manifest's own sides: at the reference extents they are what its
     // `gemm` says, and scaled with the extents otherwise.
-    let gemm = call::gemm(&call.sized);
+    let gemm = call.sized.gemm();
     let alias = if call.alias() {
         "; A and B are one buffer"
     } else {
@@ -885,28 +898,28 @@ fn run_call<T>(
     };
     println!(
         "   {} operands ({}): {} x {} x {} batch {}, {} MACs; A+B {}{alias}",
-        args.source.name(),
+        selected.source.name(),
         dtype,
-        gemm.0,
-        gemm.1,
-        gemm.2,
-        gemm.3,
+        gemm.m,
+        gemm.n,
+        gemm.k,
+        gemm.batch,
         call.sized.macs(),
         size(call.bytes)
     );
-    if let Some(l2) = args.l2 {
+    if let Some(l2) = l2 {
         println!(
             "   extents x{} of the reference, B stored with its axes reversed; \
              away_from_reference_extents: unverified",
             l2.factor
         );
     }
-    if let Some(Realization::Realized(realized)) = &row.realization {
+    if let Some(Realization::Realized(realized)) = &selected.row.realization {
         println!(
             "   one of the row's calls ({}); the corpus gives the binary {}: {}",
             realized.calls,
             realized.coefficient,
-            realized.tag(&args.metadata)
+            realized.tag(metadata)
         );
         for (role, read) in [("A", &realized.a), ("B", &realized.b)] {
             println!(

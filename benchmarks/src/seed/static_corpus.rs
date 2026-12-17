@@ -4073,8 +4073,7 @@ pub const TENSORS: &[S::TensorSpec] = &[
 
 pub const ROWS: &[S::RowSpec] = &[
     S::RowSpec {
-        corpus: "pbc_r_ri_gdf_hf_corpus",
-        case: "exchange.matrix",
+        name: "pbc_r_ri_gdf_hf_corpus/exchange.matrix",
         equation: "rPiu,rPiv->uv",
         domains: "r:nk,P:naux,i:o,u:ao,v:ao",
         tier: 1,
@@ -4082,8 +4081,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "pbc_r_ri_gdf_hf_corpus",
-        case: "coulomb.aux_density",
+        name: "pbc_r_ri_gdf_hf_corpus/coulomb.aux_density",
         equation: "rPuv,rvu->P",
         domains: "r:nk,P:naux,u:ao,v:ao",
         tier: 1,
@@ -4091,8 +4089,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "pbc_r_ri_gdf_hf_corpus",
-        case: "coulomb.matrix",
+        name: "pbc_r_ri_gdf_hf_corpus/coulomb.matrix",
         equation: "P,rPuv->ruv",
         domains: "P:naux,r:nk,u:ao,v:ao",
         tier: 1,
@@ -4100,8 +4097,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "pbc_r_ri_gdf_hf_corpus",
-        case: "energy.coulomb",
+        name: "pbc_r_ri_gdf_hf_corpus/energy.coulomb",
         equation: "ruv,rvu->",
         domains: "r:nk,u:ao,v:ao",
         tier: 1,
@@ -4109,8 +4105,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_ri_ao2mo_corpus",
-        case: "df.mo_vir_left",
+        name: "cd_ri_ao2mo_corpus/df.mo_vir_left",
         equation: "Pmn,ma->Pan",
         domains: "P:naux,m:ao,n:ao,a:v",
         tier: 1,
@@ -4118,8 +4113,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_ri_ao2mo_corpus",
-        case: "df.mo_vv_right",
+        name: "cd_ri_ao2mo_corpus/df.mo_vv_right",
         equation: "Pan,nb->Pab",
         domains: "P:naux,a:v,n:ao,b:v",
         tier: 1,
@@ -4127,8 +4121,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_ri_ao2mo_corpus",
-        case: "df.mo_occ_left",
+        name: "cd_ri_ao2mo_corpus/df.mo_occ_left",
         equation: "Pmn,mi->Pin",
         domains: "P:naux,m:ao,n:ao,i:o",
         tier: 1,
@@ -4136,8 +4129,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_ri_ao2mo_corpus",
-        case: "df.mo_vo_right",
+        name: "cd_ri_ao2mo_corpus/df.mo_vo_right",
         equation: "Pan,ni->Pai",
         domains: "P:naux,a:v,n:ao,i:o",
         tier: 1,
@@ -4145,8 +4137,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "pbc_r_ri_bse_corpus",
-        case: "response.static",
+        name: "pbc_r_ri_bse_corpus/response.static",
         equation: "rPia,rQai->PQ",
         domains: "r:nk,P:naux,i:o,a:v,Q:naux",
         tier: 1,
@@ -4154,8 +4145,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "pbc_r_ri_bse_corpus",
-        case: "bse.coulomb",
+        name: "pbc_r_ri_bse_corpus/bse.coulomb",
         equation: "rPia,sPjb->riasjb",
         domains: "r:nk,P:naux,i:o,a:v,s:nk,j:o,b:v",
         tier: 1,
@@ -4163,8 +4153,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "pbc_r_ri_bse_corpus",
-        case: "bse.sigma",
+        name: "pbc_r_ri_bse_corpus/bse.sigma",
         equation: "riasjb,sjb->ria",
         domains: "r:nk,i:o,a:v,s:nk,j:o,b:v",
         tier: 1,
@@ -4172,8 +4161,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "pbc_r_ri_bse_corpus",
-        case: "bse.screened",
+        name: "pbc_r_ri_bse_corpus/bse.screened",
         equation: "Qij,Qab->ijab",
         domains: "Q:naux,i:o,j:o,a:v,b:v",
         tier: 1,
@@ -4181,8 +4169,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "pbc_r_ri_bse_corpus",
-        case: "screened.left",
+        name: "pbc_r_ri_bse_corpus/screened.left",
         equation: "PQ,QR->PR",
         domains: "P:naux,Q:naux,R:naux",
         tier: 1,
@@ -4190,8 +4177,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "pbc_r_ri_gw_corpus",
-        case: "screened.left",
+        name: "pbc_r_ri_gw_corpus/screened.left",
         equation: "rPnm,PQ->rQnm",
         domains: "r:nk,P:naux,n:ao,m:ao,Q:naux",
         tier: 1,
@@ -4199,8 +4185,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "pbc_r_ri_gw_corpus",
-        case: "sigma.contract",
+        name: "pbc_r_ri_gw_corpus/sigma.contract",
         equation: "mnQ,nQl->mnl",
         domains: "m:ao,n:ao,Q:naux,l:ao",
         tier: 1,
@@ -4208,8 +4193,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "pbc_r_ri_gw_corpus",
-        case: "sigma.green",
+        name: "pbc_r_ri_gw_corpus/sigma.green",
         equation: "mnl,m->nl",
         domains: "m:ao,n:ao,l:ao",
         tier: 1,
@@ -4217,8 +4201,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "pbc_rccsd_corpus",
-        case: "t2.vvvv",
+        name: "pbc_rccsd_corpus/t2.vvvv",
         equation: "rsabcd,tsijcd->trijab",
         domains: "r:nk,s:nk,a:v,b:v,c:v,d:v,t:nk,i:o,j:o",
         tier: 2,
@@ -4247,8 +4230,7 @@ pub const ROWS: &[S::RowSpec] = &[
         }),
     },
     S::RowSpec {
-        corpus: "pbc_rccsd_corpus",
-        case: "t2.wvoov_exchange",
+        name: "pbc_rccsd_corpus/t2.wvoov_exchange",
         equation: "rsakic,stkjbc->rtijab",
         domains: "r:nk,s:nk,a:v,k:o,i:o,c:v,t:nk,j:o,b:v",
         tier: 1,
@@ -4274,8 +4256,7 @@ pub const ROWS: &[S::RowSpec] = &[
         }),
     },
     S::RowSpec {
-        corpus: "pbc_rccsd_corpus",
-        case: "wvvvv.t1",
+        name: "pbc_rccsd_corpus/wvvvv.t1",
         equation: "rsakcd,kb->rsabcd",
         domains: "r:nk,s:nk,a:v,k:o,c:v,d:v,b:v",
         tier: 2,
@@ -4320,8 +4301,7 @@ pub const ROWS: &[S::RowSpec] = &[
         }),
     },
     S::RowSpec {
-        corpus: "pbc_rccsd_corpus",
-        case: "energy.w",
+        name: "pbc_rccsd_corpus/energy.w",
         equation: "rstijab,rstijab->",
         domains: "r:nk,s:nk,t:nk,i:o,j:o,a:v,b:v",
         tier: 1,
@@ -4347,8 +4327,7 @@ pub const ROWS: &[S::RowSpec] = &[
         }),
     },
     S::RowSpec {
-        corpus: "pbc_rccsd_corpus",
-        case: "t1.svovv",
+        name: "pbc_rccsd_corpus/t1.svovv",
         equation: "rsakcd,rsikcd->ia",
         domains: "r:nk,s:nk,a:v,k:o,c:v,d:v,i:o",
         tier: 1,
@@ -4374,8 +4353,7 @@ pub const ROWS: &[S::RowSpec] = &[
         }),
     },
     S::RowSpec {
-        corpus: "pbc_rccsd_corpus",
-        case: "t2.lvv",
+        name: "pbc_rccsd_corpus/t2.lvv",
         equation: "ac,rsijcb->rsijab",
         domains: "a:v,c:v,r:nk,s:nk,i:o,j:o,b:v",
         tier: 1,
@@ -4401,8 +4379,7 @@ pub const ROWS: &[S::RowSpec] = &[
         }),
     },
     S::RowSpec {
-        corpus: "pbc_rccsd_corpus",
-        case: "wvovo.t1_virtual",
+        name: "pbc_rccsd_corpus/wvovo.t1_virtual",
         equation: "rsakcd,id->rsakci",
         domains: "r:nk,s:nk,a:v,k:o,c:v,d:v,i:o",
         tier: 1,
@@ -4428,8 +4405,7 @@ pub const ROWS: &[S::RowSpec] = &[
         }),
     },
     S::RowSpec {
-        corpus: "pbc_rccsd_corpus",
-        case: "t2.occupied",
+        name: "pbc_rccsd_corpus/t2.occupied",
         equation: "rsakij,kb->rsijab",
         domains: "r:nk,s:nk,a:v,k:o,i:o,j:o,b:v",
         tier: 1,
@@ -4455,8 +4431,7 @@ pub const ROWS: &[S::RowSpec] = &[
         }),
     },
     S::RowSpec {
-        corpus: "pbc_rccsd_corpus",
-        case: "lac.vovv",
+        name: "pbc_rccsd_corpus/lac.vovv",
         equation: "rsakcd,skd->rac",
         domains: "r:nk,s:nk,a:v,k:o,c:v,d:v",
         tier: 1,
@@ -4482,8 +4457,7 @@ pub const ROWS: &[S::RowSpec] = &[
         }),
     },
     S::RowSpec {
-        corpus: "pbc_rccsd_corpus",
-        case: "t1.fov_theta",
+        name: "pbc_rccsd_corpus/t1.fov_theta",
         equation: "rkc,srkica->sia",
         domains: "r:nk,k:o,c:v,s:nk,i:o,a:v",
         tier: 1,
@@ -4509,8 +4483,7 @@ pub const ROWS: &[S::RowSpec] = &[
         }),
     },
     S::RowSpec {
-        corpus: "pbc_rccsd_corpus",
-        case: "tau.t1_outer",
+        name: "pbc_rccsd_corpus/tau.t1_outer",
         equation: "ria,sjb->rsijab",
         domains: "r:nk,i:o,a:v,s:nk,j:o,b:v",
         tier: 1,
@@ -4536,8 +4509,7 @@ pub const ROWS: &[S::RowSpec] = &[
         }),
     },
     S::RowSpec {
-        corpus: "pbc_rccsd_t_corpus",
-        case: "T.connected.virtual",
+        name: "pbc_rccsd_t_corpus/T.connected.virtual",
         equation: "bdai,kcjd->ijkabc",
         domains: "b:v,d:v,a:v,i:o,k:o,c:v,j:o",
         tier: 1,
@@ -4563,8 +4535,7 @@ pub const ROWS: &[S::RowSpec] = &[
         }),
     },
     S::RowSpec {
-        corpus: "pbc_rccsd_t_corpus",
-        case: "T.connected.occupied",
+        name: "pbc_rccsd_t_corpus/T.connected.occupied",
         equation: "ckjl,ialb->ijkabc",
         domains: "c:v,k:o,j:o,l:o,i:o,a:v,b:v",
         tier: 1,
@@ -4590,8 +4561,7 @@ pub const ROWS: &[S::RowSpec] = &[
         }),
     },
     S::RowSpec {
-        corpus: "pbc_rccsd_t_corpus",
-        case: "T.disconnected",
+        name: "pbc_rccsd_t_corpus/T.disconnected",
         equation: "aibj,kc->ijkabc",
         domains: "a:v,i:o,b:v,j:o,k:o,c:v",
         tier: 1,
@@ -4617,8 +4587,7 @@ pub const ROWS: &[S::RowSpec] = &[
         }),
     },
     S::RowSpec {
-        corpus: "complex_ri_ghf_gks_corpus",
-        case: "exchange.metric",
+        name: "complex_ri_ghf_gks_corpus/exchange.metric",
         equation: "iuP,PQ->iuQ",
         domains: "i:o,u:nso,P:naux,Q:naux",
         tier: 1,
@@ -4626,8 +4595,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "complex_ri_ghf_gks_corpus",
-        case: "exchange.matrix",
+        name: "complex_ri_ghf_gks_corpus/exchange.matrix",
         equation: "iuP,ivP->uv",
         domains: "i:o,u:nso,P:naux,v:nso",
         tier: 1,
@@ -4635,8 +4603,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "complex_ri_ghf_gks_corpus",
-        case: "exchange.occupied_transform",
+        name: "complex_ri_ghf_gks_corpus/exchange.occupied_transform",
         equation: "uvP,vi->iuP",
         domains: "u:nso,v:nso,P:naux,i:o",
         tier: 1,
@@ -4644,8 +4611,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "complex_ri_ghf_gks_corpus",
-        case: "coulomb.aux_density",
+        name: "complex_ri_ghf_gks_corpus/coulomb.aux_density",
         equation: "uvQ,uv->Q",
         domains: "u:ao,v:ao,Q:naux",
         tier: 1,
@@ -4653,8 +4619,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "complex_ri_ghf_gks_corpus",
-        case: "coulomb.metric",
+        name: "complex_ri_ghf_gks_corpus/coulomb.metric",
         equation: "PQ,Q->P",
         domains: "P:naux,Q:naux",
         tier: 1,
@@ -4662,8 +4627,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "complex_ri_ghf_gks_corpus",
-        case: "energy.trace",
+        name: "complex_ri_ghf_gks_corpus/energy.trace",
         equation: "uv,uv->",
         domains: "u:nso,v:nso",
         tier: 1,
@@ -4671,8 +4635,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "complex_jk_response_corpus",
-        case: "response.coulomb.matrix",
+        name: "complex_jk_response_corpus/response.coulomb.matrix",
         equation: "uvrs,sr->uv",
         domains: "u:ao,v:ao,r:ao,s:ao",
         tier: 1,
@@ -4680,8 +4643,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_ccsd_corpus",
-        case: "t1.cd_inner",
+        name: "cd_x2camf_ccsd_corpus/t1.cd_inner",
         equation: "imef,Pme->ifP",
         domains: "i:o,m:o,e:v,f:v,P:naux",
         tier: 1,
@@ -4689,8 +4651,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_ccsd_corpus",
-        case: "wmbej.cd_outer_m",
+        name: "cd_x2camf_ccsd_corpus/wmbej.cd_outer_m",
         equation: "jmP,Pbe->mbej",
         domains: "j:o,m:o,P:naux,b:v,e:v",
         tier: 1,
@@ -4698,8 +4659,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_ccsd_corpus",
-        case: "t2.foo",
+        name: "cd_x2camf_ccsd_corpus/t2.foo",
         equation: "mj,imab->ijab",
         domains: "m:o,j:o,i:o,a:v,b:v",
         tier: 1,
@@ -4707,8 +4667,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_ccsd_corpus",
-        case: "fae.cd_outer_o",
+        name: "cd_x2camf_ccsd_corpus/fae.cd_outer_o",
         equation: "amP,Pme->ae",
         domains: "a:v,m:o,P:naux,e:v",
         tier: 1,
@@ -4716,8 +4675,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_ccsd_corpus",
-        case: "t1.cd_outer",
+        name: "cd_x2camf_ccsd_corpus/t1.cd_outer",
         equation: "ifP,Paf->ia",
         domains: "i:o,f:v,P:naux,a:v",
         tier: 1,
@@ -4725,8 +4683,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_ccsd_corpus",
-        case: "t2.tprime_inner",
+        name: "cd_x2camf_ccsd_corpus/t2.tprime_inner",
         equation: "ie,Pae->iaP",
         domains: "i:o,e:v,P:naux,a:v",
         tier: 1,
@@ -4734,8 +4691,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_ccsd_corpus",
-        case: "energy.tau_oovv",
+        name: "cd_x2camf_ccsd_corpus/energy.tau_oovv",
         equation: "ijab,ijab->",
         domains: "i:o,j:o,a:v,b:v",
         tier: 1,
@@ -4743,8 +4699,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_ccsd_corpus",
-        case: "t2.ring_t1t1_outer",
+        name: "cd_x2camf_ccsd_corpus/t2.ring_t1t1_outer",
         equation: "ie,ma->imae",
         domains: "i:o,e:v,m:o,a:v",
         tier: 1,
@@ -4752,8 +4707,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_ccsd_corpus",
-        case: "fae.cd_inner_v",
+        name: "cd_x2camf_ccsd_corpus/fae.cd_inner_v",
         equation: "mf,Pmf->fP",
         domains: "m:o,f:v,P:naux",
         tier: 1,
@@ -4761,8 +4715,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_ccsd_corpus",
-        case: "ao.ladder",
+        name: "cd_x2camf_ccsd_corpus/ao.ladder",
         equation: "uvsr,ijsr->ijuv",
         domains: "u:ao,v:ao,s:ao,r:ao,i:o,j:o",
         tier: 1,
@@ -4770,8 +4723,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_ccsd_corpus",
-        case: "ao.eri_direct",
+        name: "cd_x2camf_ccsd_corpus/ao.eri_direct",
         equation: "Pus,Pvr->uvsr",
         domains: "P:naux,u:ao,s:ao,v:ao,r:ao",
         tier: 1,
@@ -4779,8 +4731,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_ccsd_corpus",
-        case: "ao.virtual_transform_e",
+        name: "cd_x2camf_ccsd_corpus/ao.virtual_transform_e",
         equation: "ijef,se->ijsf",
         domains: "i:o,j:o,e:v,f:v,s:ao",
         tier: 1,
@@ -4788,8 +4739,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_ccsd_corpus",
-        case: "t2.ao_project_b",
+        name: "cd_x2camf_ccsd_corpus/t2.ao_project_b",
         equation: "ijva,vb->ijab",
         domains: "i:o,j:o,v:ao,a:v,b:v",
         tier: 1,
@@ -4797,8 +4747,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_eom_ccsd_corpus",
-        case: "sigma2.wovvo",
+        name: "cd_x2camf_eom_ccsd_corpus/sigma2.wovvo",
         equation: "mbej,imae->ijab",
         domains: "m:o,b:v,e:v,j:o,i:o,a:v",
         tier: 1,
@@ -4806,8 +4755,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_eom_ccsd_corpus",
-        case: "quartic.response_oovv",
+        name: "cd_x2camf_eom_ccsd_corpus/quartic.response_oovv",
         equation: "ijef,mnef->ijmn",
         domains: "i:o,j:o,e:v,f:v,m:o,n:o",
         tier: 1,
@@ -4815,8 +4763,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_eom_ccsd_corpus",
-        case: "quartic.tau",
+        name: "cd_x2camf_eom_ccsd_corpus/quartic.tau",
         equation: "mnab,ijmn->ijab",
         domains: "m:o,n:o,a:v,b:v,i:o,j:o",
         tier: 1,
@@ -4824,8 +4771,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_eom_ccsd_corpus",
-        case: "i7.t1_oovv",
+        name: "cd_x2camf_eom_ccsd_corpus/i7.t1_oovv",
         equation: "la,klcd->kacd",
         domains: "l:o,a:v,k:o,c:v,d:v",
         tier: 1,
@@ -4833,8 +4779,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_eom_ccsd_corpus",
-        case: "response.t4",
+        name: "cd_x2camf_eom_ccsd_corpus/response.t4",
         equation: "ijbc,ijac->ab",
         domains: "i:o,j:o,b:v,c:v,a:v",
         tier: 1,
@@ -4842,8 +4787,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_eom_ccsd_corpus",
-        case: "sigma1.i7",
+        name: "cd_x2camf_eom_ccsd_corpus/sigma1.i7",
         equation: "jabc,ijbc->ia",
         domains: "j:o,a:v,b:v,c:v,i:o",
         tier: 1,
@@ -4851,8 +4795,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_eom_ccsd_corpus",
-        case: "sigma2.fvv",
+        name: "cd_x2camf_eom_ccsd_corpus/sigma2.fvv",
         equation: "ijac,bc->ijab",
         domains: "i:o,j:o,a:v,c:v,b:v",
         tier: 1,
@@ -4860,8 +4803,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_eom_ccsd_corpus",
-        case: "sigma2.i3",
+        name: "cd_x2camf_eom_ccsd_corpus/sigma2.i3",
         equation: "jcab,ic->ijab",
         domains: "j:o,c:v,a:v,b:v,i:o",
         tier: 1,
@@ -4869,8 +4811,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_eom_ccsd_corpus",
-        case: "sigma2.t2",
+        name: "cd_x2camf_eom_ccsd_corpus/sigma2.t2",
         equation: "ad,ijbd->ijab",
         domains: "a:v,d:v,i:o,j:o,b:v",
         tier: 1,
@@ -4878,8 +4819,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_eom_ccsd_corpus",
-        case: "ao.t1_correction",
+        name: "cd_x2camf_eom_ccsd_corpus/ao.t1_correction",
         equation: "mb,ijam->ijab",
         domains: "m:o,b:v,i:o,j:o,a:v",
         tier: 1,
@@ -4887,8 +4827,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_eom_ccsd_corpus",
-        case: "response.t3",
+        name: "cd_x2camf_eom_ccsd_corpus/response.t3",
         equation: "jkab,ikab->ij",
         domains: "j:o,k:o,a:v,b:v,i:o",
         tier: 1,
@@ -4896,8 +4835,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_eom_ccsd_corpus",
-        case: "sigma2.foo",
+        name: "cd_x2camf_eom_ccsd_corpus/sigma2.foo",
         equation: "mjab,mi->ijab",
         domains: "m:o,j:o,a:v,b:v,i:o",
         tier: 1,
@@ -4905,8 +4843,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_eom_ccsd_corpus",
-        case: "sigma2.wovoo",
+        name: "cd_x2camf_eom_ccsd_corpus/sigma2.wovoo",
         equation: "mbij,ma->ijab",
         domains: "m:o,b:v,i:o,j:o,a:v",
         tier: 1,
@@ -4914,8 +4851,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_eom_ccsd_corpus",
-        case: "response.t2",
+        name: "cd_x2camf_eom_ccsd_corpus/response.t2",
         equation: "kc,kabc->ab",
         domains: "k:o,c:v,a:v,b:v",
         tier: 1,
@@ -4923,8 +4859,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_eom_ccsd_corpus",
-        case: "sigma1.wovvo",
+        name: "cd_x2camf_eom_ccsd_corpus/sigma1.wovvo",
         equation: "maei,me->ia",
         domains: "m:o,a:v,e:v,i:o",
         tier: 1,
@@ -4932,8 +4867,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_ccsd_t_corpus",
-        case: "T.connected.cd_direct_outer",
+        name: "cd_x2camf_ccsd_t_corpus/T.connected.cd_direct_outer",
         equation: "jkabP,Pci->ijkabc",
         domains: "j:o,k:o,a:v,b:v,P:naux,c:v,i:o",
         tier: 2,
@@ -4941,8 +4875,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_ccsd_t_corpus",
-        case: "T.connected.occupied",
+        name: "cd_x2camf_ccsd_t_corpus/T.connected.occupied",
         equation: "imbc,jkma->ijkabc",
         domains: "i:o,m:o,b:v,c:v,j:o,k:o,a:v",
         tier: 2,
@@ -4950,8 +4883,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_ccsd_t_corpus",
-        case: "T.connected.cd_direct_inner",
+        name: "cd_x2camf_ccsd_t_corpus/T.connected.cd_direct_inner",
         equation: "jkae,Pbe->jkabP",
         domains: "j:o,k:o,a:v,e:v,P:naux,b:v",
         tier: 2,
@@ -4959,8 +4891,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_ccsd_t_corpus",
-        case: "T.disconnected.t1_ovov",
+        name: "cd_x2camf_ccsd_t_corpus/T.disconnected.t1_ovov",
         equation: "ia,bcjk->ijkabc",
         domains: "i:o,a:v,b:v,c:v,j:o,k:o",
         tier: 2,
@@ -4968,8 +4899,7 @@ pub const ROWS: &[S::RowSpec] = &[
         realization: None,
     },
     S::RowSpec {
-        corpus: "cd_x2camf_ccsd_t_corpus",
-        case: "T.energy.w_v",
+        name: "cd_x2camf_ccsd_t_corpus/T.energy.w_v",
         equation: "ijkabc,ijkabc->",
         domains: "i:o,j:o,k:o,a:v,b:v,c:v",
         tier: 2,

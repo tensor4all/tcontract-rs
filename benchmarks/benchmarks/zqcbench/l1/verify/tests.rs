@@ -57,16 +57,19 @@ fn seeded() -> call::Call<Complex<f64>> {
     let plan = manifest
         .plan(index)
         .expect("a row that plans at the reference extents");
+    let name = call::call_name(row, &[]);
     let made = with_exec(|exec| {
         call::seeded::<Complex<f64>>(
             manifest,
             manifest.base_seed_default,
-            row,
-            &plan,
-            &[],
+            call::CallSpec {
+                row,
+                plan: &plan,
+                metadata: &[],
+                name: &name,
+            },
             exec,
             None,
-            &call::call_name(row, &[]),
         )
     })
     .and_then(|call| with_exec(|exec| call.with_rounding_bound(exec)));
@@ -243,8 +246,8 @@ fn the_engines_find_the_route_s_output_on_the_route_s_operands() {
                 let Some(Realization::Realized(realized)) = &row.realization else {
                     panic!("{} is not realized", captured.row)
                 };
-                let plan = manifest
-                    .plan_realized_at(index, &extents)
+                let plan = manifest.rows[index]
+                    .at(|d| extents.get(d).copied())
                     .unwrap_or_else(|problems| panic!("{} {}: {problems:?}", name, captured.row));
                 let output = values(captured.c.as_deref().expect("an output was held"));
                 let operands = [
@@ -284,6 +287,47 @@ fn the_engines_find_the_route_s_output_on_the_route_s_operands() {
         worst <= TOLERANCE,
         "the engines are {worst:.2e} from the route"
     );
+}
+
+#[test]
+fn a_scaled_plan_uses_the_l2_extents_in_verify_and_run() {
+    let manifest = SeedManifest::corpus();
+    let row = manifest
+        .rows
+        .iter()
+        .find(|row| row.name() == "pbc_r_ri_gdf_hf_corpus/coulomb.matrix")
+        .expect("a row of the manifest");
+    let opts = crate::l1::standard_options(&["--l2", "0.5", "--threads", "1"].map(String::from), 1);
+    let l2 = call::L2 {
+        factor: 0.5,
+        reverse_b: true,
+    };
+    let reference = row
+        .at(|d| manifest.systems[&row.system].get(d).copied())
+        .expect("reference plan");
+    let want = row
+        .at(|d| manifest.systems[&row.system].get(d).map(|&n| l2.of(n)))
+        .expect("scaled plan");
+    assert_ne!(want, reference);
+    for registry in [true, false] {
+        with_exec(|exec| {
+            let selection = super::Selection::new(manifest, &opts, exec, registry);
+            let selected = selection
+                .calls
+                .iter()
+                .find(|call| call.row.name() == row.name())
+                .expect("the row is selected");
+            assert_eq!(selected.plan.as_ref(), Some(&want));
+            let plan = selected.plan.as_ref().expect("a scaled plan");
+            assert_eq!(plan.labels.len(), reference.labels.len());
+            for (&(label, extent), &(seen, reference_extent)) in
+                plan.labels.iter().zip(&reference.labels)
+            {
+                assert_eq!(label, seen);
+                assert_eq!(extent, l2.of(reference_extent), "{label}");
+            }
+        });
+    }
 }
 
 #[test]

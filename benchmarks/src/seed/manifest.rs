@@ -16,15 +16,16 @@
 //!
 //! Nothing in the manifest is prose or a number that can be derived: a row's
 //! operand bytes, footprint, peak and GEMM sides are derived here from its
-//! equation, index domains and system extents ([`derive()`]) as the corpus's
+//! equation, index domains and system extents ([`Numbers::of`]) as the corpus's
 //! `derive.py` derives them and checks them against the selection.  The
 //! evidence -- scope provenance, recordings, canonical-call choices, anchors
 //! -- stays in the corpus repository; a run needs none of it.
 //!
 //! The corpus is built once from the generated static specs
 //! ([`crate::seed::static_corpus`]), constructed with the checks the manifest reader
-//! made: every extent, byte count and GEMM side derived, every scope float
-//! from its exact bits. [`SeedManifest::check_accepted`] holds the counts of
+//! made: every extent, byte count and GEMM side derived; a tensor's scope
+//! floats are checked from their exact bits when the tensor's scope is first
+//! prepared ([`Tensor::scope_spec`]). [`SeedManifest::check_accepted`] holds the counts of
 //! the accepted corpus. The corpus binds the executable Rule 2A contract to
 //! the record it was accepted by: `momentum.record` names the record's file,
 //! schema and SHA-256, and the tests' `check_record` holds
@@ -47,6 +48,7 @@ use crate::seed::sha256::{hex, Sha256};
 use crate::seed::static_corpus as statics;
 #[cfg(test)]
 use crate::seed::vendored;
+use crate::seed::SeedError;
 
 /// The built corpus with `alter` had its way with it: what a wrong
 /// generated file would have built, for the record-binding and mesh
@@ -103,8 +105,8 @@ pub struct SpecOperand {
 /// A row of the corpus: its equation, its index domains, its tier, its
 /// concrete operands, and its Rule 2A realization, stated or realized.
 pub struct RowSpec {
-    pub corpus: &'static str,
-    pub case: &'static str,
+    /// `corpus/case`.
+    pub name: &'static str,
     pub equation: &'static str,
     pub domains: &'static str,
     pub tier: u8,
@@ -234,14 +236,29 @@ pub struct Tensor {
     pub labels: String,
     /// `label:domain` for every axis; `None` for a side file without
     /// domains, whose extents are its recorded shape.
-    pub index_domains: Option<String>,
+    pub index_domains: Option<Vec<(char, &'static str)>>,
     /// Its extents at the reference system.
     pub extents: Vec<u64>,
     pub structure: Structure,
     pub table: ScopeTable,
-    pub spec: ScopeSpec,
     /// The dtype the recording stores; `None` for a declared tensor.
     pub storage_dtype: Option<DType>,
+}
+
+impl Tensor {
+    /// The scope prepared for generation: `ScopeSpec::new(&self.table)`,
+    /// built at the point a call first needs this tensor rather than for all
+    /// of the registry at startup.  There is no cache and no interior
+    /// mutability: each caller constructs its own value.  A generated table
+    /// that is invalid is refused here, at first use, with
+    /// [`SeedError::Scope`].
+    ///
+    /// # Errors
+    ///
+    /// [`SeedError::Scope`] when the table does not describe a tensor.
+    pub fn scope_spec(&self) -> Result<ScopeSpec, SeedError> {
+        ScopeSpec::new(&self.table)
+    }
 }
 
 /// Whether every imaginary part of the tensor is exactly zero.
@@ -254,12 +271,14 @@ pub enum Structure {
 /// One binary contraction of a corpus, at the reference extents.
 #[derive(Debug)]
 pub struct Row {
-    pub corpus: String,
-    pub case: String,
-    /// For example `rPiu,rPiv->uv`, or `ruv,rvu->` for a scalar output.
-    pub equation: String,
+    /// `corpus/case`, a slice of the generated text: every report, census
+    /// and `Case` shares the one `'static` string.
+    pub name: &'static str,
+    /// The equation, for example `rPiu,rPiv->uv`, or `ruv,rvu->` for a
+    /// scalar output.
+    pub equation: Equation,
     /// The index domain of every label, for example `r:nk,P:naux,i:o,u:ao`.
-    pub index_domains: String,
+    pub labels: Vec<(char, &'static str)>,
     /// 1 or 2: tier 2 exceeds any single host.
     pub tier: u8,
     /// The reference system of the row's extents: its operands'.
@@ -267,15 +286,9 @@ pub struct Row {
     /// The tensor A, B and C name; `None` where the row has no such operand
     /// (the output of a scalar row is recorded, but is no operand).
     pub operands: [Option<OperandRef>; 3],
-    /// A+B+C at the reference extents, derived.
-    pub footprint_bytes: u64,
-    /// The footprint and the output's storage once more, derived: the
-    /// selection's peak.
-    pub peak_bytes: u64,
-    /// Bytes of A, B and C, derived.
-    pub operand_bytes: [u64; 3],
-    /// The GEMM sides at the reference extents, derived.
-    pub gemm: Gemm,
+    /// A+B+C, the footprint and peak, and the GEMM sides at the reference
+    /// extents, derived.
+    pub numbers: Numbers,
     /// How a call of a periodic CCSD or (T) row is made from its tensors;
     /// `None` for a row whose operands are tensors of the equation's shape.
     pub realization: Option<Realization>,
@@ -283,8 +296,95 @@ pub struct Row {
 
 impl Row {
     /// `corpus/case`.
-    pub fn name(&self) -> String {
-        format!("{}/{}", self.corpus, self.case)
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// Whether the row's call is made from parent tensors.
+    pub fn is_realized(&self) -> bool {
+        matches!(self.realization, Some(Realization::Realized(_)))
+    }
+
+    /// Whether the row states its call sites and is never generated.
+    pub fn is_plan_only(&self) -> bool {
+        matches!(self.realization, Some(Realization::PlanOnly { .. }))
+    }
+
+    /// The call at the extents `extent_of` gives each domain: a realized
+    /// row's operands are what its reads build; any other row's are its
+    /// tensor per role, at the extents of the role's labels.  The numbers
+    /// are derived from the same labels.
+    ///
+    /// # Errors
+    ///
+    /// Every reason the row's labels have no extents at this system.
+    pub fn at(&self, extent_of: impl Fn(&str) -> Option<u64>) -> Result<SitePlan, Vec<String>> {
+        let name = self.name;
+        let refused = |problem: String| vec![format!("{name}: {problem}")];
+        let mut labels: Vec<(char, u64)> = Vec::new();
+        for role in [Role::C, Role::A, Role::B] {
+            for label in self.equation.text(role).chars() {
+                if labels.iter().any(|&(seen, _)| seen == label) {
+                    continue;
+                }
+                let extent = self
+                    .labels
+                    .iter()
+                    .find(|&&(found, _)| found == label)
+                    .and_then(|&(_, domain)| extent_of(domain))
+                    .ok_or_else(|| {
+                        refused(format!(
+                            "label {label} has no extent in system {}",
+                            self.system
+                        ))
+                    })?;
+                labels.push((label, extent));
+            }
+        }
+        let of_labels = |text: &str| -> Vec<u64> {
+            text.chars()
+                .map(|label| {
+                    labels
+                        .iter()
+                        .find(|&&(seen, _)| seen == label)
+                        .map(|&(_, extent)| extent)
+                        // Row::at filled every label of the equation.
+                        .expect("a planned call has the extent of every label")
+                })
+                .collect()
+        };
+        let operands = match &self.realization {
+            Some(Realization::Realized(realized)) => [
+                Some(PlannedOperand {
+                    tensor: realized.a.tensor,
+                    view: None,
+                    extents: of_labels(realized.a.labels),
+                }),
+                Some(PlannedOperand {
+                    tensor: realized.b.tensor,
+                    view: None,
+                    extents: of_labels(realized.b.labels),
+                }),
+                None,
+            ],
+            _ => Role::ALL.map(|role| {
+                self.operands[role.index()]
+                    .as_ref()
+                    .map(|operand| PlannedOperand {
+                        tensor: operand.tensor,
+                        view: operand.view,
+                        extents: of_labels(self.equation.text(role)),
+                    })
+            }),
+        };
+        let numbers = Numbers::of(&self.equation, &labels).map_err(refused)?;
+        Ok(SitePlan {
+            name,
+            equation: self.equation,
+            labels,
+            operands,
+            numbers,
+        })
     }
 }
 
@@ -292,7 +392,7 @@ impl Row {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OperandRef {
     /// The tensor's id.
-    pub tensor: String,
+    pub tensor: &'static str,
     pub view: Option<View>,
 }
 
@@ -321,10 +421,73 @@ pub struct Gemm {
     pub batch: u64,
 }
 
+/// A label's role in a contraction (corpus/selection_rules.md section 3.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LabelRole {
+    /// In A and C only.
+    M,
+    /// In B and C only.
+    N,
+    /// In A and B and not C.
+    K,
+    /// In all three.
+    Batch,
+    /// In one operand only: summed inside it, on no side.
+    Summed,
+}
+
+impl LabelRole {
+    /// The role of `label` in `equation` (`derive.py`'s roles).  A scalar
+    /// output has no C, so a label of A and B is K.
+    pub fn of(label: char, equation: &Equation) -> LabelRole {
+        let (in_a, in_b, in_c) = (
+            equation.a.contains(label),
+            equation.b.contains(label),
+            equation.c.contains(label),
+        );
+        match (in_a, in_b, in_c) {
+            (true, false, true) => LabelRole::M,
+            (false, true, true) => LabelRole::N,
+            (true, true, false) => LabelRole::K,
+            (true, true, true) => LabelRole::Batch,
+            _ => LabelRole::Summed,
+        }
+    }
+}
+
 impl Gemm {
     /// `m * n * k * batch`: the multiply-add count of the call.
     pub fn macs(&self) -> u64 {
         self.m * self.n * self.k * self.batch
+    }
+
+    /// The GEMM sides of a call from its equation and its labels' extents:
+    /// `M = A∧C∧¬B`, `N = B∧C∧¬A`, `K = A∧B∧¬C`, `Batch` in all three;
+    /// a Summed label is on no side.  Every product is checked.
+    ///
+    /// # Errors
+    ///
+    /// A side does not fit 64 bits.
+    pub fn of(equation: &Equation, labels: &[(char, u64)]) -> Result<Gemm, String> {
+        let mut sides = [1u64; 4];
+        for &(label, extent) in labels {
+            let side = match LabelRole::of(label, equation) {
+                LabelRole::M => &mut sides[0],
+                LabelRole::N => &mut sides[1],
+                LabelRole::K => &mut sides[2],
+                LabelRole::Batch => &mut sides[3],
+                LabelRole::Summed => continue,
+            };
+            *side = side
+                .checked_mul(extent)
+                .ok_or_else(|| "a GEMM side does not fit 64 bits".to_string())?;
+        }
+        Ok(Gemm {
+            m: sides[0],
+            n: sides[1],
+            k: sides[2],
+            batch: sides[3],
+        })
     }
 }
 
@@ -337,7 +500,7 @@ pub enum Realization {
     /// tier 2, beyond any one host.
     PlanOnly {
         /// Why, in the manifest's words.
-        reason: String,
+        reason: &'static str,
         /// How many call sites the row states.
         sites: usize,
     },
@@ -357,12 +520,12 @@ impl Realization {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Realized {
     /// The names of the call's metadata, the k-points the caller chooses.
-    pub metadata: Vec<String>,
+    pub metadata: Vec<&'static str>,
     /// How the route makes the calls around this one, in the manifest's
     /// words.
-    pub calls: String,
+    pub calls: &'static str,
     /// The coefficient the corpus gives the binary.
-    pub coefficient: String,
+    pub coefficient: &'static str,
     pub a: Read,
     pub b: Read,
     /// A and B are one array: the same parent, read the same way.
@@ -376,7 +539,7 @@ pub struct Realized {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sector {
     /// The metadata name that is derived.
-    pub name: String,
+    pub name: &'static str,
     pub of: Expr,
 }
 
@@ -385,9 +548,9 @@ pub struct Sector {
 pub struct Read {
     /// The parent: every momentum axis the route indexes the quantity by,
     /// then its block axes.
-    pub tensor: String,
+    pub tensor: &'static str,
     /// The operand's labels, as the equation names them for the role.
-    pub labels: String,
+    pub labels: &'static str,
     /// The operand's extents at the reference extents.
     pub extents: Vec<u64>,
     /// The route hands the conjugated block; the operand is built
@@ -421,14 +584,17 @@ pub enum Expr {
 impl Expr {
     /// The expression as the manifest writes it: the Gamma point is `0`, a
     /// label is itself, a metadata name is itself.
-    pub fn describe(&self, labels: &str, metadata: &[String]) -> String {
+    pub fn describe(&self, labels: &str, metadata: &[&str]) -> String {
         match self {
             Expr::Gamma => "0".to_string(),
             Expr::Label(position) => labels
                 .chars()
                 .nth(*position)
                 .map_or_else(|| "?".to_string(), String::from),
-            Expr::Meta(position) => metadata.get(*position).cloned().unwrap_or("?".to_string()),
+            Expr::Meta(position) => metadata
+                .get(*position)
+                .map(|name| (*name).to_string())
+                .unwrap_or_else(|| "?".to_string()),
             Expr::K(a, b, c) => format!(
                 "K({}, {}, {})",
                 a.describe(labels, metadata),
@@ -459,11 +625,11 @@ impl Expr {
 impl Read {
     /// The read in the manifest's words: the tensor indexed by one
     /// expression per axis, in the parent's order.
-    pub fn describe(&self, metadata: &[String]) -> String {
+    pub fn describe(&self, metadata: &[&str]) -> String {
         let axes: Vec<String> = self
             .sources
             .iter()
-            .map(|source| source.describe(&self.labels, metadata))
+            .map(|source| source.describe(self.labels, metadata))
             .collect();
         format!("{}[{}]", self.tensor, axes.join(", "))
     }
@@ -514,44 +680,58 @@ impl Role {
 }
 
 /// The index labels of one binary contraction.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Equation {
-    pub a: String,
-    pub b: String,
-    /// `None` for a scalar output (`->`).
-    pub c: Option<String>,
+    pub a: &'static str,
+    pub b: &'static str,
+    /// Empty for a scalar output (`->`).
+    pub c: &'static str,
 }
 
 impl Equation {
-    /// `A,B->C`, or `A,B->` for a scalar output.
-    pub fn parse(equation: &str) -> Result<Equation, String> {
-        let bad = || format!("equation {equation:?} is not `A,B->C`");
+    /// `A,B->C`, or `A,B->` for a scalar output.  The slices come from
+    /// `text`, so nothing is allocated.
+    ///
+    /// # Errors
+    ///
+    /// `text` is not `A,B->C` or `A,B->`.
+    pub fn split(text: &'static str) -> Result<Equation, String> {
+        let bad = || format!("equation {text:?} is not `A,B->C`");
         let labels = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_ascii_alphabetic());
-        let (left, right) = equation.split_once("->").ok_or_else(bad)?;
+        let (left, right) = text.split_once("->").ok_or_else(bad)?;
         let (a, b) = left.split_once(',').ok_or_else(bad)?;
         if !labels(a) || !labels(b) || (!right.is_empty() && !labels(right)) {
             return Err(bad());
         }
-        Ok(Equation {
-            a: a.to_string(),
-            b: b.to_string(),
-            c: (!right.is_empty()).then(|| right.to_string()),
-        })
+        Ok(Equation { a, b, c: right })
     }
 
     /// The labels of a role; empty for the absent output of a scalar row.
-    pub fn text(&self, role: Role) -> &str {
+    pub fn text(self, role: Role) -> &'static str {
         match role {
-            Role::A => &self.a,
-            Role::B => &self.b,
-            Role::C => self.c.as_deref().unwrap_or(""),
+            Role::A => self.a,
+            Role::B => self.b,
+            Role::C => self.c,
         }
+    }
+
+    /// Whether the output is a scalar (`->`).
+    pub fn scalar(self) -> bool {
+        self.c.is_empty()
     }
 }
 
-/// `label:domain` for every label of a row, in the manifest's order.
-pub fn parse_domains(index_domains: &str) -> Result<Vec<(char, String)>, String> {
-    let mut out: Vec<(char, String)> = Vec::new();
+impl std::fmt::Display for Equation {
+    /// `A,B->C`, or `A,B->` for a scalar output.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{},{}->{}", self.a, self.b, self.c)
+    }
+}
+
+/// `label:domain` for every label of a row, in the manifest's order.  The
+/// domain slices come from `index_domains`, so nothing is allocated.
+pub fn parse_domains(index_domains: &'static str) -> Result<Vec<(char, &'static str)>, String> {
+    let mut out: Vec<(char, &'static str)> = Vec::new();
     for part in index_domains.split(',') {
         let bad = || format!("index domain {part:?} is not `label:domain` ({index_domains:?})");
         let (label, domain) = part.split_once(':').ok_or_else(bad)?;
@@ -567,7 +747,7 @@ pub fn parse_domains(index_domains: &str) -> Result<Vec<(char, String)>, String>
         {
             return Err(bad());
         }
-        out.push((label, domain.to_string()));
+        out.push((label, domain));
     }
     Ok(out)
 }
@@ -575,16 +755,17 @@ pub fn parse_domains(index_domains: &str) -> Result<Vec<(char, String)>, String>
 /// The tensor an operand is at one call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlannedOperand {
-    pub tensor: String,
+    pub tensor: &'static str,
     pub view: Option<View>,
     /// In the equation's label order for the role.
     pub extents: Vec<u64>,
 }
 
-/// A call resolved into what an engine runs, at the manifest's reference
-/// extents.
+/// A call resolved into what an engine runs, at given extents.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SitePlan {
+    /// `corpus/case`.
+    pub name: &'static str,
     pub equation: Equation,
     /// Every label of the row and the extent it has, in order of first
     /// appearance over the output, A and B.
@@ -592,6 +773,8 @@ pub struct SitePlan {
     /// Per role: the tensor, its view and its extents; `None` where the
     /// manifest names no tensor for the role.
     pub operands: [Option<PlannedOperand>; 3],
+    /// The row's numbers at this plan's extents.
+    pub numbers: Numbers,
 }
 
 impl SitePlan {
@@ -618,142 +801,109 @@ impl SitePlan {
     }
 }
 
-/// A row's numbers, derived from its equation, index domains and the
-/// extents of its system (`derive.py` of the corpus package, which the
-/// package's builder checks against the selection's).
+/// A row's numbers, derived from its equation and labels' extents
+/// (`derive.py` of the corpus package, which the package's builder checks
+/// against the selection's).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Numbers {
-    pub a: u64,
-    pub b: u64,
-    pub c: u64,
+    /// Bytes of A, B and C; a scalar output is one element.
+    pub operand_bytes: [u64; 3],
     pub footprint: u64,
+    /// The footprint and the output's storage once more.
     pub peak: u64,
-    pub m: u64,
-    pub n: u64,
-    pub k: u64,
-    pub batch: u64,
+    pub gemm: Gemm,
     pub macs: u64,
 }
 
 /// The bytes of one element of the suite's canonical storage, complex128.
 pub const BYTES_PER_ELEMENT: u64 = 16;
 
-/// A label's role in a contraction (corpus/selection_rules.md section 3.1):
-/// `M` in A and C only, `N` in B and C only, `K` in A and B, `B` in all
-/// three, `S` in one operand only.
-fn role_of(label: char, a: &str, b: &str, c: &str) -> char {
-    let (in_a, in_b, in_c) = (a.contains(label), b.contains(label), c.contains(label));
-    match (in_a, in_b, in_c) {
-        (true, false, true) => 'M',
-        (false, true, true) => 'N',
-        (true, true, false) => 'K',
-        (true, true, true) => 'B',
-        _ => 'S',
-    }
-}
-
-/// A row's numbers from its equation, index domains and system extents:
-/// operand bytes (a scalar output is one element), the footprint, the peak
-/// (the footprint and the output's storage once more), the GEMM sides and the
-/// multiply-add count, every product checked.
-pub fn derive(
-    equation: &Equation,
-    domains: &[(char, String)],
-    base: &BTreeMap<String, u64>,
-) -> Result<Numbers, String> {
-    let (a, b, c) = (
-        &equation.a,
-        &equation.b,
-        equation.c.as_deref().unwrap_or(""),
-    );
-    let extent_of = |label: char| -> Result<u64, String> {
-        domains
+impl Numbers {
+    /// The numbers of an equation at the extents `labels` gives its labels:
+    /// operand bytes (a scalar output is one element), the footprint, the
+    /// peak (the footprint and the output's storage once more), the GEMM
+    /// sides and the multiply-add count, every product checked.
+    ///
+    /// # Errors
+    ///
+    /// A label has no extent, a product does not fit 64 bits, or the sides
+    /// do not multiply to the multiply-add count.
+    pub fn of(equation: &Equation, labels: &[(char, u64)]) -> Result<Numbers, String> {
+        let extent_of = |label: char| -> Result<u64, String> {
+            labels
+                .iter()
+                .find(|&&(found, _)| found == label)
+                .map(|&(_, extent)| extent)
+                .ok_or_else(|| format!("label {label} has no extent in the system"))
+        };
+        let (a, b, c) = (equation.a, equation.b, equation.c);
+        let mut unique: Vec<(char, u64)> = Vec::new();
+        for label in a.chars().chain(b.chars()).chain(c.chars()) {
+            if !unique.iter().any(|&(seen, _)| seen == label) {
+                unique.push((label, extent_of(label)?));
+            }
+        }
+        let elements = |text: &str| -> Result<u64, String> {
+            let mut total = 1u64;
+            for label in text.chars().collect::<BTreeSet<_>>() {
+                total = total
+                    .checked_mul(extent_of(label)?)
+                    .ok_or_else(|| "the elements of an operand do not fit 64 bits".to_string())?;
+            }
+            Ok(total)
+        };
+        let bytes = |text: &str| {
+            elements(text)?
+                .checked_mul(BYTES_PER_ELEMENT)
+                .ok_or_else(|| "an operand's bytes do not fit 64 bits".to_string())
+        };
+        let (ba, bb, bc) = (bytes(a)?, bytes(b)?, bytes(c)?);
+        let footprint = ba
+            .checked_add(bb)
+            .and_then(|sum| sum.checked_add(bc))
+            .ok_or_else(|| "the footprint does not fit 64 bits".to_string())?;
+        let peak = footprint
+            .checked_add(bc)
+            .ok_or_else(|| "the peak does not fit 64 bits".to_string())?;
+        let macs = unique.iter().try_fold(1u64, |total, &(_, extent)| {
+            total
+                .checked_mul(extent)
+                .ok_or_else(|| "the multiply-add count does not fit 64 bits".to_string())
+        })?;
+        let gemm = Gemm::of(equation, &unique)?;
+        if !unique
             .iter()
-            .find(|&&(found, _)| found == label)
-            .and_then(|(_, domain)| base.get(domain))
-            .copied()
-            .ok_or_else(|| format!("label {label} has no extent in the system"))
-    };
-    let elements = |text: &str| -> Result<u64, String> {
-        let mut total = 1u64;
-        for label in text.chars().collect::<BTreeSet<_>>() {
-            total = total
-                .checked_mul(extent_of(label)?)
-                .ok_or_else(|| "the elements of an operand do not fit 64 bits".to_string())?;
+            .any(|&(label, _)| LabelRole::of(label, equation) == LabelRole::Summed)
+        {
+            let mnkb = gemm
+                .m
+                .checked_mul(gemm.n)
+                .and_then(|mn| mn.checked_mul(gemm.k))
+                .and_then(|mnk| mnk.checked_mul(gemm.batch))
+                .ok_or_else(|| "m*n*k*batch does not fit 64 bits".to_string())?;
+            if mnkb != macs {
+                return Err(format!("macs are m*n*k*batch: {macs} is not {mnkb}"));
+            }
         }
-        Ok(total)
-    };
-    let mut labels: Vec<char> = Vec::new();
-    for label in a.chars().chain(b.chars()).chain(c.chars()) {
-        if !labels.contains(&label) {
-            labels.push(label);
-        }
+        Ok(Numbers {
+            operand_bytes: [ba, bb, bc],
+            footprint,
+            peak,
+            gemm,
+            macs,
+        })
     }
-    let roles: Vec<(char, u64)> = labels
-        .iter()
-        .map(|&label| Ok((role_of(label, a, b, c), extent_of(label)?)))
-        .collect::<Result<_, String>>()?;
-    let side = |want: char| -> Result<u64, String> {
-        roles
-            .iter()
-            .filter(|(role, _)| *role == want)
-            .try_fold(1u64, |total, &(_, extent)| {
-                total
-                    .checked_mul(extent)
-                    .ok_or_else(|| "a GEMM side does not fit 64 bits".to_string())
-            })
-    };
-    let bytes = |text: &str| {
-        elements(text)?
-            .checked_mul(BYTES_PER_ELEMENT)
-            .ok_or_else(|| "an operand's bytes do not fit 64 bits".to_string())
-    };
-    let (ba, bb, bc) = (bytes(a)?, bytes(b)?, bytes(c)?);
-    let footprint = ba
-        .checked_add(bb)
-        .and_then(|sum| sum.checked_add(bc))
-        .ok_or_else(|| "the footprint does not fit 64 bits".to_string())?;
-    let peak = footprint
-        .checked_add(bc)
-        .ok_or_else(|| "the peak does not fit 64 bits".to_string())?;
-    let macs = roles.iter().try_fold(1u64, |total, &(_, extent)| {
-        total
-            .checked_mul(extent)
-            .ok_or_else(|| "the multiply-add count does not fit 64 bits".to_string())
-    })?;
-    let (m, n, k, batch) = (side('M')?, side('N')?, side('K')?, side('B')?);
-    if !roles.iter().any(|(role, _)| *role == 'S') {
-        let mnkb = m
-            .checked_mul(n)
-            .and_then(|mn| mn.checked_mul(k))
-            .and_then(|mnk| mnk.checked_mul(batch))
-            .ok_or_else(|| "m*n*k*batch does not fit 64 bits".to_string())?;
-        if mnkb != macs {
-            return Err(format!("macs are m*n*k*batch: {macs} is not {mnkb}"));
-        }
-    }
-    Ok(Numbers {
-        a: ba,
-        b: bb,
-        c: bc,
-        footprint,
-        peak,
-        m,
-        n,
-        k,
-        batch,
-        macs,
-    })
 }
 
 impl SeedManifest {
     /// The seed corpus the harness compiles in: built once from the
     /// generated static specs ([`crate::seed::static_corpus`]) by the same construction
     /// the manifest reader performed -- every extent, byte count and GEMM
-    /// side derived here, every scope float from its exact bits.  A problem
-    /// in the generated data is a panic naming it: the data was checked when
-    /// it was generated, and the static consistency tests hold the accepted
-    /// counts.
+    /// side derived here; a tensor's scope floats are checked from their
+    /// exact bits when its scope is first prepared ([`Tensor::scope_spec`]).
+    /// A problem in the generated data is a panic naming it: the data was
+    /// checked when it was generated, and the static consistency tests hold
+    /// the accepted counts.
     pub fn corpus() -> &'static SeedManifest {
         static CORPUS: OnceLock<SeedManifest> = OnceLock::new();
         CORPUS.get_or_init(construct)
@@ -825,24 +975,31 @@ impl SeedManifest {
             names.sort();
             names
         };
-        let with_status = |status: &'static str| {
-            sorted(
-                self.rows
-                    .iter()
-                    .filter(|row| row.realization.as_ref().is_some_and(|r| r.name() == status))
-                    .map(|row| row.name())
-                    .collect(),
-            )
+        let with_status = |realized: bool| {
+            let mut names: Vec<String> = self
+                .rows
+                .iter()
+                .filter(|row| {
+                    if realized {
+                        row.is_realized()
+                    } else {
+                        row.is_plan_only()
+                    }
+                })
+                .map(|row| row.name().to_string())
+                .collect();
+            names.sort();
+            names
         };
         let mut problems = Vec::new();
-        let realized = with_status("realized");
+        let realized = with_status(true);
         if realized != sorted(record.realized.clone()) {
             problems.push(format!(
                 "it realizes {:?}, the manifest {:?}",
                 record.realized, realized
             ));
         }
-        let stated = with_status("plan_only");
+        let stated = with_status(false);
         let record_stated: Vec<String> =
             sorted(record.plan_only.iter().map(|row| row.row.clone()).collect());
         if stated != record_stated {
@@ -854,11 +1011,7 @@ impl SeedManifest {
         // The route's outer-call counts are the record's own words: the
         // manifest asks only that every realized row of the two CCSD corpora
         // is counted by them.
-        for row in self.rows.iter().filter(|row| {
-            row.realization
-                .as_ref()
-                .is_some_and(|r| r.name() == "realized")
-        }) {
+        for row in self.rows.iter().filter(|row| row.is_realized()) {
             let name = row.name();
             let (corpus, case) = name.split_once('/').expect("`corpus/case`");
             let counted = match corpus {
@@ -894,17 +1047,16 @@ impl SeedManifest {
     pub fn row_integers_sha256(&self) -> String {
         let mut hash = Sha256::new();
         for row in &self.rows {
-            let Row {
-                footprint_bytes,
-                peak_bytes,
+            let Numbers {
                 operand_bytes,
+                footprint,
+                peak,
                 gemm,
-                tier,
                 ..
-            } = row;
+            } = &row.numbers;
             for value in [
-                *footprint_bytes,
-                *peak_bytes,
+                *footprint,
+                *peak,
                 operand_bytes[0],
                 operand_bytes[1],
                 operand_bytes[2],
@@ -912,7 +1064,7 @@ impl SeedManifest {
                 gemm.n,
                 gemm.k,
                 gemm.batch,
-                u64::from(*tier),
+                u64::from(row.tier),
             ] {
                 hash.update(&value.to_le_bytes());
             }
@@ -932,24 +1084,8 @@ impl SeedManifest {
         let counts = [
             ("rows", self.rows.len(), 70),
             ("tier-1 rows", rows(|row| row.tier == 1), 63),
-            (
-                "realized rows",
-                rows(|row| {
-                    row.realization
-                        .as_ref()
-                        .is_some_and(|r| r.name() == "realized")
-                }),
-                12,
-            ),
-            (
-                "plan-only rows",
-                rows(|row| {
-                    row.realization
-                        .as_ref()
-                        .is_some_and(|r| r.name() == "plan_only")
-                }),
-                2,
-            ),
+            ("realized rows", rows(Row::is_realized), 12),
+            ("plan-only rows", rows(Row::is_plan_only), 2),
             ("tensors", self.tensors.len(), 121),
             (
                 "tensors with index domains",
@@ -995,181 +1131,20 @@ impl SeedManifest {
     /// the manifest's reference extents; otherwise, every reason it cannot.
     ///
     /// An operand's labels are the equation's, positionally: a tensor's own
-    /// labels only name its stored axes.  The call is refused when a tensor
-    /// has no reference extents, or its extents differ from the equation's;
-    /// such a row is not generated, with any extents.
+    /// labels only name its stored axes.  The call is refused when a label
+    /// has no reference extent, or a tensor's extents differ from the
+    /// equation's (checked when the corpus is built); such a row is not
+    /// generated, with any extents.
     pub fn plan(&self, index: usize) -> Result<SitePlan, Vec<String>> {
         let row = &self.rows[index];
-        let name = row.name();
-        match &row.realization {
-            // Stated so that nothing is left undescribed, and never built.
-            Some(Realization::PlanOnly { reason, sites }) => {
-                return Err(vec![format!(
-                    "{name}: plan only, tier 2 ({sites} call site(s) stated): {reason}"
-                )]);
-            }
-            Some(Realization::Realized(_)) => {
-                return self.plan_realized_at(index, &self.systems[&row.system]);
-            }
-            None => {}
+        if let Some(Realization::PlanOnly { reason, sites }) = &row.realization {
+            return Err(vec![format!(
+                "{}: plan only, tier 2 ({sites} call site(s) stated): {reason}",
+                row.name()
+            )]);
         }
-        let mut problems = Vec::new();
-        let equation = match Equation::parse(&row.equation) {
-            Ok(equation) => equation,
-            Err(problem) => return Err(vec![format!("{name}: {problem}")]),
-        };
-        let domains = match parse_domains(&row.index_domains) {
-            Ok(domains) => domains,
-            Err(problem) => return Err(vec![format!("{name}: {problem}")]),
-        };
-        let extents = &self.systems[&row.system];
-
-        // The tensor of each operand.
-        let mut operands: [Option<PlannedOperand>; 3] = [None, None, None];
-        for role in Role::ALL {
-            let Some(operand) = &row.operands[role.index()] else {
-                continue;
-            };
-            match self.tensors.get(&operand.tensor) {
-                Some(tensor) => {
-                    operands[role.index()] = Some(PlannedOperand {
-                        tensor: operand.tensor.clone(),
-                        view: operand.view,
-                        extents: tensor.extents.clone(),
-                    });
-                }
-                None => problems.push(format!(
-                    "{name}: operand {} names the undefined tensor {}",
-                    role.name(),
-                    operand.tensor
-                )),
-            }
-        }
-
-        // The extent of every label, in order of first appearance over the
-        // output, A and B.
-        let mut labels: Vec<(char, u64)> = Vec::new();
-        let mut seen = BTreeSet::new();
-        for role in [Role::C, Role::A, Role::B] {
-            for label in equation.text(role).chars() {
-                if !seen.insert(label) {
-                    continue;
-                }
-                let extent = domains
-                    .iter()
-                    .find(|&&(found, _)| found == label)
-                    .and_then(|(_, domain)| extents.get(domain))
-                    .copied();
-                match extent {
-                    Some(extent) => labels.push((label, extent)),
-                    None => problems.push(format!(
-                        "{name}: label {label} has no extent in system {}",
-                        row.system
-                    )),
-                }
-            }
-        }
-
-        // Every tensor has the extents of its labels.
-        for role in Role::ALL {
-            let Some(operand) = &operands[role.index()] else {
-                continue;
-            };
-            let text = equation.text(role);
-            let wanted: Option<Vec<u64>> = text
-                .chars()
-                .map(|label| {
-                    labels
-                        .iter()
-                        .find(|&&(found, _)| found == label)
-                        .map(|&(_, n)| n)
-                })
-                .collect();
-            if let Some(wanted) = wanted.filter(|wanted| *wanted != operand.extents) {
-                problems.push(format!(
-                    "{name}: operand {} is {} with extents {:?}, but its labels {text:?} have \
-                     {wanted:?} at the reference extents",
-                    role.name(),
-                    operand.tensor,
-                    operand.extents
-                ));
-            }
-        }
-        match problems.is_empty() {
-            true => Ok(SitePlan {
-                equation,
-                labels,
-                operands,
-            }),
-            false => Err(problems),
-        }
-    }
-
-    /// A realized row's call at the extents of `system`: the operands are
-    /// what its reads build, at the extents given.  The reads were checked
-    /// against the equation's labels and the reference system when the
-    /// manifest was read, so this only resolves them into a plan.  The
-    /// reference system gives the call the harness runs ([`Self::plan`]);
-    /// a smaller system gives the call the record's fixture holds of it.
-    ///
-    /// # Errors
-    ///
-    /// Every reason the row is not a realized row whose labels every one
-    /// has an extent in `system`.
-    pub fn plan_realized_at(
-        &self,
-        row: usize,
-        system: &BTreeMap<String, u64>,
-    ) -> Result<SitePlan, Vec<String>> {
-        let row = &self.rows[row];
-        let name = row.name();
-        let refused = |problem: String| vec![format!("{name}: {problem}")];
-        let Some(Realization::Realized(realized)) = &row.realization else {
-            return Err(refused("is not a realized row".to_string()));
-        };
-        let equation = Equation::parse(&row.equation).map_err(refused)?;
-        let domains = parse_domains(&row.index_domains).map_err(refused)?;
-        let mut labels: Vec<(char, u64)> = Vec::new();
-        for role in [Role::C, Role::A, Role::B] {
-            for label in equation.text(role).chars() {
-                if labels.iter().any(|&(seen, _)| seen == label) {
-                    continue;
-                }
-                let extent = domains
-                    .iter()
-                    .find(|&&(found, _)| found == label)
-                    .and_then(|(_, domain)| system.get(domain))
-                    .copied()
-                    .ok_or_else(|| refused(format!("label {label} has no extent")))?;
-                labels.push((label, extent));
-            }
-        }
-        // An operand's extents are its labels' at this system: the reads
-        // carry the reference ones.
-        let of_labels = |text: &str| -> Result<Vec<u64>, Vec<String>> {
-            text.chars()
-                .map(|label| {
-                    labels.iter().find(|&&(seen, _)| seen == label).map_or_else(
-                        || Err(refused(format!("label {label} has no extent"))),
-                        |&(_, extent)| Ok(extent),
-                    )
-                })
-                .collect()
-        };
-        let operand = |read: &Read| -> Result<PlannedOperand, Vec<String>> {
-            Ok(PlannedOperand {
-                tensor: read.tensor.clone(),
-                view: None,
-                extents: of_labels(&read.labels)?,
-            })
-        };
-        let a = operand(&realized.a)?;
-        let b = operand(&realized.b)?;
-        Ok(SitePlan {
-            equation,
-            labels,
-            operands: [Some(a), Some(b), None],
-        })
+        let base = &self.systems[&row.system];
+        row.at(|domain| base.get(domain).copied())
     }
 }
 
@@ -1219,8 +1194,9 @@ fn construct() -> SeedManifest {
             problems.push(format!("{id}: its system {system:?} has no extents"));
         }
         let mut tensor_problems = Vec::new();
-        let (labels, extents) = match (tensor.domains, tensor.labels) {
-            (Some(domains), None) => axes_of(domains, &system, &systems, &mut tensor_problems),
+        let (labels, extents, index_domains) = match (tensor.domains, tensor.labels) {
+            (Some(domains), None) => axes_of(domains, &system, &systems, &mut tensor_problems)
+                .unwrap_or_else(|| (String::new(), Vec::new(), Vec::new())),
             (None, Some(labels)) if !labels.is_empty() && !tensor.extents.is_empty() => {
                 if labels.chars().count() != tensor.extents.len() {
                     tensor_problems.push(format!(
@@ -1229,14 +1205,14 @@ fn construct() -> SeedManifest {
                         tensor.extents.len()
                     ));
                 }
-                (labels.to_string(), tensor.extents.to_vec())
+                (labels.to_string(), tensor.extents.to_vec(), Vec::new())
             }
             _ => {
                 tensor_problems.push(format!(
                     "{id}: a tensor has index domains, or labels and extents, and not both or \
                      neither"
                 ));
-                (String::new(), Vec::new())
+                (String::new(), Vec::new(), Vec::new())
             }
         };
         let table = ScopeTable {
@@ -1255,9 +1231,6 @@ fn construct() -> SeedManifest {
                     .collect::<Vec<f64>>()
             }),
         };
-        let spec = ScopeSpec::new(&table)
-            .map_err(|problem| tensor_problems.push(format!("{id}: {problem}")))
-            .ok();
         let structure = if tensor.exactly_real {
             Structure::ExactlyReal
         } else {
@@ -1270,38 +1243,41 @@ fn construct() -> SeedManifest {
             })
         });
         problems.append(&mut tensor_problems);
-        if let Some(spec) = spec {
-            tensors.insert(
-                id.to_string(),
-                Tensor {
-                    system,
-                    labels,
-                    index_domains: tensor.domains.map(str::to_string),
-                    extents,
-                    structure,
-                    table,
-                    spec,
-                    storage_dtype,
+        tensors.insert(
+            id.to_string(),
+            Tensor {
+                system,
+                labels,
+                index_domains: match tensor.domains {
+                    Some(_) if !index_domains.is_empty() => Some(index_domains),
+                    _ => None,
                 },
-            );
-        }
+                extents,
+                structure,
+                table,
+                storage_dtype,
+            },
+        );
     }
 
     let mut rows: Vec<Row> = Vec::with_capacity(statics::ROWS.len());
     let mut names = BTreeSet::new();
     for raw_row in statics::ROWS {
-        let name = format!("{}/{}", raw_row.corpus, raw_row.case);
-        if raw_row.corpus.is_empty() || raw_row.case.is_empty() || raw_row.case.contains('/') {
+        let name = raw_row.name;
+        let parts = name.split_once('/');
+        if !parts.is_some_and(|(corpus, case)| {
+            !corpus.is_empty() && !case.is_empty() && !case.contains('/')
+        }) {
             problems.push(format!("{name}: a row is `corpus/case` of non-empty parts"));
         }
-        if !names.insert(name.clone()) {
+        if !names.insert(name) {
             problems.push(format!("{name}: two rows have one name"));
         }
         if !matches!(raw_row.tier, 1 | 2) {
             problems.push(format!("{name}: tier {} is not 1 or 2", raw_row.tier));
         }
         let mut row_problems = Vec::new();
-        let equation = Equation::parse(raw_row.equation);
+        let equation = Equation::split(raw_row.equation);
         let domains = parse_domains(raw_row.domains);
         let mut operands: [Option<OperandRef>; 3] = [None, None, None];
         let mut operand_system: Option<String> = None;
@@ -1330,7 +1306,7 @@ fn construct() -> SeedManifest {
                         Some(_) => {}
                     }
                     operands[role.index()] = Some(OperandRef {
-                        tensor: operand.tensor.to_string(),
+                        tensor: operand.tensor,
                         view: operand.view,
                     });
                 }
@@ -1362,13 +1338,36 @@ fn construct() -> SeedManifest {
                 continue;
             }
         };
-        let numbers = match derive(&equation, &domains, base) {
-            Ok(numbers) => numbers,
-            Err(problem) => {
-                problems.push(format!("{name}: {problem}"));
+        let mut row = Row {
+            name,
+            equation,
+            labels: domains.clone(),
+            tier: raw_row.tier,
+            system,
+            operands,
+            numbers: Numbers {
+                operand_bytes: [0; 3],
+                footprint: 0,
+                peak: 0,
+                gemm: Gemm {
+                    m: 0,
+                    n: 0,
+                    k: 0,
+                    batch: 0,
+                },
+                macs: 0,
+            },
+            realization: None,
+        };
+        let plan = match row.at(|domain| base.get(domain).copied()) {
+            Ok(plan) => plan,
+            Err(plan_problems) => {
+                problems.extend(plan_problems);
+                problems.append(&mut row_problems);
                 continue;
             }
         };
+        row.numbers = plan.numbers;
         // Every operand tensor has the extents of its labels; a realized
         // or stated row's operands are parents the realization reads a
         // part of, checked by the realization instead.
@@ -1376,21 +1375,20 @@ fn construct() -> SeedManifest {
             .into_iter()
             .filter(|_| raw_row.realization.is_none())
         {
-            let Some(operand) = &operands[role.index()] else {
+            let Some(operand) = &row.operands[role.index()] else {
                 continue;
             };
-            let text = equation.text(role);
+            let text = row.equation.text(role);
             let wanted: Option<Vec<u64>> = text
                 .chars()
                 .map(|label| {
-                    domains
+                    plan.labels
                         .iter()
                         .find(|&&(found, _)| found == label)
-                        .and_then(|(_, domain)| base.get(domain))
-                        .copied()
+                        .map(|&(_, n)| n)
                 })
                 .collect();
-            let tensor = &tensors[&operand.tensor];
+            let tensor = &tensors[operand.tensor];
             if wanted.as_ref() != Some(&tensor.extents) {
                 row_problems.push(format!(
                     "{name}: operand {} is {} with extents {:?}, but its labels {text:?} have \
@@ -1404,14 +1402,14 @@ fn construct() -> SeedManifest {
         let realization = raw_row.realization.as_ref().and_then(|realization| {
             realization_of(
                 realization,
-                &name,
+                name,
                 raw_row.tier,
-                &equation,
+                &row.equation,
                 &domains,
                 &systems,
                 &tensors,
-                &numbers,
-                &operands,
+                &row.numbers,
+                &row.operands,
                 &mut row_problems,
             )
         });
@@ -1419,25 +1417,8 @@ fn construct() -> SeedManifest {
             problems.append(&mut row_problems);
             continue;
         }
-        rows.push(Row {
-            corpus: raw_row.corpus.to_string(),
-            case: raw_row.case.to_string(),
-            equation: raw_row.equation.to_string(),
-            index_domains: raw_row.domains.to_string(),
-            tier: raw_row.tier,
-            system,
-            operands,
-            footprint_bytes: numbers.footprint,
-            peak_bytes: numbers.peak,
-            operand_bytes: [numbers.a, numbers.b, numbers.c],
-            gemm: Gemm {
-                m: numbers.m,
-                n: numbers.n,
-                k: numbers.k,
-                batch: numbers.batch,
-            },
-            realization,
-        });
+        row.realization = realization;
+        rows.push(row);
     }
     if !problems.is_empty() {
         panic!(
@@ -1463,17 +1444,21 @@ fn construct() -> SeedManifest {
     }
 }
 
+/// A tensor's axes from its index domains: its labels, the extents the
+/// system gives their domains, and the domains themselves.
+type Axes = (String, Vec<u64>, Vec<(char, &'static str)>);
+
 fn axes_of(
-    domains: &str,
+    domains: &'static str,
     system: &str,
     systems: &BTreeMap<String, BTreeMap<String, u64>>,
     problems: &mut Vec<String>,
-) -> (String, Vec<u64>) {
+) -> Option<Axes> {
     let parsed = match parse_domains(domains) {
         Ok(parsed) => parsed,
         Err(problem) => {
             problems.push(problem);
-            return (String::new(), Vec::new());
+            return None;
         }
     };
     let base = systems.get(system);
@@ -1481,7 +1466,7 @@ fn axes_of(
     let mut extents = Vec::with_capacity(parsed.len());
     for (label, domain) in &parsed {
         labels.push(*label);
-        match base.and_then(|base| base.get(domain)) {
+        match base.and_then(|base| base.get(*domain)) {
             Some(&extent) if extent > 0 => extents.push(extent),
             Some(_) => problems.push(format!(
                 "{system}: domain {domain} has extent 0, for label {label}"
@@ -1491,7 +1476,7 @@ fn axes_of(
             )),
         }
     }
-    (labels, extents)
+    Some((labels, extents, parsed))
 }
 
 /// One operand of a realized call or of a stated call site: resolved
@@ -1500,9 +1485,9 @@ fn axes_of(
 fn read_of(
     role: Role,
     raw: &SpecRead,
-    labels: &str,
+    labels: &'static str,
     metadata: &[&str],
-    domains: &[(char, String)],
+    domains: &[(char, &'static str)],
     systems: &BTreeMap<String, BTreeMap<String, u64>>,
     tensors: &BTreeMap<String, Tensor>,
     counted: Option<u64>,
@@ -1524,11 +1509,7 @@ fn read_of(
         };
     }
     let parent: &[u64] = &tensor.extents;
-    let Some(axes) = tensor
-        .index_domains
-        .as_deref()
-        .and_then(|d| parse_domains(d).ok())
-    else {
+    let Some(axes) = tensor.index_domains.as_deref() else {
         refuse!("no index domains: a side file is not a parent".to_string());
         return None;
     };
@@ -1537,9 +1518,12 @@ fn read_of(
         || !axes
             .iter()
             .enumerate()
-            .all(|(axis, (_, domain))| (domain == MOMENTUM) == (axis < momenta))
+            .all(|(axis, (_, domain))| (*domain == MOMENTUM) == (axis < momenta))
     {
-        let counted = axes.iter().filter(|(_, domain)| domain == MOMENTUM).count();
+        let counted = axes
+            .iter()
+            .filter(|&&(_, domain)| domain == MOMENTUM)
+            .count();
         refuse!(format!(
             "{momenta} momentum axes are indexed, of the {counted} it has"
         ));
@@ -1559,7 +1543,7 @@ fn read_of(
             domains
                 .iter()
                 .find(|&&(seen, _)| seen == label)
-                .and_then(|(_, domain)| systems.get(&tensor.system).and_then(|s| s.get(domain)))
+                .and_then(|(_, domain)| systems.get(&tensor.system).and_then(|s| s.get(*domain)))
                 .copied()
         })
         .collect();
@@ -1624,8 +1608,8 @@ fn read_of(
         }
     }
     Some(Read {
-        tensor: raw.tensor.to_string(),
-        labels: labels.to_string(),
+        tensor: raw.tensor,
+        labels,
         extents,
         conj: raw.conj,
         momenta,
@@ -1686,21 +1670,21 @@ fn realization_of(
     name: &str,
     tier: u8,
     equation: &Equation,
-    domains: &[(char, String)],
+    domains: &[(char, &'static str)],
     systems: &BTreeMap<String, BTreeMap<String, u64>>,
     tensors: &BTreeMap<String, Tensor>,
     numbers: &Numbers,
     operands: &[Option<OperandRef>; 3],
     problems: &mut Vec<String>,
 ) -> Option<Realization> {
-    let counted = [numbers.a, numbers.b, numbers.c];
+    let counted = numbers.operand_bytes;
     match raw {
         SpecRealization::PlanOnly {
             metadata: names,
             reason,
             sites,
         } => {
-            check_metadata(names, &equation_string(equation), name, problems);
+            check_metadata(names, &equation.to_string(), name, problems);
             if tier != 2 {
                 problems.push(format!("{name}: a row that is only stated is of tier {tier}, not 2: it is never generated, and a tier-1 row is"));
             }
@@ -1708,18 +1692,22 @@ fn realization_of(
                 problems.push(format!("{name}: the row is only stated and says no reason"));
             }
             for (index, site) in sites.iter().enumerate() {
-                let row_equation = equation_string(equation);
-                let text = site.equation.unwrap_or(&row_equation);
-                let stated = match Equation::parse(text) {
-                    Ok(stated) => stated,
-                    Err(problem) => {
-                        problems.push(format!("{name}: call site {index}: {problem}"));
-                        continue;
-                    }
+                let stated = match site.equation {
+                    Some(text) => match Equation::split(text) {
+                        Ok(stated) => stated,
+                        Err(problem) => {
+                            problems.push(format!("{name}: call site {index}: {problem}"));
+                            continue;
+                        }
+                    },
+                    None => *equation,
                 };
+                let text = site
+                    .equation
+                    .map_or_else(|| equation.to_string(), str::to_string);
                 check_metadata(
                     site.metadata,
-                    text,
+                    &text,
                     &format!("{name}, call site {index}"),
                     problems,
                 );
@@ -1739,7 +1727,7 @@ fn realization_of(
                 }
             }
             Some(Realization::PlanOnly {
-                reason: reason.to_string(),
+                reason,
                 sites: sites.len(),
             })
         }
@@ -1752,7 +1740,7 @@ fn realization_of(
             alias,
             kc,
         } => {
-            check_metadata(names, &equation_string(equation), name, problems);
+            check_metadata(names, &equation.to_string(), name, problems);
             if tier != 1 {
                 problems.push(format!(
                     "{name}: a realized row is of tier {tier}, not 1: tier 2 is never generated"
@@ -1786,7 +1774,7 @@ fn realization_of(
                 problems,
             );
             if let (Some(a), Some(b)) = (&a, &b) {
-                if tensors[&a.tensor].system != tensors[&b.tensor].system {
+                if tensors[a.tensor].system != tensors[b.tensor].system {
                     problems.push(format!(
                         "{name}: operand A is read from {} and B from {}, of another system",
                         a.tensor, b.tensor
@@ -1816,7 +1804,7 @@ fn realization_of(
                     Some(operand) => problems.push(format!(
                         "{name}: operand {} is declared {:?}, but the realization reads {} with the conjugate written out",
                         role.name(),
-                        (operand.tensor.as_str(), operand.view.map(View::name)),
+                        (operand.tensor, operand.view.map(View::name)),
                         read.tensor
                     )),
                     None => problems.push(format!(
@@ -1829,7 +1817,7 @@ fn realization_of(
                 problems.push(format!("{name}: a realized row names an output tensor"));
             }
             let sector = kc.map(|of| Sector {
-                name: "kc".to_string(),
+                name: "kc",
                 of: resolve(
                     *of,
                     "",
@@ -1843,9 +1831,9 @@ fn realization_of(
                 problems.push(format!("{name}: the realization gives the k-point of the metadata kc, which the call's metadata does not name"));
             }
             Some(Realization::Realized(Box::new(Realized {
-                metadata: names.iter().map(|name| name.to_string()).collect(),
-                calls: r#loop.to_string(),
-                coefficient: coefficient.to_string(),
+                metadata: names.to_vec(),
+                calls: r#loop,
+                coefficient,
                 a: a?,
                 b: b?,
                 alias: *alias,
@@ -1853,11 +1841,6 @@ fn realization_of(
             })))
         }
     }
-}
-
-fn equation_string(equation: &Equation) -> String {
-    let c = equation.c.as_deref().unwrap_or("");
-    format!("{},{}->{c}", equation.a, equation.b)
 }
 
 /// An index expression as stored, resolved: the Gamma point, the position

@@ -8,25 +8,22 @@ use std::process::ExitCode;
 
 use num_complex::Complex;
 use tcontract_bench::seed::generator::SeedElem;
-use tcontract_bench::seed::manifest::{Row, SeedManifest, SitePlan};
+use tcontract_bench::seed::manifest::SeedManifest;
 use tcontract_exec::Exec;
 
-use super::call::{self, call_name, L2};
+use super::call;
 use super::verify;
 use super::{SeedOptions, FAILED, INCOMPLETE};
 use crate::engines::{gflops, BenchElem};
-use crate::report::{Census, Results};
+use crate::report::Results;
 
 #[cfg(test)]
 mod tests;
 
 /// Time one canonical call of every selected row.
 pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> ExitCode {
-    let entries = verify::selection(manifest, opts)
-        .into_iter()
-        .filter(|entry| opts.bench.case_selected(&entry.row, &entry.row))
-        .collect::<Vec<_>>();
     super::print_environment(opts, manifest);
+    let mut selection = verify::Selection::new(manifest, opts, exec, false);
 
     let mut results = Results {
         regime: opts.bench.regime.clone(),
@@ -35,95 +32,43 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
         n_spec: opts.bench.n_spec.clone(),
         ..Results::default()
     };
-    let cases = entries
-        .iter()
-        .filter_map(|entry| {
-            manifest
-                .rows
-                .iter()
-                .find(|row| row.name() == entry.row)
-                .map(|row| call::declared_for_row(&entry.row, row))
-        })
-        .collect::<Vec<crate::corpus::Declared>>();
-    let dtypes = opts.bench.dtypes.clone();
-    let mut census = Census::declared(
-        &opts.bench.regime,
-        &opts.bench.n_spec,
-        &opts.bench.batch,
-        exec.budget(),
-        &cases,
-        &dtypes,
-        &opts.bench.exec_order(),
-    );
     let mut not_run = 0usize;
     let mut mismatches = 0usize;
-    for entry in &entries {
-        let Some(index) = manifest.rows.iter().position(|row| row.name() == entry.row) else {
-            continue;
-        };
-        let row = &manifest.rows[index];
-        let metadata = match call::metadata(row, &opts.call) {
-            Ok(metadata) => metadata,
-            Err(error) => crate::die(&error),
-        };
-        let name = call_name(row, &metadata);
-        let (plan, blocker) = verify::plan_and_blocker(manifest, index, row, opts);
-        if let Some(blocker) = &blocker {
+    for index in 0..selection.calls.len() {
+        let selected = selection.calls[index].clone();
+        debug_assert_eq!(manifest.rows[selected.index].name(), selected.row.name());
+        let row = selected.row;
+        let (metadata, name) = selected.call(opts);
+        if let Some(blocker) = &selected.blocker {
             not_run += 1;
             println!("NOT RUN: {}: {}", name, blocker.detail());
-            skip_row(&mut census, row, opts, &blocker.detail());
+            selection.skip(&selected, opts, &blocker.detail());
             continue;
         }
-        let plan = plan.expect("a row without a blocker has its plan");
-        let dtype = if call::all_real(manifest, &plan) {
-            "f64"
-        } else {
-            "c64"
-        };
-        if !dtypes.iter().any(|requested| requested == dtype) {
-            skip_row(
-                &mut census,
-                row,
+        let dtype = selected
+            .dtype
+            .expect("a row without a blocker has its dtype");
+        if !opts.bench.dtypes.iter().any(|requested| requested == dtype) {
+            selection.skip(
+                &selected,
                 opts,
                 &format!("not the row's storage type ({dtype})"),
             );
             continue;
         }
-        let l2 = entry.factor.map(|factor| L2 {
-            factor,
-            reverse_b: true,
-        });
         let measured = if dtype == "f64" {
-            measure_row::<f64>(
-                manifest,
-                row,
-                &plan,
-                opts.base_seed(manifest),
-                &metadata,
-                &name,
-                l2,
-                opts,
-                exec,
-            )
+            measure_row::<f64>(manifest, &selected, &metadata, &name, opts, exec)
         } else {
-            measure_row::<Complex<f64>>(
-                manifest,
-                row,
-                &plan,
-                opts.base_seed(manifest),
-                &metadata,
-                &name,
-                l2,
-                opts,
-                exec,
-            )
+            measure_row::<Complex<f64>>(manifest, &selected, &metadata, &name, opts, exec)
         };
         match measured {
             Ok(measured) => {
-                for row in &measured {
-                    census.mark_ok(&row.case, &row.dtype, &row.engine);
+                for row_result in &measured {
+                    selection
+                        .census
+                        .mark_ok(row.name(), &row_result.dtype, &row_result.engine);
                 }
-                skip_other_dtypes(&mut census, row, opts, dtype);
+                selection.skip_other_dtypes(&selected, opts, dtype);
                 mismatches += measured
                     .iter()
                     .filter(|row| row.notes.contains("MISMATCH"))
@@ -133,19 +78,19 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
             Err(why) => {
                 not_run += 1;
                 println!("NOT RUN: {}: {why}", name);
-                skip_row(&mut census, row, opts, &why);
+                selection.skip(&selected, opts, &why);
             }
         }
     }
     if let Some(path) = &opts.csv {
-        if let Err(error) = results.write_csv(&path.to_string_lossy(), &census) {
+        if let Err(error) = results.write_csv(&path.to_string_lossy(), &selection.census) {
             eprintln!("zqcbench: cannot write {}: {error}", path.display());
             return ExitCode::from(FAILED);
         }
         println!("wrote {}", path.display());
     }
     if let Some(path) = &opts.bench.census_csv {
-        if let Err(error) = census.write_csv(path) {
+        if let Err(error) = selection.census.write_csv(path) {
             eprintln!("zqcbench: cannot write {path}: {error}");
             return ExitCode::from(FAILED);
         }
@@ -160,42 +105,26 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
     }
 }
 
-fn skip_row(census: &mut Census, row: &Row, opts: &SeedOptions, note: &str) {
-    for dtype in &opts.bench.dtypes {
-        for engine in opts.bench.exec_order() {
-            census.mark_skipped(&row.name(), dtype, &engine, note);
-        }
-    }
-}
-
-fn skip_other_dtypes(census: &mut Census, row: &Row, opts: &SeedOptions, own: &str) {
-    let note = format!("not the row's storage type ({own})");
-    for dtype in &opts.bench.dtypes {
-        if dtype != own {
-            for engine in opts.bench.exec_order() {
-                census.mark_skipped(&row.name(), dtype, &engine, &note);
-            }
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn measure_row<T>(
     manifest: &SeedManifest,
-    row: &Row,
-    plan: &SitePlan,
-    base_seed: u64,
+    selected: &verify::Selected<'_>,
     metadata: &[u64],
     name: &str,
-    l2: Option<L2>,
     opts: &SeedOptions,
     exec: &mut Exec<'_>,
 ) -> Result<Vec<crate::report::Row>, String>
 where
     T: BenchElem + SeedElem,
 {
-    let made: call::Call<T> =
-        call::seeded(manifest, base_seed, row, plan, metadata, exec, l2, name)?;
+    let l2 = selected.l2();
+    let made: call::Call<T> = call::seeded(
+        manifest,
+        selected.base_seed,
+        selected.spec(metadata, name),
+        exec,
+        l2,
+    )?;
     let call = made.with_rounding_bound(exec)?;
     let measured = crate::engines::run::run_operands(
         &call.sized,
@@ -205,13 +134,13 @@ where
         None,
         true,
     );
-    let gemm = call::gemm(&call.sized);
+    let gemm = call.sized.gemm();
     let mut rows = measured.rows;
     for row_result in &mut rows {
-        row_result.case = row.name().to_string();
-        row_result.m = gemm.0;
-        row_result.n = gemm.1;
-        row_result.k = gemm.2;
+        row_result.base_case = name.to_string();
+        row_result.m = gemm.m;
+        row_result.n = gemm.n;
+        row_result.k = gemm.k;
         row_result.macs = call.sized.macs();
         row_result.gflops = gflops::<T>(row_result.macs, row_result.secs);
         row_result.notes = format!(

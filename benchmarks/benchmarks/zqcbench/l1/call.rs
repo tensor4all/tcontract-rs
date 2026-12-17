@@ -23,9 +23,10 @@ use tcontract_bench::seed::generator::{
     generate_operands, DType, SeedElem, TensorRequest, DEFAULT_CHUNK_ELEMS,
 };
 use tcontract_bench::seed::manifest::{
-    Equation, Realization, Role, Row, SeedManifest, SitePlan, View,
+    Realization, Role, Row, SeedManifest, SitePlan, Structure, View,
 };
 use tcontract_bench::seed::realize;
+use tcontract_bench::seed::scope::ScopeSpec;
 use tcontract_exec::Exec;
 use tcontract_kernel::Element;
 
@@ -69,7 +70,7 @@ pub fn call_name(row: &Row, metadata: &[u64]) -> String {
         Some(Realization::Realized(realized)) => {
             format!("{}@{}", row.name(), realized.tag(metadata))
         }
-        _ => row.name(),
+        _ => row.name().to_string(),
     }
 }
 
@@ -88,7 +89,7 @@ pub struct L2 {
 
 impl L2 {
     /// A label's extent at the scaled shape; an axis keeps at least one.
-    fn of(self, extent: u64) -> u64 {
+    pub(super) fn of(self, extent: u64) -> u64 {
         ((extent as f64 * self.factor).round() as u64).max(1)
     }
 
@@ -249,22 +250,33 @@ where
     }
 }
 
+/// What `seeded` needs of a selected call besides where its operands come
+/// from.
+pub struct CallSpec<'a> {
+    pub row: &'a Row,
+    pub plan: &'a SitePlan,
+    pub metadata: &'a [u64],
+    pub name: &'a str,
+}
+
 /// The call on the operands the seed generator makes for the row: at the
-/// extents of `plan`, or at the L2 shapes under `l2`.  A realized row's call
-/// is made from its parents at the k-points `metadata` gives its metadata
-/// names; it has the shapes the route gives it and no others, so `l2` is
-/// refused for it.  `name` names the call for its reports ([`call_name`]).
-#[allow(clippy::too_many_arguments)]
+/// extents of `plan` (the reference extents, or the L2 shapes under `l2`).
+/// A realized row's call is made from its parents at the k-points `metadata`
+/// gives its metadata names; it has the shapes the route gives it and no
+/// others, so `l2` is refused for it.
 pub fn seeded<T: SeedElem>(
     manifest: &SeedManifest,
     base_seed: u64,
-    row: &Row,
-    plan: &SitePlan,
-    metadata: &[u64],
+    spec: CallSpec<'_>,
     exec: &mut Exec<'_>,
     l2: Option<L2>,
-    name: &str,
 ) -> Result<Call<T>, String> {
+    let CallSpec {
+        row,
+        plan,
+        metadata,
+        name,
+    } = spec;
     let name = name.to_string();
     let start = Instant::now();
     let (arrays, at, b_order) = match &row.realization {
@@ -288,8 +300,8 @@ pub fn seeded<T: SeedElem>(
     };
     let elements: u64 = arrays.iter().map(|array| array.len() as u64).sum();
     let generation = (start.elapsed().as_secs_f64(), elements);
-    let [a, b, c] = [Role::A, Role::B, Role::C].map(|role| l2_extents(plan, role, l2));
-    let sized = sized(&name, plan, [&c, &a, &b], b_order.as_deref());
+    let [a, b, c] = [Role::A, Role::B, Role::C].map(|role| plan.extents(role));
+    let sized = sized(plan, [&c, &a, &b], b_order.as_deref());
     check_lengths(&name, &sized, &arrays, at, None)?;
     let bytes = (arrays.iter().map(Vec::len).sum::<usize>() * std::mem::size_of::<T>()) as u64;
     Ok(Call {
@@ -328,7 +340,7 @@ pub(super) fn given<T>(
 ) -> Result<Call<T>, String> {
     let extents = [Role::C, Role::A, Role::B].map(|role| plan.extents(role));
     let [c, a, b] = &extents;
-    let sized = sized(name, plan, [c, a, b], None);
+    let sized = sized(plan, [c, a, b], None);
     let arrays: Vec<Vec<T>> = arrays.into();
     check_lengths(name, &sized, &arrays, [0, 1], output.as_deref())?;
     let bytes = (arrays.iter().map(Vec::len).sum::<usize>() * std::mem::size_of::<T>()) as u64;
@@ -359,15 +371,26 @@ fn seeded_whole<T: SeedElem>(
     exec: &mut Exec<'_>,
     l2: Option<L2>,
 ) -> Result<Generated<T>, String> {
-    let [a, b] = [Role::A, Role::B].map(|role| l2_extents(plan, role, l2));
-    let b_order = l2.filter(|l2| l2.reverse_b).map(|_| L2::b_order(b.len()));
-    let mut requests = Vec::with_capacity(2);
-    for (role, extents) in [(Role::A, &a), (Role::B, &b)] {
+    let extents: [Vec<u64>; 2] = [Role::A, Role::B].map(|role| plan.extents(role));
+    let b_order = l2
+        .filter(|l2| l2.reverse_b)
+        .map(|_| L2::b_order(extents[1].len()));
+    // The two scopes, the extents and `b_order` are owned here and outlive
+    // `requests`, which borrow all three (`TensorRequest<'a>` borrows
+    // `&'a ScopeSpec`).
+    let mut owned: Vec<(&'static str, &[u64], ScopeSpec)> = Vec::with_capacity(2);
+    for (i, role) in [Role::A, Role::B].into_iter().enumerate() {
         let operand = plan.operands[role.index()]
             .as_ref()
             .ok_or_else(|| format!("{name}: no {} operand", role.name()))?;
-        let spec = &manifest.tensors[&operand.tensor].spec;
-        let request = TensorRequest::new(&operand.tensor, extents, spec);
+        let spec = manifest.tensors[operand.tensor]
+            .scope_spec()
+            .map_err(|error| format!("{name}: {error}"))?;
+        owned.push((operand.tensor, extents[i].as_slice(), spec));
+    }
+    let mut requests = Vec::with_capacity(2);
+    for (role, (tensor, extent, spec)) in [Role::A, Role::B].into_iter().zip(&owned) {
+        let request = TensorRequest::new(tensor, extent, spec);
         requests.push(match (role, &b_order) {
             (Role::B, Some(order)) => request.with_layout(order),
             _ => request,
@@ -380,15 +403,6 @@ fn seeded_whole<T: SeedElem>(
         [operands.array_index(0), operands.array_index(1)],
         b_order,
     ))
-}
-
-/// The extent of each of a role's labels at the reference extents, or at
-/// the L2 shapes.
-fn l2_extents(plan: &SitePlan, role: Role, l2: Option<L2>) -> Vec<u64> {
-    match l2 {
-        None => plan.extents(role),
-        Some(l2) => plan.extents(role).into_iter().map(|n| l2.of(n)).collect(),
-    }
 }
 
 /// The k-points of a call's metadata from `--call name=k, ...`: a name the
@@ -406,7 +420,7 @@ pub fn metadata(row: &Row, given: &[(String, u64)]) -> Result<Vec<u64>, String> 
         };
     };
     for (name, _) in given {
-        if !realized.metadata.contains(name) {
+        if !realized.metadata.contains(&name.as_str()) {
             return Err(format!(
                 "--call {name}: not a name of the call's metadata of {} ({})",
                 row.name(),
@@ -420,17 +434,21 @@ pub fn metadata(row: &Row, given: &[(String, u64)]) -> Result<Vec<u64>, String> 
         .map(|name| {
             given
                 .iter()
-                .find(|(given, _)| given == name)
+                .find(|(given, _)| given.as_str() == *name)
                 .map_or(0, |(_, k)| *k)
         })
         .collect())
 }
 
+/// The placeholder extents of a manifest-driven `Case`: the extents live in
+/// the `Sized` layouts, not in the `Case`.
+static NONE_EXTENTS: Extents = Extents { o: 0, v: 0, k: 0.0 };
+
 /// The `Sized` of a call.  `extents` are the output's, A's and B's extents,
 /// each in the order of its equation labels; an output without axes is a
 /// scalar.  Every operand is row-major unless `b_order` names another
 /// memory order for B.
-fn sized(name: &str, plan: &SitePlan, extents: [&[u64]; 3], b_order: Option<&[usize]>) -> Sized {
+fn sized(plan: &SitePlan, extents: [&[u64]; 3], b_order: Option<&[usize]>) -> Sized {
     let [c, a, b] = extents;
     // Every label with the extent of its first role, the output first: the
     // order `Sized::mnk` reads them in.
@@ -450,7 +468,23 @@ fn sized(name: &str, plan: &SitePlan, extents: [&[u64]; 3], b_order: Option<&[us
         }
     }
     let shape = |extents: &[u64]| -> Vec<i64> { extents.iter().map(|&n| n as i64).collect() };
-    let case = case(name, plan);
+    let case = Case {
+        name: plan.name,
+        group: "",
+        c: plan.equation.c,
+        a: plan.equation.a,
+        b: plan.equation.b,
+        extents: &NONE_EXTENTS,
+        family: Family::Spatial,
+        doms: &[],
+    };
+    let indices = |role: Role| -> Vec<i64> {
+        plan.equation
+            .text(role)
+            .chars()
+            .map(|label| label as i64)
+            .collect()
+    };
     #[cfg(feature = "tblis")]
     let (labels_a, labels_b, labels_c) =
         (case.a.to_string(), case.b.to_string(), case.c.to_string());
@@ -471,82 +505,24 @@ fn sized(name: &str, plan: &SitePlan, extents: [&[u64]; 3], b_order: Option<&[us
             None => Layout::row_major(&shape(b)),
         },
         lc: Layout::row_major(&shape(c)),
-        idx_a: indices(plan, Role::A),
-        idx_b: indices(plan, Role::B),
-        idx_c: indices(plan, Role::C),
+        idx_a: indices(Role::A),
+        idx_b: indices(Role::B),
+        idx_c: indices(Role::C),
     }
-}
-
-/// A call's GEMM sides `(m, n, k, batch)` by its labels' roles: a label is
-/// `M` in the output and A only, `N` in the output and B only, `K` in A and
-/// B, `B` in all three; a scalar output has every label contracted; a label
-/// of one operand only is summed inside it and is on no side, so
-/// `m n k batch` can be less than [`Sized::macs`].
-///
-/// At the reference extents this is the manifest's own `gemm` of every
-/// call that plans there (the manifest reader's tests hold it).
-pub fn gemm(sized: &Sized) -> (u64, u64, u64, u64) {
-    let (mut m, mut n, mut k, mut batch) = (1u64, 1u64, 1u64, 1u64);
-    let scalar = sized.case.c.is_empty();
-    for (label, &extent) in sized.labels.iter().zip(&sized.extents) {
-        let (in_a, in_b, in_c) = (
-            sized.case.a.contains(*label),
-            sized.case.b.contains(*label),
-            sized.case.c.contains(*label),
-        );
-        let side = match (in_a, in_b, in_c) {
-            _ if scalar => &mut k,
-            (true, false, true) => &mut m,
-            (false, true, true) => &mut n,
-            (true, true, false) => &mut k,
-            (true, true, true) => &mut batch,
-            _ => continue,
-        };
-        *side *= extent as u64;
-    }
-    (m, n, k, batch)
-}
-
-/// The label indices of a role, as `tcontract::api::Labels` takes them.
-fn indices(plan: &SitePlan, role: Role) -> Vec<i64> {
-    plan.equation
-        .text(role)
-        .chars()
-        .map(|label| label as i64)
-        .collect()
-}
-
-/// A `Case` for a call of the manifest. The corpus's cases are static
-/// data; a manifest row is read at run time, so its strings are leaked for
-/// the life of the process: one run of one measurement.
-fn case_for_equation(name: &str, equation: &Equation) -> Case {
-    static NONE: Extents = Extents { o: 0, v: 0, k: 0.0 };
-    let leak = |text: String| Box::leak(text.into_boxed_str());
-    Case {
-        name: leak(name.to_string()),
-        group: "",
-        c: leak(equation.c.clone().unwrap_or_default()),
-        a: leak(equation.a.clone()),
-        b: leak(equation.b.clone()),
-        extents: &NONE,
-        family: Family::Spatial,
-        doms: &[],
-    }
-}
-
-fn case(name: &str, plan: &SitePlan) -> Case {
-    case_for_equation(name, &plan.equation)
-}
-
-/// A `Case` for a manifest row, whether or not it has a plan.
-pub(super) fn case_for_row(name: &str, row: &Row) -> Case {
-    let equation = Equation::parse(&row.equation).expect("the manifest's equation was checked");
-    case_for_equation(name, &equation)
 }
 
 /// The declared base cell of a row, for the standard census.
-pub(super) fn declared_for_row(name: &str, row: &Row) -> crate::corpus::Declared {
-    let case = case_for_row(name, row);
+pub(super) fn declared(row: &Row) -> crate::corpus::Declared {
+    let case = Case {
+        name: row.name,
+        group: "",
+        c: row.equation.c,
+        a: row.equation.a,
+        b: row.equation.b,
+        extents: &NONE_EXTENTS,
+        family: Family::Spatial,
+        doms: &[],
+    };
     let order = crate::layout::LayoutOrder::base(&case);
     crate::corpus::Declared::new(case, order)
 }
@@ -595,8 +571,8 @@ fn conj_b(row: &Row) -> bool {
 pub fn all_real(manifest: &SeedManifest, plan: &SitePlan) -> bool {
     [Role::A, Role::B].into_iter().all(|role| {
         plan.operands[role.index()].as_ref().is_some_and(|operand| {
-            let tensor = &manifest.tensors[&operand.tensor];
-            tensor.storage_dtype == Some(DType::F64) && tensor.spec.exactly_real
+            let tensor = &manifest.tensors[operand.tensor];
+            tensor.storage_dtype == Some(DType::F64) && tensor.structure == Structure::ExactlyReal
         })
     })
 }

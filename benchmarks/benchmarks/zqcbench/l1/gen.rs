@@ -63,7 +63,10 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
         [] => (0..axes).collect(),
         layout => layout.to_vec(),
     };
-    let request = TensorRequest::new(id, &extents, &tensor.spec).with_layout(&layout);
+    let spec = tensor
+        .scope_spec()
+        .unwrap_or_else(|error| die(&format!("{id}: {error}")));
+    let request = TensorRequest::new(id, &extents, &spec).with_layout(&layout);
     let total = match request.total() {
         Ok(total) => total,
         Err(error) => die(&format!("{id}: {error}")),
