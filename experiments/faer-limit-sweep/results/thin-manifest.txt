@@ -1,0 +1,47 @@
+Thin-output-side sweep for tcontract-rs#160 (one host row, no routing change)
+
+Host: minisforum (shared worker host), 24 logical CPUs, one thread per core,
+single 36 MiB L3 domain (0-23), 31 GiB RAM.
+CPU: Intel 13th Gen Core i9-13900HX, family 6, model 183, stepping 1
+(flags include fma, avx, avx2, avx_vnni; no avx512). boost=1,
+scaling_governor=powersave, NUMA 1 node.
+Kernel: Linux minisforum 7.0.0-44-generic Ubuntu 24.04 x86_64.
+Rust: rustc 1.100.0 (0ef1bc386 2026-11-09), cargo 1.100.0 (3acc79c0c 2026-11-05).
+Profile: release opt-level=3, thin LTO, codegen-units=1, default target CPU
+(RUSTFLAGS unset), matching the existing faer-limit-sweep probe.
+Source commit: 9480612c7bfa2672e0ae923a52a7e0a29654d9e7
+  (experiments/faer-limit-sweep/src/main.rs, run-thin.sh, results).
+Build: CARGO_BUILD_JOBS=4, binary at target/release/faer-limit-sweep.
+
+Command per session:
+  PATH="$HOME/.cargo/bin:$PATH" CARGO_BUILD_JOBS=4 \
+    bash experiments/faer-limit-sweep/run-thin.sh 1 SESSION
+  binary args: --shapes thin --c-modes absent --threads {1,4}
+    --arms default,packed,faer_forced --reps 5 --prime-ms 500
+  guard: benchmarks/scripts/pinned.sh + idle_cpus.py (3 s window, max busy 0.05)
+Threads: 1T on cpu 0 (Exec::serial); 4T on cpus 0,1,2,3 using a
+threadteam::Pool of 4 reserved as a team and a team-carrying token
+(team.exec(4)), so faer runs with Par::Team and packed uses the same token.
+
+Sessions:
+  session1: 1T cpu0 attempt1, 4T cpu0,1,2,3 attempt1
+  session2: 1T cpu0 attempt1, 4T cpu0,1,2,3 attempt1
+  session3: 1T cpu0 attempt1, 4T cpu0,1,2,3 attempt2
+All sub-runs passed "idle before and after".
+
+Statistic: best of 5 calls per arm after 500 ms untimed wall-clock priming per
+arm; three sessions per cell; median ratio packed/faer_forced reported with the
+per-session min-max interval in thin-summary.json.
+
+Shapes: column-major contiguous gemm D[i,k]=sum_j A[i,j]B[j,k], absent mode.
+thin_m (s x 141)*(141 x 282), thin_n (282 x 141)*(141 x s),
+s in {1,2,4,6,8,12,16,24,32}; dtypes f64,f32,c64,c32.
+Controls: square n=64,128,256; mps_site chi=64; large_m/large_n with
+s=16,32,k=512,long=2048. 26 shapes x 4 dtypes x 3 arms x 2 thread counts =
+624 timed rows per session plus header (625 lines in each thin-session*.csv).
+
+Correctness: 208 CHECK lines per session (26 shapes x 4 dtypes x 2 threads x
+one absent mode; 104 per thread process). All passed the naive label oracle at
+tol 1e-10 (f64/c64) and 1e-5 (f32/c32); packed-vs-faer relative difference
+recorded in each CHECK line. Repo tests faer_limit and small_gemm (release)
+pass unchanged.
