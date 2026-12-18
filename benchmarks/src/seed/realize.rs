@@ -28,8 +28,10 @@
 //! conjugated block, and an engine reads it plainly.
 //!
 //! The mapping is checked against the routes in the tests: every call the
-//! vendored record holds is built again from the record's parents and
-//! compared with what the route handed the binary.
+//! corpus's record fixture holds (kept by the corpus repository, read from
+//! a checkout through `ZQCBENCH_CALL_REALIZATIONS`, never vendored here) is
+//! built again from the record's parents and compared with what the route
+//! handed the binary.
 
 use std::sync::{Mutex, OnceLock};
 

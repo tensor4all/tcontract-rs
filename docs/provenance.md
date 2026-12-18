@@ -162,31 +162,22 @@ port** (use 2 above) of the ZQCBench seed package:
 (Ning-Yuan Chen), `corpus/seed_generator/`, at commit
 `3ef447c1591ba60eec887eed10c4929e03554a04` ("corpus: keep only delta
 provenance evidence"), the head of the corpus's `zqcbench-canonical-call`
-branch. (The first pin was `1b629338cff4605285800198a741fe6bcccf42cf`,
-rebased in that history as `7e5e3424a9383ebc7a3a67387b67a5990cc94349`, then
-`576d0783fa351fb7ea7a4fc6e3b8ac665b23d1fd`. `scope.py` and the golden fixture
-are the same bytes at every commit; `rng.py` and `generator.py` changed since
-the first only in their docstrings, which
-`179b49cd660b059e4d2e371c5c8ad1ea76b57b0e` corrected to state the normative
-evaluation order and the `exp2` error bound. At `8841da21…` the manifest
-became schema 2, the runtime contract alone, the policies, recordings, call
-sites and coverage having moved to the provenance artifact; the k-point
-conservation table is derived from the mesh instead of stored; the
-generator's constants moved into `generator_contract.json`; and the anchor
-bundle, the application's recorded operands, became external evidence the
-harness does not load: every row runs on the generator. At `3ef447c…` the
-provenance artifact became delta-only (17,874 → 6,736 lines: the full scope
-tables, the rows' selection numbers and full realizations, the anchor index's
-summary and the coverage block are no longer serialized; the corpus's checks
-recompute them from the recordings, the selection and the two artifacts), the
-runtime manifest gained `momentum.record` — its binding of the Rule 2A
-contract to `call_realizations.json` (file, schema, SHA-256) — and the
+branch. The earlier pins (`1b629338…`, rebased through `576d0783…` and
+`8841da21…`) moved the corpus from a vendored-evidence layout to schema 2 —
+the runtime manifest alone, the k-point conservation table derived from the
+mesh, the generator's constants in `generator_contract.json`, the anchor
+bundle and provenance evidence external — and the current pin made the
+provenance artifact delta-only and put the binding of the Rule 2A contract
+to `call_realizations.json` into the manifest's `momentum.record`; the
 harness's vendor set shrank to two files vendored verbatim, the manifest
 compiled in as static Rust, and the record bound by digest and kept by the
-corpus; the harness's own provenance reader and its report plumbing were
-removed with it.
-The reference vectors the tests compare against are computed by the package
-at the pinned commit.)
+corpus. `scope.py` and the golden fixture are byte-identical across those
+commits, and `179b49cd…` corrected the `rng.py`/`generator.py` docstrings
+that state the normative evaluation order and the `exp2` error bound the
+port follows. The pin-by-pin history is in
+`docs/worklogs/2026-12-15-zqcbench-replacement.md` and the 2026-12-17
+ZQCBench worklogs. The reference vectors the tests compare against are
+computed by the package at the pinned commit.
 
 | Here | There | Relationship |
 | --- | --- | --- |
@@ -204,19 +195,17 @@ at the pinned commit.)
 | the tests' vectors | `golden_generator.json`, and digests `benchmarks/scripts/zqcbench_reference_vectors.py` computes with the package's own generator | test fixtures. The SHA-256 and Philox vectors are also checked against the published FIPS 180-4 and Random123 values |
 
 **License: MIT.** The corpus repository is MIT-licensed: its root `LICENSE`
-(copyright (c) 2026 Ning-Yuan Chen, `SPDX-License-Identifier: MIT`) was added
-on 2026-12-15 (commit `400a8d1da5c8201799d6bdf5a60242ca2265b85a` in the pull
-request's history; `41d5a13f…` before its rebase, `33e5717f…` before the
-history cleanup), and `576d0783…` made it cover the whole repository; the
-earlier seed commits, the canonical-call commit `b829954…` included, carried
-no license file. At the pinned commit `8841da21…` the license covers every
-file of the repository unless a file or directory says otherwise, `corpus/`
-with the seed generator and its data included; material that is not the
-author's own states its license in place, and the papers a corpus cites are
-not copied into the repository. The port and the two vendored files are
-therefore a close translation and a verbatim copy of an MIT-licensed package;
-keep the upstream copyright and permission notice in copies or substantial
-portions. The corpus `LICENSE` is the license text to reproduce.
+(copyright (c) 2026 Ning-Yuan Chen, `SPDX-License-Identifier: MIT`) covers
+every file of the repository at the pinned commit unless a file or directory
+says otherwise, `corpus/` with the seed generator and its data included;
+material that is not the author's own states its license in place, and the
+papers a corpus cites are not copied into the repository. (The license was
+added on 2026-12-15 and extended to the whole repository before the pin;
+earlier seed commits carried no license file — the worklogs above record the
+commits.) The port and the two vendored files are therefore a close
+translation and a verbatim copy of an MIT-licensed package; keep the
+upstream copyright and permission notice in copies or substantial portions.
+The corpus `LICENSE` is the license text to reproduce.
 
 ## Intel oneMKL distinction
 

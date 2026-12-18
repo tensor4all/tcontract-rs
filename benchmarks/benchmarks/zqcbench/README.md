@@ -99,11 +99,13 @@ exactly-real scope runs end to end in `f64`.
 
 ## Experimental tools
 
-- `seed-accept` checks all 13 golden tensors byte for byte, the manifest's
-  accepted counts and digests (including the kconserv digest of the reference
-  mesh), the generator contract's parse and id, and that the manifest's
-  `momentum.record` binding (file, schema, SHA-256, realized/stated row counts)
-  matches the README's pin. It reads no record and no external file.
+- `seed-accept` validates the static corpus (its accepted counts and the
+  scope-floats and row-integers digests), the golden fixture byte for byte,
+  the generator contract's parse and id, the mesh-derived kconserv digest,
+  and the static `momentum.record` binding against the seed README's pin
+  (file, schema, SHA-256). It parses no record schema and compares no
+  realization row counts to a pin: realized/stated row counts are printed
+  from the static corpus only. It reads no record and no external file.
 - `seed-gen` reports one generated tensor's digest, throughput and peak RSS, at
   the reference extents or at `--extents`.
 

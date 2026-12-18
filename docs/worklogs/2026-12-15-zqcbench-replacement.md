@@ -460,3 +460,34 @@ and seed-accept/verify/run unchanged under FIFO and corrupted copies); g20
 refused); sync unit tests (13), `--check` both with and without the corpus
 checkout, the reference vectors and release seed tests, seed-accept 1T/4T,
 verify 1T/4T, run smoke, oracle coverage and the gate selftest.
+
+## Reading notes (2026-12-18)
+
+This worklog records its stages as they happened, and its own later sections
+supersede the earlier ones. Reading the older sections against the current
+tree:
+
+- The corpus pin is now `3ef447c1591ba60eec887eed10c4929e03554a04`; the
+  commits quoted above (`9d29023…`, `576d0783…`, `8841da21…`) are earlier
+  stages of the same branch.
+- The seed directory vendors exactly two files (the golden fixture and the
+  generator contract). The "five files" of the 2026-12-16 semantic cleanup
+  and the "four files" of the delta-provenance cleanup are historical
+  stages: the runtime manifest is now compiled in as
+  `benchmarks/src/seed/static_corpus.rs`, the provenance artifact and its
+  reader are gone, and `call_realizations.json` is kept by the corpus and
+  read by the tests from a checkout through `ZQCBENCH_CALL_REALIZATIONS`.
+- `seed-gate` and `seed-align` were removed in the 2026-12-16 semantic
+  cleanup recorded below; the standard-path section's line that they
+  "remain separate experimental tools" predates that removal.
+- The `seed-accept` reports quoted above (anchor counts, bundle sizes,
+  provenance-artifact checks) describe the tool when it still read those
+  inputs. Today's `seed-accept` reads no record, bundle or provenance file:
+  it validates the static corpus, the golden fixture, the generator
+  contract, the mesh-derived kconserv digest, and the static
+  `momentum.record` binding against the seed README's pin.
+- Counts quoted per stage (119/68 and 357/68 and 363/69 windows and whole
+  tensors, five vendored files, the 4,977-line `static_corpus.rs`) are that
+  stage's, not the current contract's; the current facts are stated in
+  `benchmarks/benchmarks/zqcbench/seed/README.md`,
+  `benchmarks/benchmarks/zqcbench/README.md` and `docs/provenance.md`.

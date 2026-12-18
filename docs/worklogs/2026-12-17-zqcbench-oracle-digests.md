@@ -27,9 +27,11 @@ normative package, without reducing test coverage.
   `--check` compares, `--update` rewrites the literals; a digest is never
   handwritten. New `benchmarks/scripts/test_zqcbench_oracle_digests.py` covers
   the tables, message layout, mismatch naming and literal rewriting, standard
-  library only; the CI `scripts` job runs it and `py_compile`s the script.
-- `benchmarks/benchmarks/zqcbench/seed/README.md` gets a 14-line section on
-  the digest oracle and its commands; no existing line changes.
+  library only. The CI `scripts` job runs that test, which importlib-loads and
+  executes the script itself (so CI needs no separate compile step of it, and
+  a later cleanup dropped the one this phase added).
+- `benchmarks/benchmarks/zqcbench/seed/README.md` gets a section on the
+  digest oracle and its commands.
 - New gate `g21_oracle_coverage` (`gate/jobs.sh`, routed in
   `gate/verify_gate.sh`, documented in `gate/commands.md`): script tests,
   `--check`, bridge to `H0` and the baseline census, the seed unit tests, and
@@ -49,9 +51,7 @@ bytes and ends after `all_zero`.
 The old test never compared `Derived::ALL_ZERO`'s stored 44 array values
 (`mass_below` 4, `slope` 20, `probes` 20): `if spec.all_zero { ...; continue; }`
 skipped them. The digest does not cover them either; it covers the same 580
-compared numbers plus the two `None` assertions. The baseline census reports
-260 stored slopes and 260 stored probes (13 x 20); the digest compares
-240 + 240 (12 tables with quantiles x 20).
+compared numbers plus the two `None` assertions.
 
 ## Verification
 
@@ -63,18 +63,16 @@ compared numbers plus the two `None` assertions. The baseline census reports
   560 words; 13 tables (1 all-zero), 580 compared numbers, 2 None; 48
   mass-below probes, 240 slopes, 240 midpoint probes; the package is the
   vendored revision`.
-- Gates (one Slurm job each through `gate/verify_gate.sh`): `g01_sync_check`,
-  `g02_sync_tests`, `g03_git_diff_check`, `g04_fmt`, `g05_clippy`,
-  `g06_rustdoc`, `g07_cargo_test`, `g08_zqcbench_bin_tests`,
-  `g21_oracle_coverage`, `g09_regen_vectors`, `g10_release_seed_tests` all
-  PASS. Both test modules run 7 tests (6 original names + 1 coverage test).
-- Line counts: `philox/tests.rs` 1259 -> 300, `scope/tests.rs` 971 -> 351
-  (drafts 296 / 328; rustfmt splits the 13 `PACKAGE` entries, +23 on scope);
-  script 458, test 125, README 144 (+14), CI +3.
+- Gates `g01`–`g10` and `g21` (one Slurm job each through
+  `gate/verify_gate.sh`) PASS; both test modules run 7 tests (6 original names
+  + 1 coverage test).
 
 ## Remaining
 
 - `g20_scope_equiv` is still the fourth phase's placeholder; `scope.rs` is
   untouched (its `ScopeTable::all_zero` belongs to phase 4).
-- CI does not recompute digests (no corpus checkout or numpy there); it runs
-  the script's own tests and compiles it. `--check` runs in `g21` and locally.
+- CI does not recompute the digests: it runs the script's standard-library
+  unit tests. The `scripts` job checks out no corpus, and the `test` job's
+  corpus checkout serves the Rule 2A tests, not oracle-digest
+  recomputation; the corpus+numpy `--check` runs in `g21` and locally,
+  not in CI.

@@ -32,9 +32,9 @@ without changing any scope bits, tensor order, tensor id or numeric path.
 
 ## Verification
 
-`g20` (121 tensors, 97 scopes, 3/3 drifts refused), `g21`, `g01`, `g02`
-(13 sync tests), `g03`, `g04`, `g05`, `g06`, `g07` (173 tests), `g08` (26),
-`g09` and `g10` (363 windows / 69 whole / 121 L2 / 39,382 kconserv entries,
-all genuinely compared) passed via `verify_gate.sh`. Remaining constraint:
-scope indices are positional, so a later corpus insert renumbers later
-tensors; `--check` still regenerates and compares the file byte for byte.
+`verify_gate.sh` passed `g20` (121 tensors, 97 scopes, 3/3 drifts refused),
+`g21`, and the sync, hygiene, clippy, rustdoc and test gates `g01`–`g10` (173
+lib and 26 binary tests; the vector gates genuinely compared 363 windows / 69
+whole / 121 L2 / 39,382 kconserv entries). Remaining constraint: scope
+indices are positional, so a later corpus insert renumbers later tensors;
+`--check` still regenerates and compares the file byte for byte.

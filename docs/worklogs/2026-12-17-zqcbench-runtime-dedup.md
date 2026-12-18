@@ -50,21 +50,21 @@ ZQCBench path, without changing any observable output or numeric path.
 
 ## Verification
 
-- `g01`/`g02` (sync check and generator tests), `g03`/`g04` (diff check, fmt),
-  `g05` (clippy), `g06` (rustdoc), `g07` (workspace package tests), `g08`
-  (zqcbench binary tests), `g09`/`g10` (reference vectors and release seed
-  tests), `g13`/`g14` (seed-accept 1T/4T), `g15`/`g16` (capped verify 1T/4T),
-  `g17` (run smoke) and `g11` (Rule 2A conformance) all pass. `g12` (a missing
-  fixture must fail) still expects the fixture indirection the rule2a phase
-  introduces; the fixture is still vendored here, so `g12` is not a phase-2
-  gate.
+- The gate battery through `gate/verify_gate.sh` passed: sync (`g01`/`g02`),
+  hygiene (`g03`/`g04`), clippy (`g05`), rustdoc (`g06`), the workspace
+  package tests (`g07`), the zqcbench binary tests (`g08`), the reference
+  vectors and release seed tests (`g09`/`g10`), the Rule 2A conformance
+  (`g11`), seed-accept and capped verify at 1T/4T (`g13`–`g16`) and the run
+  smoke (`g17`). `g12` (a missing fixture must fail) still expects the fixture
+  indirection the rule2a phase introduces; the fixture was still vendored
+  here, so `g12` is not a phase-2 gate.
 - A release before/after parity capture of verify (capped, same arguments as
   g15), run (a plain and a realized row), seed-accept and seed-gen showed the
   verify CSV byte-identical, accept and gen outputs identical after removing
   timing/RSS lines, and run CSV equal on every non-timing column (including
-  `base_case` and notes).
-- The debug binary was not used for the parity capture: its verify spent
-  many minutes on one realized row, so both sides use the release binary.
+  `base_case` and notes). The debug binary was not used for the parity
+  capture: its verify spent many minutes on one realized row, so both sides
+  use the release binary.
 - Measured against `origin/main` after these edits: 67 files (the 66 baseline
   files plus this worklog), +30000/-1928 (baseline +29842/-1903), i.e. +158
   added lines rather than the plan's estimated -465; the typed replacement

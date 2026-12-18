@@ -66,14 +66,18 @@ jobs:
       - run: python3 benchmarks/scripts/test_idle_cpus.py
       - run: python3 benchmarks/scripts/test_tblis_decision.py
       - run: python3 benchmarks/scripts/test_zqcbench_seed_sync.py
+      # This unit test importlib-loads and executes zqcbench_oracle_digests.py,
+      # so the script itself needs no separate py_compile step.
       - run: python3 benchmarks/scripts/test_zqcbench_oracle_digests.py
-      # The ZQCBench seed package against the pins in its README and no vendored record
-      # (there is no corpus checkout in CI, so the bytes of the pinned commit are not compared).
+      # The seed package's README pins, and a refusal of a vendored record. This job
+      # checks out no corpus, so the pinned commit's bytes are not compared here; the
+      # `test` job checks the corpus out (at the commit seed/README.md pins) for the
+      # Rule 2A conformance tests. CI runs the standard-library unit tests only: it
+      # recomputes neither the corpus+numpy oracle digests nor the reference vectors
+      # (seed/README.md says which local steps do).
       - run: python3 benchmarks/scripts/zqcbench_seed_sync.py --check
       # Compiles only: the reference vectors need the corpus package and numpy to run.
       - run: python3 -m py_compile benchmarks/scripts/zqcbench_reference_vectors.py
-      # Compiles only: the oracle digests need the corpus package and numpy to be recomputed.
-      - run: python3 -m py_compile benchmarks/scripts/zqcbench_oracle_digests.py
       - run: bash -n benchmarks/scripts/pinned.sh benchmarks/scripts/paired.sh benchmarks/scripts/build_tblis.sh benchmarks/benchmarks/tcontract/contract/run.sh benchmarks/c/run.sh
 
   clippy:
