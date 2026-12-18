@@ -822,6 +822,54 @@ impl SitePlan {
                 .collect(),
         }
     }
+
+    /// The same planned call at the extents `scale` gives each of this
+    /// plan's extents: the row, the equation, the operand tensors and their
+    /// views stay as planned; every label extent and every stored operand
+    /// extent is transformed, and the numbers are derived again from the
+    /// scaled labels ([`Numbers::of`]).  A realized row's operands are
+    /// transformed from the extents the plan already holds -- the per-label
+    /// extents [`Row::at`] read -- so no read is reinterpreted and no
+    /// operand extent is rebuilt from a row operand declaration.
+    ///
+    /// # Errors
+    ///
+    /// [`Numbers::of`]'s words: a scaled product does not fit 64 bits, or
+    /// the sides do not multiply to the multiply-add count.
+    pub fn with_extents(&self, scale: impl Fn(u64) -> u64) -> Result<SitePlan, Vec<String>> {
+        let labels: Vec<(char, u64)> = self
+            .labels
+            .iter()
+            .map(|&(label, extent)| (label, scale(extent)))
+            .collect();
+        let operands = std::array::from_fn(|index| {
+            self.operands[index].clone().map(
+                |PlannedOperand {
+                     tensor,
+                     view,
+                     mut extents,
+                 }| {
+                    for extent in &mut extents {
+                        *extent = scale(*extent);
+                    }
+                    PlannedOperand {
+                        tensor,
+                        view,
+                        extents,
+                    }
+                },
+            )
+        });
+        let numbers = Numbers::of(&self.equation, &labels)
+            .map_err(|problem| vec![format!("{}: {problem}", self.name)])?;
+        Ok(SitePlan {
+            name: self.name,
+            equation: self.equation,
+            labels,
+            operands,
+            numbers,
+        })
+    }
 }
 
 /// A row's numbers, derived from its equation and labels' extents

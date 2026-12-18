@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use num_complex::Complex;
-use tcontract_bench::seed::manifest::{Realization, SeedManifest};
+use tcontract_bench::seed::manifest::{Realization, Row, SeedManifest};
 use tcontract_exec::Exec;
 
 use super::super::call::{self, Source};
@@ -382,4 +382,284 @@ fn every_arm_keeps_its_output_and_names_the_buffer_it_wrote() {
         .iter()
         .all(|(_, at)| *at == d.as_ptr() as usize));
     assert_eq!(d, *last, "the view holds the last arm's output");
+}
+
+/// The L2 selection transforms the reference plan for an ordinary row and a
+/// realized one -- the transformed plan is the row's own scaled plan,
+/// operands included -- and leaves a plan-only row unplanned with its
+/// blocker.  The registry's shapes are the rows' reference plans whatever
+/// `--l2` says, and the plan-only shape is never a plan.
+#[test]
+fn the_l2_selection_transforms_the_reference_plan() {
+    let manifest = SeedManifest::corpus();
+    let opts = crate::l1::standard_options(
+        &[
+            "--l2",
+            "2",
+            "--family",
+            "pbc_r_ri_gdf_hf_corpus/exchange.matrix,pbc_rccsd_corpus/tau.t1_outer,\
+             pbc_rccsd_corpus/t2.vvvv",
+            "--tiers",
+            "1,2",
+            "--threads",
+            "1",
+        ]
+        .map(String::from),
+        1,
+    );
+    let l2 = call::L2 {
+        factor: 2.0,
+        reverse_b: true,
+    };
+    let scaled = |row: &Row| {
+        let reference = &manifest.systems[&row.system];
+        row.at(|domain| reference.get(domain).map(|&extent| l2.of(extent)))
+    };
+    for registry in [true, false] {
+        with_exec(|exec| {
+            let selection = super::Selection::new(manifest, &opts, exec, registry);
+            for name in [
+                "pbc_r_ri_gdf_hf_corpus/exchange.matrix",
+                "pbc_rccsd_corpus/tau.t1_outer",
+            ] {
+                let row = manifest
+                    .rows
+                    .iter()
+                    .find(|row| row.name() == name)
+                    .expect("a row of the manifest");
+                let selected = selection
+                    .calls
+                    .iter()
+                    .find(|call| call.row.name() == name)
+                    .expect("the row is selected");
+                assert_eq!(
+                    selected.plan.as_ref(),
+                    Some(&scaled(row).expect("the scaled plan")),
+                    "{name}: the transformed plan is the scaled plan"
+                );
+            }
+            let plan_only = selection
+                .calls
+                .iter()
+                .find(|call| call.row.name() == "pbc_rccsd_corpus/t2.vvvv")
+                .expect("the plan-only row is selected");
+            assert!(plan_only.plan.is_none(), "plan-only is never planned");
+            assert!(matches!(
+                plan_only.blocker,
+                Some(super::Blocker::PlanOnly { .. })
+            ));
+            if registry {
+                let shapes = selection.shapes();
+                assert_eq!(shapes.len(), manifest.rows.len());
+                let exchange = manifest
+                    .rows
+                    .iter()
+                    .position(|row| row.name() == "pbc_r_ri_gdf_hf_corpus/exchange.matrix")
+                    .expect("a position");
+                let want = manifest.plan(exchange).expect("the reference plan");
+                assert_eq!(
+                    shapes[exchange].0.as_ref(),
+                    Some(&want),
+                    "the registry shape is the reference plan, not the L2 one"
+                );
+            }
+        });
+    }
+}
+
+/// With `--l2 0.5`, a row whose reference footprint is above `--max-gib`
+/// stays blocked with `AboveCap` naming the reference bytes and the cap,
+/// even though a scaled plan exists and its own footprint is below the
+/// cap.  The registry's shape is still the reference plan.
+#[test]
+fn an_l2_downscale_keeps_the_reference_cap_blocker() {
+    let manifest = SeedManifest::corpus();
+    // t1.svovv: A+B+C 7.3 GiB at the reference extents; halving three axes
+    // leaves about 0.92 GiB, below the 2 GiB cap.
+    let name = "pbc_rccsd_corpus/t1.svovv";
+    let opts = crate::l1::standard_options(
+        &[
+            "--l2",
+            "0.5",
+            "--max-gib",
+            "2",
+            "--family",
+            name,
+            "--threads",
+            "1",
+        ]
+        .map(String::from),
+        1,
+    );
+    assert_eq!(opts.max_gib, 2.0);
+    let row = manifest
+        .rows
+        .iter()
+        .find(|row| row.name() == name)
+        .expect("a row of the manifest");
+    for registry in [true, false] {
+        with_exec(|exec| {
+            let selection = super::Selection::new(manifest, &opts, exec, registry);
+            let selected = selection
+                .calls
+                .iter()
+                .find(|call| call.row.name() == name)
+                .expect("the row is selected");
+            // The scaled plan exists: a scaled plan alone would be below
+            // the cap.
+            let plan = selected.plan.as_ref().expect("a scaled plan");
+            assert!(
+                (plan.numbers.footprint as f64 / (1u64 << 30) as f64) <= opts.max_gib,
+                "the scaled footprint {} GiB is not below the cap",
+                plan.numbers.footprint as f64 / (1u64 << 30) as f64
+            );
+            // The reference footprint is above it.
+            assert!(
+                (row.numbers.footprint as f64 / (1u64 << 30) as f64) > opts.max_gib,
+                "the reference footprint {} GiB is not above the cap",
+                row.numbers.footprint as f64 / (1u64 << 30) as f64
+            );
+            // The cap decision keeps the reference bytes and the cap.
+            match &selected.blocker {
+                Some(super::Blocker::AboveCap { bytes, cap_gib }) => {
+                    assert_eq!(
+                        *bytes, row.numbers.footprint,
+                        "the cap names the reference bytes"
+                    );
+                    assert_eq!(*cap_gib, 2.0, "the cap");
+                }
+                other => panic!(
+                    "the blocker is not AboveCap: {}",
+                    match other {
+                        Some(super::Blocker::Tier2 { bytes, .. }) => {
+                            format!("Tier2 {bytes}")
+                        }
+                        Some(super::Blocker::PlanOnly { reason, .. }) => {
+                            format!("PlanOnly {reason}")
+                        }
+                        Some(super::Blocker::NoPlan(problem)) => {
+                            format!("NoPlan {problem}")
+                        }
+                        Some(super::Blocker::AboveCap { .. }) => "AboveCap".to_string(),
+                        None => "none".to_string(),
+                    }
+                ),
+            };
+            if registry {
+                let index = manifest
+                    .rows
+                    .iter()
+                    .position(|row| row.name() == name)
+                    .expect("a position");
+                let want = manifest.plan(index).expect("the reference plan");
+                assert_eq!(
+                    selection.shapes()[index].0.as_ref(),
+                    Some(&want),
+                    "the registry shape is the reference plan"
+                );
+            }
+        });
+    }
+}
+
+/// The L2 call built from the transformed plan -- through the real
+/// `call::seeded` path, reverse-B included -- has the same layout, strides,
+/// indices, generated stream and conjugate view as the call the old
+/// `row.at`-scaled plan builds.
+#[test]
+fn the_l2_call_matches_the_row_at_plan_s_layout_and_stream() {
+    let manifest = SeedManifest::corpus();
+    let row = manifest
+        .rows
+        .iter()
+        .find(|row| row.name() == "pbc_r_ri_gdf_hf_corpus/coulomb.matrix")
+        .expect("a row of the manifest");
+    let l2 = call::L2 {
+        factor: 0.5,
+        reverse_b: true,
+    };
+    let scaled = |row: &Row| {
+        let reference = &manifest.systems[&row.system];
+        row.at(|domain| reference.get(domain).map(|&extent| l2.of(extent)))
+    };
+    let want = scaled(row).expect("the scaled plan");
+    let index = manifest
+        .rows
+        .iter()
+        .position(|candidate| candidate.name() == row.name())
+        .expect("a position");
+    let transformed = manifest
+        .plan(index)
+        .expect("the reference plan")
+        .with_extents(|extent| l2.of(extent))
+        .expect("the transformed plan");
+    let base_seed = manifest.base_seed_default;
+    with_exec(|exec| {
+        let from_transformed = call::seeded::<Complex<f64>>(
+            manifest,
+            base_seed,
+            call::CallSpec {
+                row,
+                plan: &transformed,
+                metadata: &[],
+                name: "layout-transformed",
+            },
+            exec,
+            Some(l2),
+        )
+        .expect("the transformed call");
+        let from_at = call::seeded::<Complex<f64>>(
+            manifest,
+            base_seed,
+            call::CallSpec {
+                row,
+                plan: &want,
+                metadata: &[],
+                name: "layout-at",
+            },
+            exec,
+            Some(l2),
+        )
+        .expect("the scaled call");
+        // Reverse-B: B's first logical axis is contiguous (the storage
+        // order is B's axes reversed); A keeps its canonical layout; C's
+        // layout follows.
+        assert_eq!(
+            from_transformed.sized.lb.strides(),
+            from_at.sized.lb.strides(),
+            "B's layout"
+        );
+        assert_eq!(
+            from_transformed.sized.lb.strides().first(),
+            Some(&1),
+            "B's first logical axis is contiguous: reverse-B took effect"
+        );
+        assert_eq!(
+            from_transformed.sized.la.strides(),
+            from_at.sized.la.strides(),
+            "A's layout"
+        );
+        assert_eq!(
+            from_transformed.sized.lc.strides(),
+            from_at.sized.lc.strides(),
+            "C's layout"
+        );
+        assert_eq!(from_transformed.sized.extents, from_at.sized.extents);
+        assert_eq!(from_transformed.sized.labels, from_at.sized.labels);
+        assert_eq!(from_transformed.a, from_at.a, "A's array");
+        assert_eq!(from_transformed.b, from_at.b, "B's array");
+        assert_eq!(
+            from_transformed.arrays, from_at.arrays,
+            "the generated tensor stream"
+        );
+        assert_eq!(
+            from_transformed.conj_b, from_at.conj_b,
+            "the conjugate view"
+        );
+        assert_eq!(
+            from_transformed.sized.macs(),
+            from_at.sized.macs(),
+            "the MACs at the transformed extents"
+        );
+    });
 }

@@ -445,9 +445,15 @@ impl<'a> Selection<'a> {
                         factor,
                         reverse_b: true,
                     };
-                    let reference = &manifest.systems[&row.system];
-                    match row.at(|domain| reference.get(domain).map(|&n| l2.of(n))) {
-                        Ok(plan) => {
+                    // One transformation of the reference plan: the labels
+                    // and the operands' per-label extents are scaled, the
+                    // numbers derived again -- the row is not interpreted a
+                    // second time.
+                    let transformed = reference_plan
+                        .as_ref()
+                        .map(|plan| plan.with_extents(|extent| l2.of(extent)));
+                    match transformed {
+                        Some(Ok(plan)) => {
                             let dtype = if call::all_real(manifest, &plan) {
                                 "f64"
                             } else {
@@ -455,12 +461,15 @@ impl<'a> Selection<'a> {
                             };
                             (Some(plan), Some(dtype))
                         }
-                        Err(problems) => {
+                        Some(Err(problems)) => {
                             if blocker.is_none() {
                                 blocker = Some(Blocker::NoPlan(problems[0].clone()));
                             }
                             (None, None)
                         }
+                        // A tier-2 row whose reference plan was refused has
+                        // its Tier2 blocker already.
+                        None => (None, None),
                     }
                 } else {
                     let dtype = reference_plan.as_ref().map(|plan| {
