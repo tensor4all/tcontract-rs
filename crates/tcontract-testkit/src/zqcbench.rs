@@ -46,7 +46,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 /// The environment variable naming the record: `corpus/seed_generator/call_realizations.json`
 /// of a checkout of [`CORPUS_REPOSITORY`] at the commit the harness binds.
@@ -63,7 +63,7 @@ pub const SCHEMA: &str = "zqcbench-call-realizations/2";
 pub const RECORD_FILE: &str = "call_realizations.json";
 
 /// The record, as the verifier wrote it.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize)]
 pub struct Record {
     pub schema: String,
     pub fork: Fork,
@@ -79,7 +79,7 @@ pub struct Record {
 }
 
 /// The repository of the routes that were run.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize)]
 pub struct Fork {
     pub commit: String,
     pub branch: String,
@@ -87,7 +87,7 @@ pub struct Fork {
 
 /// The reference mesh: its extents, its size, the Gamma point, and the
 /// digest of the k-point table the mesh gives.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize)]
 pub struct ReferenceMesh {
     pub nk: usize,
     pub mesh: Vec<usize>,
@@ -97,7 +97,7 @@ pub struct ReferenceMesh {
 
 /// How many calls the route makes of each row at the reference mesh, as the
 /// selection counts them.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize)]
 pub struct Calls {
     /// The calls of each realized and stated row of `pbc_rccsd_corpus`.
     pub ccsd: BTreeMap<String, u64>,
@@ -106,7 +106,7 @@ pub struct Calls {
 }
 
 /// A row the registry only states.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize)]
 pub struct Stated {
     pub row: String,
     pub metadata: Vec<String>,
@@ -114,7 +114,7 @@ pub struct Stated {
 }
 
 /// One system the routes were run on.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize)]
 pub struct System {
     pub name: String,
     /// The mesh the system's routes ran on; kconserv is derived from it.
@@ -130,7 +130,7 @@ pub struct System {
 
 /// A parent tensor of a fixture system: its axes, and its values as
 /// `[re, im, re, im, ...]` in row-major order.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize)]
 pub struct Parent {
     pub labels: String,
     pub extents: Vec<u64>,
@@ -138,7 +138,7 @@ pub struct Parent {
 }
 
 /// One captured call.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize)]
 pub struct Call {
     /// `corpus/case`.
     pub row: String,

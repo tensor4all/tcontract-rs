@@ -19,8 +19,9 @@
 //! this.  [`golden`] and [`contract`] read the files vendored verbatim under
 //! `benchmarks/benchmarks/zqcbench/seed/`, where a README names the commit and
 //! the SHA-256 of each file; [`manifest`] compiles the generated
-//! [`static_corpus`] in; the record fixture's module, `record`, is
-//! `#[cfg(test)]` and reads the record the corpus keeps, from the checkout
+//! [`static_corpus`] in; the record fixture's module, `record`, compiles
+//! under the `fixture` feature the package's test targets enable, and reads
+//! the record the corpus keeps, from the checkout
 //! `ZQCBENCH_CALL_REALIZATIONS` names.  The corpus keeps the provenance
 //! evidence, and the harness vendors none of it -- the manifest's own
 //! `momentum.record` binds the record ([`manifest`]).  [`momentum`] derives kconserv from the
@@ -40,7 +41,7 @@ pub mod manifest;
 pub mod momentum;
 pub mod philox;
 pub mod realize;
-#[cfg(test)]
+#[cfg(feature = "fixture")]
 pub mod record;
 pub mod scope;
 pub mod sha256;

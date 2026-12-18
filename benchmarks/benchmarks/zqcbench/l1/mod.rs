@@ -292,8 +292,8 @@ impl SeedOptions {
     }
 
     /// The base seed of the run: the one given, or the manifest's default.
-    pub fn base_seed(&self, base_seed_default: u64) -> u64 {
-        self.base_seed.unwrap_or(base_seed_default)
+    pub fn base_seed(&self, manifest: &SeedManifest) -> u64 {
+        self.base_seed.unwrap_or(manifest.base_seed_default)
     }
 
     /// The engines asked for one execution each, untimed in effect: what a
@@ -409,20 +409,17 @@ pub fn standard_options(args: &[String], threads: usize) -> SeedOptions {
 }
 
 /// Runs a `seed-*` command.
-///
-/// `seed-gen` works from the shared `TensorRegistry` alone -- it
-/// constructs none of the 70 rows; every other `seed-*` command is a row
-/// consumer and builds the full manifest.
 pub fn run(cmd: &str, args: &[String], threads: usize, exec: &mut Exec<'_>) -> ExitCode {
     let opts = if matches!(cmd, "run" | "verify") {
         standard_options(args, threads)
     } else {
         SeedOptions::parse(args, threads)
     };
+    let manifest = SeedManifest::corpus();
     match cmd {
-        "verify" => verify::run(&opts, SeedManifest::corpus(), exec),
-        "run" => run::run(&opts, SeedManifest::corpus(), exec),
-        "seed-accept" => verify::accept(&opts, SeedManifest::corpus(), exec),
+        "verify" => verify::run(&opts, manifest, exec),
+        "run" => run::run(&opts, manifest, exec),
+        "seed-accept" => verify::accept(&opts, manifest, exec),
         _ => gen::run(&opts, SeedManifest::tensor_registry(), exec),
     }
 }

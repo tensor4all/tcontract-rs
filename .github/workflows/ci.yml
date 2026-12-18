@@ -77,7 +77,7 @@ jobs:
       # (seed/README.md says which local steps do).
       - run: python3 benchmarks/scripts/zqcbench_seed_sync.py --check
       # Compiles only: the reference vectors need the corpus package and numpy to run.
-      - run: python3 -m py_compile crates/tcontract-testkit/tools/zqcbench_reference_vectors.py
+      - run: python3 -m py_compile benchmarks/scripts/zqcbench_reference_vectors.py
       - run: bash -n benchmarks/scripts/pinned.sh benchmarks/scripts/paired.sh benchmarks/scripts/build_tblis.sh benchmarks/benchmarks/tcontract/contract/run.sh benchmarks/c/run.sh
 
   clippy:

@@ -420,7 +420,7 @@ impl<'a> Selection<'a> {
         } else {
             Vec::new()
         };
-        let base_seed = opts.base_seed(manifest.base_seed_default);
+        let base_seed = opts.base_seed(manifest);
         let calls: Vec<Selected<'a>> = picked
             .into_iter()
             .filter(|&index| {

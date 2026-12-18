@@ -4,9 +4,11 @@
 //! `ZQCBENCH_CALL_REALIZATIONS` names, held to the manifest's
 //! `momentum.record` binding and whole before any test looks at it.
 //!
-//! The reader itself is single-owned in `tcontract-testkit::zqcbench` (a
-//! dev-dependency; nothing of it is in a release build, and the module here
-//! is `#[cfg(test)]`).  This module is the thin bench-side glue: it
+//! The reader itself is single-owned in `tcontract-testkit::zqcbench`, and
+//! this module is compiled only under the lib's `fixture` feature, which
+//! the package's test targets enable through the self dev-dependency;
+//! nothing of it is in a release build.  This module is the thin
+//! bench-side glue: it
 //! re-exports the reader's types, builds the explicit [`RecordContext`] from
 //! the manifest and the compiled-in corpus, and passes the sha256/kconserv
 //! callbacks through.  The `zqcbench` binary's tests re-export the same
