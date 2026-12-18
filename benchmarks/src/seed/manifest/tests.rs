@@ -1,15 +1,39 @@
-//! The static corpus, checked as the manifest was: its accepted counts, its
-//! rows' identity and derived numbers, its plan-only rows, and the record
-//! binding held to its fixture under altered bindings, records, meshes and
-//! row sets.
+//! Whole-manifest tests: the accepted corpus's counts, tiers, record
+//! binding, realized-read planning and derived-number identity, checked
+//! across all 70 rows and 121 tensors at once.  Subject-owned unit tests
+//! live in the owning submodule's `#[cfg(test)] mod tests`.
+
+use std::collections::BTreeMap;
 
 use super::*;
+use crate::seed::generator::DType;
 use crate::seed::record::{check_record, record_text};
+use crate::seed::sha256::hex;
 use crate::seed::sha256::sha256;
 use crate::seed::vendored;
 
+/// The realized rows, in the registry's order: their calls are made from
+/// parent tensors, the operands slices, gathered sectors and blocks of
+/// tensors larger than they are, as the route makes them.
+const REALIZED: [&str; 12] = [
+    "pbc_rccsd_corpus/t2.wvoov_exchange",
+    "pbc_rccsd_corpus/energy.w",
+    "pbc_rccsd_corpus/t1.svovv",
+    "pbc_rccsd_corpus/t2.lvv",
+    "pbc_rccsd_corpus/wvovo.t1_virtual",
+    "pbc_rccsd_corpus/t2.occupied",
+    "pbc_rccsd_corpus/lac.vovv",
+    "pbc_rccsd_corpus/t1.fov_theta",
+    "pbc_rccsd_corpus/tau.t1_outer",
+    "pbc_rccsd_t_corpus/T.connected.virtual",
+    "pbc_rccsd_t_corpus/T.connected.occupied",
+    "pbc_rccsd_t_corpus/T.disconnected",
+];
+
+/// The two rows of the fourteen that are stated and not realized.
+const PLAN_ONLY: [&str; 2] = ["pbc_rccsd_corpus/t2.vvvv", "pbc_rccsd_corpus/wvvvv.t1"];
+
 const DECLARED: &str = "periodic:ccsd.t1";
-include!("tests_realized.rs");
 
 /// The corpus as built, after `alter` has had its way with it: the negative
 /// tests alter the built corpus in place, exactly as a wrong generated file
@@ -133,38 +157,6 @@ fn the_static_corpus_is_the_accepted_one() {
     assert_eq!(manifest.tensors.len(), 121);
 }
 
-/// Every row's numbers are derived from its equation, domains and extents,
-/// and their digest is the accepted one; the peak counts the output's
-/// storage twice.
-#[test]
-fn the_derived_numbers_are_the_accepted_ones() {
-    let manifest = SeedManifest::corpus();
-    assert_eq!(
-        manifest.row_integers_sha256(),
-        "1878270a6618c97fd83a623fe796ffdb0d5fc9d7c4ed3fdede7634e7159a1513",
-        "every derived integer, rows in order"
-    );
-    for row in &manifest.rows {
-        // The peak counts the output's storage twice; the sides multiply to
-        // the multiply-add count where no label is summed inside an operand.
-        assert_eq!(
-            row.numbers.peak,
-            row.numbers.footprint + row.numbers.operand_bytes[2],
-            "{}",
-            row.name()
-        );
-    }
-    // A scalar output is one element: 16 bytes.
-    let trace = manifest
-        .rows
-        .iter()
-        .find(|row| row.name().ends_with("/energy.trace"))
-        .unwrap();
-    assert!(trace.equation.scalar());
-    assert_eq!(trace.numbers.operand_bytes[2], 16);
-    assert_eq!(trace.operands[2], None);
-}
-
 #[test]
 fn every_call_is_planned_or_names_why_not() {
     let manifest = SeedManifest::corpus();
@@ -258,22 +250,6 @@ fn a_call_names_its_tensors_extents_and_view() {
 }
 
 #[test]
-fn every_tensor_scope_is_prepared() {
-    let manifest = SeedManifest::corpus();
-    assert_eq!(manifest.tensors.len(), 121);
-    for (id, tensor) in &manifest.tensors {
-        let spec = tensor
-            .scope_spec()
-            .unwrap_or_else(|error| panic!("{id}: {error}"));
-        assert_eq!(
-            spec.exactly_real,
-            tensor.structure == Structure::ExactlyReal,
-            "{id}"
-        );
-    }
-}
-
-#[test]
 fn a_realized_row_plans_what_its_reads_build_and_a_stated_one_does_not() {
     let manifest = SeedManifest::corpus();
     let index = row_of(manifest, "pbc_rccsd_corpus/t2.occupied");
@@ -333,29 +309,6 @@ fn a_realized_row_plans_what_its_reads_build_and_a_stated_one_does_not() {
 }
 
 #[test]
-fn equations_domains_are_the_grammar_the_corpus_uses() {
-    assert_eq!(
-        Equation::split("rPiu,rPiv->uv").expect("an equation"),
-        Equation {
-            a: "rPiu",
-            b: "rPiv",
-            c: "uv"
-        }
-    );
-    assert_eq!(Equation::split("ruv,rvu->").expect("scalar").c, "");
-    for text in ["uv", "a,b", "a,b->c,d", "a1,b->c", ",b->c"] {
-        assert!(Equation::split(text).is_err(), "{text}");
-    }
-    assert_eq!(
-        parse_domains("r:nk,P:naux").expect("domains"),
-        [('r', "nk"), ('P', "naux")]
-    );
-    for text in ["r", "r:", "nk", "rr:nk", "r:nk,r:naux", "r:n-k", "r:,s:o"] {
-        assert!(parse_domains(text).is_err(), "{text}");
-    }
-}
-
-#[test]
 fn every_operand_of_a_row_is_of_one_system() {
     // Checked when the corpus is built: a row's operands are of the system
     // its extents are derived at.
@@ -371,12 +324,6 @@ fn every_operand_of_a_row_is_of_one_system() {
             );
         }
     }
-}
-
-#[test]
-fn the_accepted_counts_pin_the_reference_table() {
-    let manifest = SeedManifest::corpus();
-    manifest.check_accepted().expect("accepted");
 }
 
 /// The manifest binds the corpus's record; every piece of the binding is
@@ -528,170 +475,4 @@ fn an_altered_record_is_refused_against_the_manifest() {
         .expect_err("another row set")
         .to_string();
     assert!(error.contains("it realizes"), "{error}");
-}
-
-#[test]
-fn the_corpus_source_is_the_pinned_commit_and_manifest() {
-    assert_eq!(
-        statics::CORPUS_SOURCE_COMMIT,
-        vendored::source_commit().expect("the README names its commit")
-    );
-    assert_eq!(
-        statics::CORPUS_SOURCE_SHA256,
-        "f8d3538622a9fdb21a5e921b91061a57b71057dfee955de7b7acb271312e5d34"
-    );
-}
-
-/// The scope tables are shared by exact bits: the registry holds 97 distinct
-/// ones, no two alike, every tensor names one, and every tensor's table
-/// builds a valid scope -- the check the lazy scope build no longer makes
-/// at startup.
-#[test]
-fn the_scope_tables_are_deduplicated_by_their_exact_bits() {
-    let pattern = |scope: &SpecScope| {
-        (
-            scope.zero_bits,
-            scope.im_bits,
-            scope.exactly_real,
-            scope.quantiles.map(|bits| bits.to_vec()),
-        )
-    };
-    assert_eq!(statics::SCOPES.len(), 97);
-    let mut patterns = BTreeSet::new();
-    for scope in statics::SCOPES {
-        assert!(
-            patterns.insert(pattern(scope)),
-            "two scope tables hold one bit pattern"
-        );
-    }
-    let mut used = BTreeSet::new();
-    for tensor in statics::TENSORS {
-        assert!(
-            tensor.scope < statics::SCOPES.len(),
-            "{}: scope {}",
-            tensor.id,
-            tensor.scope
-        );
-        used.insert(pattern(&statics::SCOPES[tensor.scope]));
-    }
-    assert_eq!(
-        used.len(),
-        statics::SCOPES.len(),
-        "a scope table is named by no tensor"
-    );
-    for (id, tensor) in &SeedManifest::corpus().tensors {
-        let spec = tensor.scope_spec().expect(id);
-        assert_eq!(
-            spec.exactly_real,
-            tensor.structure == Structure::ExactlyReal,
-            "{id}: the structure and the scope table's exactly_real"
-        );
-    }
-}
-
-/// The seed-gen path -- a tensor looked up in the shared registry, its scope
-/// table prepared, its request's extent arithmetic -- constructs no rows and
-/// no row numbers: it works from [`SeedManifest::tensor_registry`] alone.
-/// The counter is thread-local, so the count on this thread moves only when
-/// this thread constructs the rows.
-#[test]
-fn the_seed_gen_path_constructs_no_rows() {
-    let before = crate::seed::manifest::rows_constructions_on_this_thread();
-    let registry = SeedManifest::tensor_registry();
-    assert_eq!(registry.tensors.len(), 121);
-    // `ghf:v_inv`, the tensor the seed-gen smoke run names: lookup, scope
-    // preparation, and the request's extent arithmetic, nothing of rows.
-    let tensor = registry.tensors.get("ghf:v_inv").expect("a tensor");
-    let spec = tensor.scope_spec().expect("the tensor's scope");
-    let request = crate::seed::generator::TensorRequest::new("ghf:v_inv", &tensor.extents, &spec);
-    let total = request.total().expect("the request totals");
-    assert_eq!(total, 220_900, "the reference elements of ghf:v_inv");
-    assert_eq!(
-        crate::seed::manifest::rows_constructions_on_this_thread(),
-        before,
-        "the seed-gen path constructed rows or row numbers"
-    );
-}
-
-/// `corpus_rows` is the one construction of the 70 rows and their derived
-/// numbers, from the shared registry; `SeedManifest::corpus` composes it
-/// with the registry and is built once per process.
-#[test]
-fn corpus_rows_are_the_seventy_rows_and_corpus_builds_once() {
-    let registry = SeedManifest::tensor_registry();
-    let before = crate::seed::manifest::rows_constructions_on_this_thread();
-    let rows = crate::seed::manifest::corpus_rows(registry);
-    assert_eq!(rows.len(), 70);
-    assert_eq!(
-        crate::seed::manifest::rows_constructions_on_this_thread(),
-        before + 1,
-        "corpus_rows did not construct the rows"
-    );
-    // The composed manifest: built once per process -- the second call
-    // returns the same static and constructs no rows on this thread.
-    let first = SeedManifest::corpus();
-    let after_first = crate::seed::manifest::rows_constructions_on_this_thread();
-    let second = SeedManifest::corpus();
-    assert!(
-        std::ptr::eq(first, second),
-        "corpus returns the same manifest"
-    );
-    assert_eq!(
-        crate::seed::manifest::rows_constructions_on_this_thread(),
-        after_first,
-        "a later corpus call constructed the rows again on this thread"
-    );
-}
-
-/// The L2 transformation of a reference plan is the row's own `at` at the
-/// scaled extents -- for an ordinary row and a realized one: the labels, the
-/// per-operand extents (a realized parent's, not a row operand
-/// declaration's) and the numbers all agree, and the equation and name stay
-/// the reference plan's.  A scale whose numbers cannot fit is refused with
-/// the derivation's words, not a panic.
-#[test]
-fn a_transformed_l2_plan_equals_the_row_at_plan() {
-    let manifest = SeedManifest::corpus();
-    let scale = |extent: u64| extent / 2 + 1;
-    for name in [
-        "pbc_r_ri_gdf_hf_corpus/exchange.matrix",
-        "pbc_rccsd_corpus/tau.t1_outer",
-    ] {
-        let (index, row) = manifest
-            .rows
-            .iter()
-            .enumerate()
-            .find(|(_, row)| row.name() == name)
-            .expect("a row of the manifest");
-        let base = &manifest.systems[&row.system];
-        let want = row
-            .at(|domain| base.get(domain).map(|&extent| scale(extent)))
-            .expect("the scaled plan");
-        let reference = manifest.plan(index).expect("the reference plan");
-        let got = reference.with_extents(scale).expect("the transformed plan");
-        assert_eq!(got, want, "{name}");
-        assert_eq!(got.equation, reference.equation, "{name}");
-        assert_ne!(
-            got.numbers.footprint, reference.numbers.footprint,
-            "{name}: the numbers scale with the labels"
-        );
-    }
-
-    // A transformed extent set whose numbers cannot fit 64 bits: refused in
-    // the derivation's own words, like `row.at` refuses it, never a panic.
-    let (index, row) = manifest
-        .rows
-        .iter()
-        .enumerate()
-        .find(|(_, row)| row.name() == "pbc_r_ri_gdf_hf_corpus/exchange.matrix")
-        .expect("a row of the manifest");
-    let reference = manifest.plan(index).expect("the reference plan");
-    let error = reference
-        .with_extents(|_| u64::MAX)
-        .expect_err("the scaled numbers do not fit");
-    let want = row
-        .at(|_| Some(u64::MAX))
-        .expect_err("`at` refuses the same");
-    // The diagnostics are the derivation's own, word for word.
-    assert_eq!(error, want);
 }
