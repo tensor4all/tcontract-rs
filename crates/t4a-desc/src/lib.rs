@@ -11,13 +11,14 @@
 //! - [`gemm`]: a grouped-GEMM job list in NVIDIA's grouped-GEMM model
 //!   (`cublasGemmGroupedBatchedEx`, CUTLASS `GemmGrouped`), validated once
 //!   into a [`gemm::GemmBatch`] together with its groups and strided runs.
-//! - A block-sparse tensor descriptor in cuTENSOR's model
-//!   (tensor4all/cpueinsum-rs#81) will be a sibling module; it is not here
-//!   yet.
+//! - [`block_sparse`]: a block-sparse tensor descriptor in cuTENSOR's model
+//!   (tensor4all/cpueinsum-rs#81), validated once into a
+//!   [`block_sparse::BlockSparseDesc`].
 //!
 //! Like `t4a-cost`, this crate depends on nothing but `std`, so libraries can
 //! share it without depending on each other.
 
+pub mod block_sparse;
 pub mod gemm;
 
 /// The element type of a descriptor's buffers: the set cuBLAS grouped GEMM
