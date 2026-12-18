@@ -1,0 +1,836 @@
+# faer-limit-sweep 0.0.0 shapes=thin threads=1 reps=5 prime_ms=500 arms=default,packed,faer_forced (tcontract execution only, prebuilt plans, preallocated output)
+CHECK f32 thin_m s=1 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.419e-7 rel_packed_faer=2.419e-7 differ_packed_faer=201 rel_default=2.419e-7 rel_packed=8.062e-8 rel_arms=2.419e-7 tol=1e-5
+CHECK f64 thin_m s=1 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=7.508e-16 rel_packed_faer=6.007e-16 differ_packed_faer=245 rel_default=7.508e-16 rel_packed=1.502e-16 rel_arms=6.007e-16 tol=1e-10
+CHECK c32 thin_m s=1 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=3.303e-7 rel_packed_faer=8.806e-7 differ_packed_faer=280 rel_default=3.303e-7 rel_packed=8.804e-7 rel_arms=8.806e-7 tol=1e-5
+CHECK c64 thin_m s=1 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=5.155e-16 rel_packed_faer=1.127e-15 differ_packed_faer=281 rel_default=5.155e-16 rel_packed=1.131e-15 rel_arms=1.127e-15 tol=1e-10
+CHECK f32 thin_n s=1 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.929e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.929e-7 rel_packed=2.929e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_n s=1 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=6.235e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=6.235e-16 rel_packed=6.235e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_n s=1 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=6.381e-7 rel_packed_faer=3.539e-7 differ_packed_faer=277 rel_default=6.381e-7 rel_packed=6.344e-7 rel_arms=3.539e-7 tol=1e-5
+CHECK c64 thin_n s=1 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=1.123e-15 rel_packed_faer=4.662e-16 differ_packed_faer=273 rel_default=1.123e-15 rel_packed=1.032e-15 rel_arms=4.662e-16 tol=1e-10
+CHECK f32 thin_m s=2 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=1.598e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=1.598e-7 rel_packed=1.598e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_m s=2 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.976e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.976e-16 rel_packed=2.976e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_m s=2 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=6.830e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=6.830e-7 rel_packed=6.830e-7 rel_arms=0.000e0 tol=1e-5
+CHECK c64 thin_m s=2 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=1.268e-15 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=1.268e-15 rel_packed=1.268e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 thin_n s=2 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.329e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.329e-7 rel_packed=2.329e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_n s=2 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=4.957e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=4.957e-16 rel_packed=4.957e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_n s=2 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=5.395e-7 rel_packed_faer=1.673e-7 differ_packed_faer=474 rel_default=5.395e-7 rel_packed=5.364e-7 rel_arms=1.673e-7 tol=1e-5
+CHECK c64 thin_n s=2 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=1.620e-15 rel_packed_faer=3.739e-16 differ_packed_faer=476 rel_default=1.620e-15 rel_packed=1.631e-15 rel_arms=3.739e-16 tol=1e-10
+CHECK f32 thin_m s=4 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.181e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.181e-7 rel_packed=2.181e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_m s=4 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=4.062e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=4.062e-16 rel_packed=4.062e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_m s=4 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=5.565e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=5.565e-7 rel_packed=5.565e-7 rel_arms=0.000e0 tol=1e-5
+CHECK c64 thin_m s=4 k=141 long=282 c_mode=absent threads=1 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.131e-15 rel_packed_faer=3.975e-16 differ_packed_faer=930 rel_default=1.085e-15 rel_packed=1.085e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 thin_n s=4 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.661e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.661e-7 rel_packed=2.661e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_n s=4 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=4.957e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=4.957e-16 rel_packed=4.957e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_n s=4 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=5.395e-7 rel_packed_faer=2.342e-7 differ_packed_faer=970 rel_default=5.395e-7 rel_packed=5.364e-7 rel_arms=2.342e-7 tol=1e-5
+CHECK c64 thin_n s=4 k=141 long=282 c_mode=absent threads=1 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.620e-15 rel_packed_faer=3.739e-16 differ_packed_faer=955 rel_default=1.631e-15 rel_packed=1.631e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 thin_m s=6 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=1.806e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=1.806e-7 rel_packed=1.806e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_m s=6 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=4.204e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=4.204e-16 rel_packed=4.204e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_m s=6 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=5.465e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=5.465e-7 rel_packed=5.465e-7 rel_arms=0.000e0 tol=1e-5
+CHECK c64 thin_m s=6 k=141 long=282 c_mode=absent threads=1 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.093e-15 rel_packed_faer=2.908e-16 differ_packed_faer=1477 rel_default=1.067e-15 rel_packed=1.067e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 thin_n s=6 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.661e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.661e-7 rel_packed=2.661e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_n s=6 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=6.196e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=6.196e-16 rel_packed=6.196e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_n s=6 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=6.348e-7 rel_packed_faer=2.342e-7 differ_packed_faer=1447 rel_default=6.348e-7 rel_packed=6.251e-7 rel_arms=2.342e-7 tol=1e-5
+CHECK c64 thin_n s=6 k=141 long=282 c_mode=absent threads=1 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.620e-15 rel_packed_faer=3.739e-16 differ_packed_faer=1449 rel_default=1.631e-15 rel_packed=1.631e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 thin_m s=8 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.278e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.278e-7 rel_packed=2.278e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_m s=8 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=4.244e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=4.244e-16 rel_packed=4.244e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_m s=8 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=7.826e-7 rel_packed_faer=3.234e-7 differ_packed_faer=1647 rel_default=7.826e-7 rel_packed=7.884e-7 rel_arms=3.234e-7 tol=1e-5
+CHECK c64 thin_m s=8 k=141 long=282 c_mode=absent threads=1 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=2.094e-15 rel_packed_faer=5.163e-16 differ_packed_faer=1615 rel_default=1.839e-15 rel_packed=1.839e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 thin_n s=8 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.677e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.677e-7 rel_packed=2.677e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_n s=8 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=7.436e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=7.436e-16 rel_packed=7.436e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_n s=8 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=6.348e-7 rel_packed_faer=2.342e-7 differ_packed_faer=1942 rel_default=6.348e-7 rel_packed=6.251e-7 rel_arms=2.342e-7 tol=1e-5
+CHECK c64 thin_n s=8 k=141 long=282 c_mode=absent threads=1 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.620e-15 rel_packed_faer=4.051e-16 differ_packed_faer=1956 rel_default=1.631e-15 rel_packed=1.631e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 thin_m s=12 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.348e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.348e-7 rel_packed=2.348e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_m s=12 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=5.467e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=5.467e-16 rel_packed=5.467e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_m s=12 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=7.435e-7 rel_packed_faer=1.760e-7 differ_packed_faer=2996 rel_default=7.435e-7 rel_packed=7.323e-7 rel_arms=1.760e-7 tol=1e-5
+CHECK c64 thin_m s=12 k=141 long=282 c_mode=absent threads=1 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.358e-15 rel_packed_faer=3.747e-16 differ_packed_faer=3015 rel_default=1.328e-15 rel_packed=1.328e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 thin_n s=12 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.677e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.677e-7 rel_packed=2.677e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_n s=12 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=7.436e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=7.436e-16 rel_packed=7.436e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_n s=12 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=6.348e-7 rel_packed_faer=2.677e-7 differ_packed_faer=2942 rel_default=6.348e-7 rel_packed=6.251e-7 rel_arms=2.677e-7 tol=1e-5
+CHECK c64 thin_n s=12 k=141 long=282 c_mode=absent threads=1 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.620e-15 rel_packed_faer=4.986e-16 differ_packed_faer=2931 rel_default=1.631e-15 rel_packed=1.631e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 thin_m s=16 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.380e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.380e-7 rel_packed=2.380e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_m s=16 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=4.434e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=4.434e-16 rel_packed=4.434e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_m s=16 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=5.956e-7 rel_packed_faer=2.376e-7 differ_packed_faer=3952 rel_default=5.956e-7 rel_packed=5.947e-7 rel_arms=2.376e-7 tol=1e-5
+CHECK c64 thin_m s=16 k=141 long=282 c_mode=absent threads=1 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.095e-15 rel_packed_faer=3.872e-16 differ_packed_faer=3882 rel_default=1.020e-15 rel_packed=1.020e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 thin_n s=16 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.677e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.677e-7 rel_packed=2.677e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_n s=16 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=7.436e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=7.436e-16 rel_packed=7.436e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_n s=16 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=6.348e-7 rel_packed_faer=2.677e-7 differ_packed_faer=3911 rel_default=6.348e-7 rel_packed=6.251e-7 rel_arms=2.677e-7 tol=1e-5
+CHECK c64 thin_n s=16 k=141 long=282 c_mode=absent threads=1 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.620e-15 rel_packed_faer=4.986e-16 differ_packed_faer=3916 rel_default=1.631e-15 rel_packed=1.631e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 thin_m s=24 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.375e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.375e-7 rel_packed=2.375e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_m s=24 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=4.423e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=4.423e-16 rel_packed=4.423e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_m s=24 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=7.751e-7 rel_packed_faer=2.662e-7 differ_packed_faer=5822 rel_default=7.751e-7 rel_packed=7.745e-7 rel_arms=2.662e-7 tol=1e-5
+CHECK c64 thin_m s=24 k=141 long=282 c_mode=absent threads=1 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.275e-15 rel_packed_faer=4.057e-16 differ_packed_faer=5847 rel_default=1.282e-15 rel_packed=1.282e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 thin_n s=24 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.677e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.677e-7 rel_packed=2.677e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_n s=24 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=7.436e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=7.436e-16 rel_packed=7.436e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_n s=24 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=6.094e-7 rel_packed_faer=3.854e-7 differ_packed_faer=5881 rel_default=6.094e-7 rel_packed=6.000e-7 rel_arms=3.854e-7 tol=1e-5
+CHECK c64 thin_n s=24 k=141 long=282 c_mode=absent threads=1 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.555e-15 rel_packed_faer=6.580e-16 differ_packed_faer=5870 rel_default=1.566e-15 rel_packed=1.566e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 thin_m s=32 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.933e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.933e-7 rel_packed=2.933e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_m s=32 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=5.463e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=5.463e-16 rel_packed=5.463e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_m s=32 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=6.927e-7 rel_packed_faer=1.727e-7 differ_packed_faer=7568 rel_default=6.927e-7 rel_packed=6.921e-7 rel_arms=1.727e-7 tol=1e-5
+CHECK c64 thin_m s=32 k=141 long=282 c_mode=absent threads=1 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.418e-15 rel_packed_faer=4.503e-16 differ_packed_faer=7635 rel_default=1.416e-15 rel_packed=1.416e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 thin_n s=32 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=3.254e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=3.254e-7 rel_packed=3.254e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_n s=32 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=7.272e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=7.272e-16 rel_packed=7.272e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_n s=32 k=141 long=282 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=6.009e-7 rel_packed_faer=3.800e-7 differ_packed_faer=7813 rel_default=6.009e-7 rel_packed=5.916e-7 rel_arms=3.800e-7 tol=1e-5
+CHECK c64 thin_n s=32 k=141 long=282 c_mode=absent threads=1 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.534e-15 rel_packed_faer=6.488e-16 differ_packed_faer=7827 rel_default=1.544e-15 rel_packed=1.544e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 control_square n=64 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.095e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.095e-7 rel_packed=2.095e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 control_square n=64 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=4.335e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=4.335e-16 rel_packed=4.335e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 control_square n=64 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=4.740e-7 rel_packed_faer=2.666e-7 differ_packed_faer=2826 rel_default=4.740e-7 rel_packed=4.740e-7 rel_arms=2.666e-7 tol=1e-5
+CHECK c64 control_square n=64 c_mode=absent threads=1 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=8.866e-16 rel_packed_faer=4.414e-16 differ_packed_faer=2842 rel_default=8.276e-16 rel_packed=8.276e-16 rel_arms=0.000e0 tol=1e-10
+CHECK f32 control_square n=128 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=3.267e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=3.267e-7 rel_packed=3.267e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 control_square n=128 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=6.762e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=6.762e-16 rel_packed=6.762e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 control_square n=128 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=8.846e-7 rel_packed_faer=3.527e-7 differ_packed_faer=13555 rel_default=8.846e-7 rel_packed=8.471e-7 rel_arms=3.527e-7 tol=1e-5
+CHECK c64 control_square n=128 c_mode=absent threads=1 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.577e-15 rel_packed_faer=7.883e-16 differ_packed_faer=13629 rel_default=1.451e-15 rel_packed=1.451e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 control_square n=256 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=5.141e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=5.141e-7 rel_packed=5.141e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 control_square n=256 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=7.661e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=7.661e-16 rel_packed=7.661e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 control_square n=256 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=1.073e-6 rel_packed_faer=4.561e-7 differ_packed_faer=59232 rel_default=1.073e-6 rel_packed=9.893e-7 rel_arms=4.561e-7 tol=1e-5
+CHECK c64 control_square n=256 c_mode=absent threads=1 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.899e-15 rel_packed_faer=9.994e-16 differ_packed_faer=59457 rel_default=1.899e-15 rel_packed=1.899e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 control_mps_site chi=64 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=1.778e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=1.778e-7 rel_packed=1.778e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 control_mps_site chi=64 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=3.313e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=3.313e-16 rel_packed=3.313e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 control_mps_site chi=64 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=7.493e-7 rel_packed_faer=6.627e-8 differ_packed_faer=3332 rel_default=7.493e-7 rel_packed=7.493e-7 rel_arms=6.627e-8 tol=1e-5
+CHECK c64 control_mps_site chi=64 c_mode=absent threads=1 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.627e-15 rel_packed_faer=1.743e-16 differ_packed_faer=3350 rel_default=1.627e-15 rel_packed=1.627e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 control_large_m s=16 k=512 long=2048 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=3.594e-7 rel_packed_faer=3.594e-7 differ_packed_faer=29319 rel_default=3.594e-7 rel_packed=6.289e-7 rel_arms=3.594e-7 tol=1e-5
+CHECK f64 control_large_m s=16 k=512 long=2048 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=6.694e-16 rel_packed_faer=1.506e-15 differ_packed_faer=30051 rel_default=6.694e-16 rel_packed=1.506e-15 rel_arms=1.506e-15 tol=1e-10
+CHECK c32 control_large_m s=16 k=512 long=2048 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=1.504e-6 rel_packed_faer=1.019e-6 differ_packed_faer=32631 rel_default=1.504e-6 rel_packed=1.103e-6 rel_arms=1.019e-6 tol=1e-5
+CHECK c64 control_large_m s=16 k=512 long=2048 c_mode=absent threads=1 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=3.919e-15 rel_packed_faer=2.910e-15 differ_packed_faer=32668 rel_default=2.149e-15 rel_packed=2.149e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 control_large_n s=16 k=512 long=2048 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=6.003e-7 rel_packed_faer=4.802e-7 differ_packed_faer=29054 rel_default=6.003e-7 rel_packed=7.203e-7 rel_arms=4.802e-7 tol=1e-5
+CHECK f64 control_large_n s=16 k=512 long=2048 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=7.827e-16 rel_packed_faer=1.454e-15 differ_packed_faer=29942 rel_default=7.827e-16 rel_packed=1.565e-15 rel_arms=1.454e-15 tol=1e-10
+CHECK c32 control_large_n s=16 k=512 long=2048 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=1.727e-6 rel_packed_faer=1.181e-6 differ_packed_faer=32622 rel_default=1.727e-6 rel_packed=1.088e-6 rel_arms=1.181e-6 tol=1e-5
+CHECK c64 control_large_n s=16 k=512 long=2048 c_mode=absent threads=1 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=3.213e-15 rel_packed_faer=3.671e-15 differ_packed_faer=32674 rel_default=2.212e-15 rel_packed=2.212e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 control_large_m s=32 k=512 long=2048 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=3.926e-7 rel_packed_faer=5.889e-7 differ_packed_faer=57991 rel_default=3.926e-7 rel_packed=5.889e-7 rel_arms=5.889e-7 tol=1e-5
+CHECK f64 control_large_m s=32 k=512 long=2048 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=7.313e-16 rel_packed_faer=1.828e-15 differ_packed_faer=60339 rel_default=7.313e-16 rel_packed=1.828e-15 rel_arms=1.828e-15 tol=1e-10
+CHECK c32 control_large_m s=32 k=512 long=2048 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.064e-6 rel_packed_faer=1.032e-6 differ_packed_faer=65209 rel_default=2.064e-6 rel_packed=1.574e-6 rel_arms=1.032e-6 tol=1e-5
+CHECK c64 control_large_m s=32 k=512 long=2048 c_mode=absent threads=1 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=3.492e-15 rel_packed_faer=4.393e-15 differ_packed_faer=65341 rel_default=2.196e-15 rel_packed=2.196e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 control_large_n s=32 k=512 long=2048 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=5.954e-7 rel_packed_faer=5.358e-7 differ_packed_faer=58718 rel_default=5.954e-7 rel_packed=7.144e-7 rel_arms=5.358e-7 tol=1e-5
+CHECK f64 control_large_n s=32 k=512 long=2048 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=7.763e-16 rel_packed_faer=1.553e-15 differ_packed_faer=60249 rel_default=7.763e-16 rel_packed=1.663e-15 rel_arms=1.553e-15 tol=1e-10
+CHECK c32 control_large_n s=32 k=512 long=2048 c_mode=absent threads=1 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=1.816e-6 rel_packed_faer=1.144e-6 differ_packed_faer=65239 rel_default=1.816e-6 rel_packed=1.428e-6 rel_arms=1.144e-6 tol=1e-5
+CHECK c64 control_large_n s=32 k=512 long=2048 c_mode=absent threads=1 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=3.109e-15 rel_packed_faer=3.552e-15 differ_packed_faer=65331 rel_default=2.490e-15 rel_packed=2.490e-15 rel_arms=0.000e0 tol=1e-10
+class,dtype,params,c_mode,batch,m,n,k,mnk,threads,arm,algorithm,reason,ns
+thin_m,f32,s=1 k=141 long=282,absent,1,1,282,141,39762,1,default,faer,fused,4172.0
+thin_m,f32,s=1 k=141 long=282,absent,1,1,282,141,39762,1,packed,packed,forced,20964.0
+thin_m,f32,s=1 k=141 long=282,absent,1,1,282,141,39762,1,faer_forced,faer,fused,4173.0
+thin_m,f64,s=1 k=141 long=282,absent,1,1,282,141,39762,1,default,faer,fused,7515.0
+thin_m,f64,s=1 k=141 long=282,absent,1,1,282,141,39762,1,packed,packed,forced,27571.0
+thin_m,f64,s=1 k=141 long=282,absent,1,1,282,141,39762,1,faer_forced,faer,fused,7538.0
+thin_m,c32,s=1 k=141 long=282,absent,1,1,282,141,39762,1,default,faer,fused,11428.0
+thin_m,c32,s=1 k=141 long=282,absent,1,1,282,141,39762,1,packed,packed,forced,47828.0
+thin_m,c32,s=1 k=141 long=282,absent,1,1,282,141,39762,1,faer_forced,faer,fused,11445.0
+thin_m,c64,s=1 k=141 long=282,absent,1,1,282,141,39762,1,default,faer,fused,20094.0
+thin_m,c64,s=1 k=141 long=282,absent,1,1,282,141,39762,1,packed,packed,forced,70050.0
+thin_m,c64,s=1 k=141 long=282,absent,1,1,282,141,39762,1,faer_forced,faer,fused,20132.0
+thin_n,f32,s=1 k=141 long=282,absent,1,282,1,141,39762,1,default,faer,fused,4000.0
+thin_n,f32,s=1 k=141 long=282,absent,1,282,1,141,39762,1,packed,packed,forced,15041.0
+thin_n,f32,s=1 k=141 long=282,absent,1,282,1,141,39762,1,faer_forced,faer,fused,3896.0
+thin_n,f64,s=1 k=141 long=282,absent,1,282,1,141,39762,1,default,faer,fused,7137.0
+thin_n,f64,s=1 k=141 long=282,absent,1,282,1,141,39762,1,packed,packed,forced,24192.0
+thin_n,f64,s=1 k=141 long=282,absent,1,282,1,141,39762,1,faer_forced,faer,fused,7202.0
+thin_n,c32,s=1 k=141 long=282,absent,1,282,1,141,39762,1,default,faer,fused,12529.0
+thin_n,c32,s=1 k=141 long=282,absent,1,282,1,141,39762,1,packed,packed,forced,41602.0
+thin_n,c32,s=1 k=141 long=282,absent,1,282,1,141,39762,1,faer_forced,faer,fused,11888.0
+thin_n,c64,s=1 k=141 long=282,absent,1,282,1,141,39762,1,default,faer,fused,20407.0
+thin_n,c64,s=1 k=141 long=282,absent,1,282,1,141,39762,1,packed,packed,forced,85163.0
+thin_n,c64,s=1 k=141 long=282,absent,1,282,1,141,39762,1,faer_forced,faer,fused,20441.0
+thin_m,f32,s=2 k=141 long=282,absent,1,2,282,141,79524,1,default,faer,fused,18378.0
+thin_m,f32,s=2 k=141 long=282,absent,1,2,282,141,79524,1,packed,packed,forced,22702.0
+thin_m,f32,s=2 k=141 long=282,absent,1,2,282,141,79524,1,faer_forced,faer,fused,18237.0
+thin_m,f64,s=2 k=141 long=282,absent,1,2,282,141,79524,1,default,faer,fused,18673.0
+thin_m,f64,s=2 k=141 long=282,absent,1,2,282,141,79524,1,packed,packed,forced,29586.0
+thin_m,f64,s=2 k=141 long=282,absent,1,2,282,141,79524,1,faer_forced,faer,fused,18683.0
+thin_m,c32,s=2 k=141 long=282,absent,1,2,282,141,79524,1,default,faer,fused,37098.0
+thin_m,c32,s=2 k=141 long=282,absent,1,2,282,141,79524,1,packed,packed,forced,49813.0
+thin_m,c32,s=2 k=141 long=282,absent,1,2,282,141,79524,1,faer_forced,faer,fused,37106.0
+thin_m,c64,s=2 k=141 long=282,absent,1,2,282,141,79524,1,default,faer,fused,36948.0
+thin_m,c64,s=2 k=141 long=282,absent,1,2,282,141,79524,1,packed,packed,forced,74420.0
+thin_m,c64,s=2 k=141 long=282,absent,1,2,282,141,79524,1,faer_forced,faer,fused,36974.0
+thin_n,f32,s=2 k=141 long=282,absent,1,282,2,141,79524,1,default,faer,fused,4087.0
+thin_n,f32,s=2 k=141 long=282,absent,1,282,2,141,79524,1,packed,packed,forced,17032.0
+thin_n,f32,s=2 k=141 long=282,absent,1,282,2,141,79524,1,faer_forced,faer,fused,4070.0
+thin_n,f64,s=2 k=141 long=282,absent,1,282,2,141,79524,1,default,faer,fused,7709.0
+thin_n,f64,s=2 k=141 long=282,absent,1,282,2,141,79524,1,packed,packed,forced,25788.0
+thin_n,f64,s=2 k=141 long=282,absent,1,282,2,141,79524,1,faer_forced,faer,fused,7678.0
+thin_n,c32,s=2 k=141 long=282,absent,1,282,2,141,79524,1,default,faer,fused,14069.0
+thin_n,c32,s=2 k=141 long=282,absent,1,282,2,141,79524,1,packed,packed,forced,43393.0
+thin_n,c32,s=2 k=141 long=282,absent,1,282,2,141,79524,1,faer_forced,faer,fused,14242.0
+thin_n,c64,s=2 k=141 long=282,absent,1,282,2,141,79524,1,default,faer,fused,27742.0
+thin_n,c64,s=2 k=141 long=282,absent,1,282,2,141,79524,1,packed,packed,forced,88876.0
+thin_n,c64,s=2 k=141 long=282,absent,1,282,2,141,79524,1,faer_forced,faer,fused,27670.0
+thin_m,f32,s=4 k=141 long=282,absent,1,4,282,141,159048,1,default,faer,fused,18325.0
+thin_m,f32,s=4 k=141 long=282,absent,1,4,282,141,159048,1,packed,packed,forced,23999.0
+thin_m,f32,s=4 k=141 long=282,absent,1,4,282,141,159048,1,faer_forced,faer,fused,18345.0
+thin_m,f64,s=4 k=141 long=282,absent,1,4,282,141,159048,1,default,faer,fused,18589.0
+thin_m,f64,s=4 k=141 long=282,absent,1,4,282,141,159048,1,packed,packed,forced,32613.0
+thin_m,f64,s=4 k=141 long=282,absent,1,4,282,141,159048,1,faer_forced,faer,fused,18446.0
+thin_m,c32,s=4 k=141 long=282,absent,1,4,282,141,159048,1,default,faer,fused,36858.0
+thin_m,c32,s=4 k=141 long=282,absent,1,4,282,141,159048,1,packed,packed,forced,54744.0
+thin_m,c32,s=4 k=141 long=282,absent,1,4,282,141,159048,1,faer_forced,faer,fused,36882.0
+thin_m,c64,s=4 k=141 long=282,absent,1,4,282,141,159048,1,default,packed,above_faer_limit(volume=159048 limit=131072),97991.0
+thin_m,c64,s=4 k=141 long=282,absent,1,4,282,141,159048,1,packed,packed,forced,97899.0
+thin_m,c64,s=4 k=141 long=282,absent,1,4,282,141,159048,1,faer_forced,faer,fused,44660.0
+thin_n,f32,s=4 k=141 long=282,absent,1,282,4,141,159048,1,default,faer,fused,5227.0
+thin_n,f32,s=4 k=141 long=282,absent,1,282,4,141,159048,1,packed,packed,forced,17623.0
+thin_n,f32,s=4 k=141 long=282,absent,1,282,4,141,159048,1,faer_forced,faer,fused,5256.0
+thin_n,f64,s=4 k=141 long=282,absent,1,282,4,141,159048,1,default,faer,fused,10292.0
+thin_n,f64,s=4 k=141 long=282,absent,1,282,4,141,159048,1,packed,packed,forced,29343.0
+thin_n,f64,s=4 k=141 long=282,absent,1,282,4,141,159048,1,faer_forced,faer,fused,10208.0
+thin_n,c32,s=4 k=141 long=282,absent,1,282,4,141,159048,1,default,faer,fused,19315.0
+thin_n,c32,s=4 k=141 long=282,absent,1,282,4,141,159048,1,packed,packed,forced,47877.0
+thin_n,c32,s=4 k=141 long=282,absent,1,282,4,141,159048,1,faer_forced,faer,fused,19299.0
+thin_n,c64,s=4 k=141 long=282,absent,1,282,4,141,159048,1,default,packed,above_faer_limit(volume=159048 limit=131072),98245.0
+thin_n,c64,s=4 k=141 long=282,absent,1,282,4,141,159048,1,packed,packed,forced,97955.0
+thin_n,c64,s=4 k=141 long=282,absent,1,282,4,141,159048,1,faer_forced,faer,fused,38027.0
+thin_m,f32,s=6 k=141 long=282,absent,1,6,282,141,238572,1,default,faer,fused,18357.0
+thin_m,f32,s=6 k=141 long=282,absent,1,6,282,141,238572,1,packed,packed,forced,25321.0
+thin_m,f32,s=6 k=141 long=282,absent,1,6,282,141,238572,1,faer_forced,faer,fused,18330.0
+thin_m,f64,s=6 k=141 long=282,absent,1,6,282,141,238572,1,default,faer,fused,23602.0
+thin_m,f64,s=6 k=141 long=282,absent,1,6,282,141,238572,1,packed,packed,forced,35876.0
+thin_m,f64,s=6 k=141 long=282,absent,1,6,282,141,238572,1,faer_forced,faer,fused,23495.0
+thin_m,c32,s=6 k=141 long=282,absent,1,6,282,141,238572,1,default,faer,fused,45317.0
+thin_m,c32,s=6 k=141 long=282,absent,1,6,282,141,238572,1,packed,packed,forced,76100.0
+thin_m,c32,s=6 k=141 long=282,absent,1,6,282,141,238572,1,faer_forced,faer,fused,46134.0
+thin_m,c64,s=6 k=141 long=282,absent,1,6,282,141,238572,1,default,packed,above_faer_limit(volume=238572 limit=131072),139601.0
+thin_m,c64,s=6 k=141 long=282,absent,1,6,282,141,238572,1,packed,packed,forced,139876.0
+thin_m,c64,s=6 k=141 long=282,absent,1,6,282,141,238572,1,faer_forced,faer,fused,56999.0
+thin_n,f32,s=6 k=141 long=282,absent,1,282,6,141,238572,1,default,faer,fused,9139.0
+thin_n,f32,s=6 k=141 long=282,absent,1,282,6,141,238572,1,packed,packed,forced,19029.0
+thin_n,f32,s=6 k=141 long=282,absent,1,282,6,141,238572,1,faer_forced,faer,fused,9019.0
+thin_n,f64,s=6 k=141 long=282,absent,1,282,6,141,238572,1,default,faer,fused,17799.0
+thin_n,f64,s=6 k=141 long=282,absent,1,282,6,141,238572,1,packed,packed,forced,31596.0
+thin_n,f64,s=6 k=141 long=282,absent,1,282,6,141,238572,1,faer_forced,faer,fused,17712.0
+thin_n,c32,s=6 k=141 long=282,absent,1,282,6,141,238572,1,default,faer,fused,33517.0
+thin_n,c32,s=6 k=141 long=282,absent,1,282,6,141,238572,1,packed,packed,forced,68434.0
+thin_n,c32,s=6 k=141 long=282,absent,1,282,6,141,238572,1,faer_forced,faer,fused,33554.0
+thin_n,c64,s=6 k=141 long=282,absent,1,282,6,141,238572,1,default,packed,above_faer_limit(volume=238572 limit=131072),138019.0
+thin_n,c64,s=6 k=141 long=282,absent,1,282,6,141,238572,1,packed,packed,forced,137827.0
+thin_n,c64,s=6 k=141 long=282,absent,1,282,6,141,238572,1,faer_forced,faer,fused,65190.0
+thin_m,f32,s=8 k=141 long=282,absent,1,8,282,141,318096,1,default,faer,fused,18083.0
+thin_m,f32,s=8 k=141 long=282,absent,1,8,282,141,318096,1,packed,packed,forced,31656.0
+thin_m,f32,s=8 k=141 long=282,absent,1,8,282,141,318096,1,faer_forced,faer,fused,18145.0
+thin_m,f64,s=8 k=141 long=282,absent,1,8,282,141,318096,1,default,faer,fused,23039.0
+thin_m,f64,s=8 k=141 long=282,absent,1,8,282,141,318096,1,packed,packed,forced,45968.0
+thin_m,f64,s=8 k=141 long=282,absent,1,8,282,141,318096,1,faer_forced,faer,fused,23081.0
+thin_m,c32,s=8 k=141 long=282,absent,1,8,282,141,318096,1,default,faer,fused,45082.0
+thin_m,c32,s=8 k=141 long=282,absent,1,8,282,141,318096,1,packed,packed,forced,80990.0
+thin_m,c32,s=8 k=141 long=282,absent,1,8,282,141,318096,1,faer_forced,faer,fused,45868.0
+thin_m,c64,s=8 k=141 long=282,absent,1,8,282,141,318096,1,default,packed,above_faer_limit(volume=318096 limit=131072),139582.0
+thin_m,c64,s=8 k=141 long=282,absent,1,8,282,141,318096,1,packed,packed,forced,140001.0
+thin_m,c64,s=8 k=141 long=282,absent,1,8,282,141,318096,1,faer_forced,faer,fused,93012.0
+thin_n,f32,s=8 k=141 long=282,absent,1,282,8,141,318096,1,default,faer,fused,10265.0
+thin_n,f32,s=8 k=141 long=282,absent,1,282,8,141,318096,1,packed,packed,forced,24484.0
+thin_n,f32,s=8 k=141 long=282,absent,1,282,8,141,318096,1,faer_forced,faer,fused,10274.0
+thin_n,f64,s=8 k=141 long=282,absent,1,282,8,141,318096,1,default,faer,fused,19816.0
+thin_n,f64,s=8 k=141 long=282,absent,1,282,8,141,318096,1,packed,packed,forced,42153.0
+thin_n,f64,s=8 k=141 long=282,absent,1,282,8,141,318096,1,faer_forced,faer,fused,19801.0
+thin_n,c32,s=8 k=141 long=282,absent,1,282,8,141,318096,1,default,faer,fused,38318.0
+thin_n,c32,s=8 k=141 long=282,absent,1,282,8,141,318096,1,packed,packed,forced,72433.0
+thin_n,c32,s=8 k=141 long=282,absent,1,282,8,141,318096,1,faer_forced,faer,fused,38217.0
+thin_n,c64,s=8 k=141 long=282,absent,1,282,8,141,318096,1,default,packed,above_faer_limit(volume=318096 limit=131072),145902.0
+thin_n,c64,s=8 k=141 long=282,absent,1,282,8,141,318096,1,packed,packed,forced,146200.0
+thin_n,c64,s=8 k=141 long=282,absent,1,282,8,141,318096,1,faer_forced,faer,fused,75528.0
+thin_m,f32,s=12 k=141 long=282,absent,1,12,282,141,477144,1,default,faer,fused,23171.0
+thin_m,f32,s=12 k=141 long=282,absent,1,12,282,141,477144,1,packed,packed,forced,34583.0
+thin_m,f32,s=12 k=141 long=282,absent,1,12,282,141,477144,1,faer_forced,faer,fused,23147.0
+thin_m,f64,s=12 k=141 long=282,absent,1,12,282,141,477144,1,default,faer,fused,28981.0
+thin_m,f64,s=12 k=141 long=282,absent,1,12,282,141,477144,1,packed,packed,forced,61550.0
+thin_m,f64,s=12 k=141 long=282,absent,1,12,282,141,477144,1,faer_forced,faer,fused,28941.0
+thin_m,c32,s=12 k=141 long=282,absent,1,12,282,141,477144,1,default,faer,fused,56713.0
+thin_m,c32,s=12 k=141 long=282,absent,1,12,282,141,477144,1,packed,packed,forced,124260.0
+thin_m,c32,s=12 k=141 long=282,absent,1,12,282,141,477144,1,faer_forced,faer,fused,56778.0
+thin_m,c64,s=12 k=141 long=282,absent,1,12,282,141,477144,1,default,packed,above_faer_limit(volume=477144 limit=131072),180846.0
+thin_m,c64,s=12 k=141 long=282,absent,1,12,282,141,477144,1,packed,packed,forced,180809.0
+thin_m,c64,s=12 k=141 long=282,absent,1,12,282,141,477144,1,faer_forced,faer,fused,113236.0
+thin_n,f32,s=12 k=141 long=282,absent,1,282,12,141,477144,1,default,faer,fused,15497.0
+thin_n,f32,s=12 k=141 long=282,absent,1,282,12,141,477144,1,packed,packed,forced,27341.0
+thin_n,f32,s=12 k=141 long=282,absent,1,282,12,141,477144,1,faer_forced,faer,fused,15485.0
+thin_n,f64,s=12 k=141 long=282,absent,1,282,12,141,477144,1,default,faer,fused,29613.0
+thin_n,f64,s=12 k=141 long=282,absent,1,282,12,141,477144,1,packed,packed,forced,47895.0
+thin_n,f64,s=12 k=141 long=282,absent,1,282,12,141,477144,1,faer_forced,faer,fused,29630.0
+thin_n,c32,s=12 k=141 long=282,absent,1,282,12,141,477144,1,default,faer,fused,57293.0
+thin_n,c32,s=12 k=141 long=282,absent,1,282,12,141,477144,1,packed,packed,forced,98008.0
+thin_n,c32,s=12 k=141 long=282,absent,1,282,12,141,477144,1,faer_forced,faer,fused,57221.0
+thin_n,c64,s=12 k=141 long=282,absent,1,282,12,141,477144,1,default,packed,above_faer_limit(volume=477144 limit=131072),193617.0
+thin_n,c64,s=12 k=141 long=282,absent,1,282,12,141,477144,1,packed,packed,forced,193316.0
+thin_n,c64,s=12 k=141 long=282,absent,1,282,12,141,477144,1,faer_forced,faer,fused,113269.0
+thin_m,f32,s=16 k=141 long=282,absent,1,16,282,141,636192,1,default,faer,fused,23001.0
+thin_m,f32,s=16 k=141 long=282,absent,1,16,282,141,636192,1,packed,packed,forced,44768.0
+thin_m,f32,s=16 k=141 long=282,absent,1,16,282,141,636192,1,faer_forced,faer,fused,23042.0
+thin_m,f64,s=16 k=141 long=282,absent,1,16,282,141,636192,1,default,faer,fused,46711.0
+thin_m,f64,s=16 k=141 long=282,absent,1,16,282,141,636192,1,packed,packed,forced,66795.0
+thin_m,f64,s=16 k=141 long=282,absent,1,16,282,141,636192,1,faer_forced,faer,fused,47142.0
+thin_m,c32,s=16 k=141 long=282,absent,1,16,282,141,636192,1,default,faer,fused,93208.0
+thin_m,c32,s=16 k=141 long=282,absent,1,16,282,141,636192,1,packed,packed,forced,124354.0
+thin_m,c32,s=16 k=141 long=282,absent,1,16,282,141,636192,1,faer_forced,faer,fused,93172.0
+thin_m,c64,s=16 k=141 long=282,absent,1,16,282,141,636192,1,default,packed,above_faer_limit(volume=636192 limit=131072),223023.0
+thin_m,c64,s=16 k=141 long=282,absent,1,16,282,141,636192,1,packed,packed,forced,224210.0
+thin_m,c64,s=16 k=141 long=282,absent,1,16,282,141,636192,1,faer_forced,faer,fused,157715.0
+thin_n,f32,s=16 k=141 long=282,absent,1,282,16,141,636192,1,default,faer,fused,20708.0
+thin_n,f32,s=16 k=141 long=282,absent,1,282,16,141,636192,1,packed,packed,forced,34452.0
+thin_n,f32,s=16 k=141 long=282,absent,1,282,16,141,636192,1,faer_forced,faer,fused,20722.0
+thin_n,f64,s=16 k=141 long=282,absent,1,282,16,141,636192,1,default,faer,fused,40800.0
+thin_n,f64,s=16 k=141 long=282,absent,1,282,16,141,636192,1,packed,packed,forced,59884.0
+thin_n,f64,s=16 k=141 long=282,absent,1,282,16,141,636192,1,faer_forced,faer,fused,40647.0
+thin_n,c32,s=16 k=141 long=282,absent,1,282,16,141,636192,1,default,faer,fused,76166.0
+thin_n,c32,s=16 k=141 long=282,absent,1,282,16,141,636192,1,packed,packed,forced,121493.0
+thin_n,c32,s=16 k=141 long=282,absent,1,282,16,141,636192,1,faer_forced,faer,fused,76042.0
+thin_n,c64,s=16 k=141 long=282,absent,1,282,16,141,636192,1,default,packed,above_faer_limit(volume=636192 limit=131072),241466.0
+thin_n,c64,s=16 k=141 long=282,absent,1,282,16,141,636192,1,packed,packed,forced,242085.0
+thin_n,c64,s=16 k=141 long=282,absent,1,282,16,141,636192,1,faer_forced,faer,fused,152118.0
+thin_m,f32,s=24 k=141 long=282,absent,1,24,282,141,954288,1,default,faer,fused,28848.0
+thin_m,f32,s=24 k=141 long=282,absent,1,24,282,141,954288,1,packed,packed,forced,58892.0
+thin_m,f32,s=24 k=141 long=282,absent,1,24,282,141,954288,1,faer_forced,faer,fused,28977.0
+thin_m,f64,s=24 k=141 long=282,absent,1,24,282,141,954288,1,default,faer,fused,57645.0
+thin_m,f64,s=24 k=141 long=282,absent,1,24,282,141,954288,1,packed,packed,forced,86779.0
+thin_m,f64,s=24 k=141 long=282,absent,1,24,282,141,954288,1,faer_forced,faer,fused,57764.0
+thin_m,c32,s=24 k=141 long=282,absent,1,24,282,141,954288,1,default,faer,fused,113072.0
+thin_m,c32,s=24 k=141 long=282,absent,1,24,282,141,954288,1,packed,packed,forced,166460.0
+thin_m,c32,s=24 k=141 long=282,absent,1,24,282,141,954288,1,faer_forced,faer,fused,113088.0
+thin_m,c64,s=24 k=141 long=282,absent,1,24,282,141,954288,1,default,packed,above_faer_limit(volume=954288 limit=131072),311354.0
+thin_m,c64,s=24 k=141 long=282,absent,1,24,282,141,954288,1,packed,packed,forced,306379.0
+thin_m,c64,s=24 k=141 long=282,absent,1,24,282,141,954288,1,faer_forced,faer,fused,226745.0
+thin_n,f32,s=24 k=141 long=282,absent,1,282,24,141,954288,1,default,faer,fused,30482.0
+thin_n,f32,s=24 k=141 long=282,absent,1,282,24,141,954288,1,packed,packed,forced,43573.0
+thin_n,f32,s=24 k=141 long=282,absent,1,282,24,141,954288,1,faer_forced,faer,fused,30409.0
+thin_n,f64,s=24 k=141 long=282,absent,1,282,24,141,954288,1,default,faer,fused,60048.0
+thin_n,f64,s=24 k=141 long=282,absent,1,282,24,141,954288,1,packed,packed,forced,78661.0
+thin_n,f64,s=24 k=141 long=282,absent,1,282,24,141,954288,1,faer_forced,faer,fused,60034.0
+thin_n,c32,s=24 k=141 long=282,absent,1,282,24,141,954288,1,default,faer,fused,113816.0
+thin_n,c32,s=24 k=141 long=282,absent,1,282,24,141,954288,1,packed,packed,forced,156488.0
+thin_n,c32,s=24 k=141 long=282,absent,1,282,24,141,954288,1,faer_forced,faer,fused,113863.0
+thin_n,c64,s=24 k=141 long=282,absent,1,282,24,141,954288,1,default,packed,above_faer_limit(volume=954288 limit=131072),305539.0
+thin_n,c64,s=24 k=141 long=282,absent,1,282,24,141,954288,1,packed,packed,forced,307161.0
+thin_n,c64,s=24 k=141 long=282,absent,1,282,24,141,954288,1,faer_forced,faer,fused,228691.0
+thin_m,f32,s=32 k=141 long=282,absent,1,32,282,141,1272384,1,default,faer,fused,46450.0
+thin_m,f32,s=32 k=141 long=282,absent,1,32,282,141,1272384,1,packed,packed,forced,65459.0
+thin_m,f32,s=32 k=141 long=282,absent,1,32,282,141,1272384,1,faer_forced,faer,fused,46368.0
+thin_m,f64,s=32 k=141 long=282,absent,1,32,282,141,1272384,1,default,faer,fused,79164.0
+thin_m,f64,s=32 k=141 long=282,absent,1,32,282,141,1272384,1,packed,packed,forced,107236.0
+thin_m,f64,s=32 k=141 long=282,absent,1,32,282,141,1272384,1,faer_forced,faer,fused,79060.0
+thin_m,c32,s=32 k=141 long=282,absent,1,32,282,141,1272384,1,default,faer,fused,157041.0
+thin_m,c32,s=32 k=141 long=282,absent,1,32,282,141,1272384,1,packed,packed,forced,205904.0
+thin_m,c32,s=32 k=141 long=282,absent,1,32,282,141,1272384,1,faer_forced,faer,fused,157166.0
+thin_m,c64,s=32 k=141 long=282,absent,1,32,282,141,1272384,1,default,packed,above_faer_limit(volume=1272384 limit=131072),396527.0
+thin_m,c64,s=32 k=141 long=282,absent,1,32,282,141,1272384,1,packed,packed,forced,396112.0
+thin_m,c64,s=32 k=141 long=282,absent,1,32,282,141,1272384,1,faer_forced,faer,fused,318781.0
+thin_n,f32,s=32 k=141 long=282,absent,1,282,32,141,1272384,1,default,faer,fused,40139.0
+thin_n,f32,s=32 k=141 long=282,absent,1,282,32,141,1272384,1,packed,packed,forced,56903.0
+thin_n,f32,s=32 k=141 long=282,absent,1,282,32,141,1272384,1,faer_forced,faer,fused,40034.0
+thin_n,f64,s=32 k=141 long=282,absent,1,282,32,141,1272384,1,default,faer,fused,79397.0
+thin_n,f64,s=32 k=141 long=282,absent,1,282,32,141,1272384,1,packed,packed,forced,104926.0
+thin_n,f64,s=32 k=141 long=282,absent,1,282,32,141,1272384,1,faer_forced,faer,fused,79209.0
+thin_n,c32,s=32 k=141 long=282,absent,1,282,32,141,1272384,1,default,faer,fused,151426.0
+thin_n,c32,s=32 k=141 long=282,absent,1,282,32,141,1272384,1,packed,packed,forced,203961.0
+thin_n,c32,s=32 k=141 long=282,absent,1,282,32,141,1272384,1,faer_forced,faer,fused,151487.0
+thin_n,c64,s=32 k=141 long=282,absent,1,282,32,141,1272384,1,default,packed,above_faer_limit(volume=1272384 limit=131072),402546.0
+thin_n,c64,s=32 k=141 long=282,absent,1,282,32,141,1272384,1,packed,packed,forced,654221.0
+thin_n,c64,s=32 k=141 long=282,absent,1,282,32,141,1272384,1,faer_forced,faer,fused,303899.0
+control_square,f32,n=64,absent,1,64,64,64,262144,1,default,faer,fused,8824.0
+control_square,f32,n=64,absent,1,64,64,64,262144,1,packed,packed,forced,14089.0
+control_square,f32,n=64,absent,1,64,64,64,262144,1,faer_forced,faer,fused,8866.0
+control_square,f64,n=64,absent,1,64,64,64,262144,1,default,faer,fused,17321.0
+control_square,f64,n=64,absent,1,64,64,64,262144,1,packed,packed,forced,23413.0
+control_square,f64,n=64,absent,1,64,64,64,262144,1,faer_forced,faer,fused,17280.0
+control_square,c32,n=64,absent,1,64,64,64,262144,1,default,faer,fused,33891.0
+control_square,c32,n=64,absent,1,64,64,64,262144,1,packed,packed,forced,44177.0
+control_square,c32,n=64,absent,1,64,64,64,262144,1,faer_forced,faer,fused,33890.0
+control_square,c64,n=64,absent,1,64,64,64,262144,1,default,packed,above_faer_limit(volume=262144 limit=131072),84937.0
+control_square,c64,n=64,absent,1,64,64,64,262144,1,packed,packed,forced,85113.0
+control_square,c64,n=64,absent,1,64,64,64,262144,1,faer_forced,faer,fused,64794.0
+control_square,f32,n=128,absent,1,128,128,128,2097152,1,default,faer,fused,67116.0
+control_square,f32,n=128,absent,1,128,128,128,2097152,1,packed,packed,forced,80684.0
+control_square,f32,n=128,absent,1,128,128,128,2097152,1,faer_forced,faer,fused,67225.0
+control_square,f64,n=128,absent,1,128,128,128,2097152,1,default,faer,fused,127479.0
+control_square,f64,n=128,absent,1,128,128,128,2097152,1,packed,packed,forced,154237.0
+control_square,f64,n=128,absent,1,128,128,128,2097152,1,faer_forced,faer,fused,127483.0
+control_square,c32,n=128,absent,1,128,128,128,2097152,1,default,faer,fused,250107.0
+control_square,c32,n=128,absent,1,128,128,128,2097152,1,packed,packed,forced,297618.0
+control_square,c32,n=128,absent,1,128,128,128,2097152,1,faer_forced,faer,fused,250022.0
+control_square,c64,n=128,absent,1,128,128,128,2097152,1,default,packed,above_faer_limit(volume=2097152 limit=131072),590333.0
+control_square,c64,n=128,absent,1,128,128,128,2097152,1,packed,packed,forced,604708.0
+control_square,c64,n=128,absent,1,128,128,128,2097152,1,faer_forced,faer,fused,502545.0
+control_square,f32,n=256,absent,1,256,256,256,16777216,1,default,faer,fused,501266.0
+control_square,f32,n=256,absent,1,256,256,256,16777216,1,packed,packed,forced,566964.0
+control_square,f32,n=256,absent,1,256,256,256,16777216,1,faer_forced,faer,fused,501499.0
+control_square,f64,n=256,absent,1,256,256,256,16777216,1,default,faer,fused,1022292.0
+control_square,f64,n=256,absent,1,256,256,256,16777216,1,packed,packed,forced,1096780.0
+control_square,f64,n=256,absent,1,256,256,256,16777216,1,faer_forced,faer,fused,1023420.0
+control_square,c32,n=256,absent,1,256,256,256,16777216,1,default,faer,fused,1983914.0
+control_square,c32,n=256,absent,1,256,256,256,16777216,1,packed,packed,forced,2267844.0
+control_square,c32,n=256,absent,1,256,256,256,16777216,1,faer_forced,faer,fused,1981440.0
+control_square,c64,n=256,absent,1,256,256,256,16777216,1,default,packed,above_faer_limit(volume=16777216 limit=131072),4498579.0
+control_square,c64,n=256,absent,1,256,256,256,16777216,1,packed,packed,forced,4505386.0
+control_square,c64,n=256,absent,1,256,256,256,16777216,1,faer_forced,faer,fused,3942831.0
+control_mps_site,f32,chi=64,absent,1,64,64,128,524288,1,default,faer,fused,18073.0
+control_mps_site,f32,chi=64,absent,1,64,64,128,524288,1,packed,packed,forced,26180.0
+control_mps_site,f32,chi=64,absent,1,64,64,128,524288,1,faer_forced,faer,fused,18166.0
+control_mps_site,f64,chi=64,absent,1,64,64,128,524288,1,default,faer,fused,37266.0
+control_mps_site,f64,chi=64,absent,1,64,64,128,524288,1,packed,packed,forced,44375.0
+control_mps_site,f64,chi=64,absent,1,64,64,128,524288,1,faer_forced,faer,fused,37348.0
+control_mps_site,c32,chi=64,absent,1,64,64,128,524288,1,default,faer,fused,69550.0
+control_mps_site,c32,chi=64,absent,1,64,64,128,524288,1,packed,packed,forced,84167.0
+control_mps_site,c32,chi=64,absent,1,64,64,128,524288,1,faer_forced,faer,fused,69499.0
+control_mps_site,c64,chi=64,absent,1,64,64,128,524288,1,default,packed,above_faer_limit(volume=524288 limit=131072),157436.0
+control_mps_site,c64,chi=64,absent,1,64,64,128,524288,1,packed,packed,forced,155141.0
+control_mps_site,c64,chi=64,absent,1,64,64,128,524288,1,faer_forced,faer,fused,132972.0
+control_large_m,f32,s=16 k=512 long=2048,absent,1,16,2048,512,16777216,1,default,faer,fused,598703.0
+control_large_m,f32,s=16 k=512 long=2048,absent,1,16,2048,512,16777216,1,packed,packed,forced,1185322.0
+control_large_m,f32,s=16 k=512 long=2048,absent,1,16,2048,512,16777216,1,faer_forced,faer,fused,598439.0
+control_large_m,f64,s=16 k=512 long=2048,absent,1,16,2048,512,16777216,1,default,faer,fused,1262426.0
+control_large_m,f64,s=16 k=512 long=2048,absent,1,16,2048,512,16777216,1,packed,packed,forced,1856728.0
+control_large_m,f64,s=16 k=512 long=2048,absent,1,16,2048,512,16777216,1,faer_forced,faer,fused,1262848.0
+control_large_m,c32,s=16 k=512 long=2048,absent,1,16,2048,512,16777216,1,default,faer,fused,2456380.0
+control_large_m,c32,s=16 k=512 long=2048,absent,1,16,2048,512,16777216,1,packed,packed,forced,3407559.0
+control_large_m,c32,s=16 k=512 long=2048,absent,1,16,2048,512,16777216,1,faer_forced,faer,fused,2455031.0
+control_large_m,c64,s=16 k=512 long=2048,absent,1,16,2048,512,16777216,1,default,packed,above_faer_limit(volume=16777216 limit=131072),6167556.0
+control_large_m,c64,s=16 k=512 long=2048,absent,1,16,2048,512,16777216,1,packed,packed,forced,6163233.0
+control_large_m,c64,s=16 k=512 long=2048,absent,1,16,2048,512,16777216,1,faer_forced,faer,fused,4117204.0
+control_large_n,f32,s=16 k=512 long=2048,absent,1,2048,16,512,16777216,1,default,faer,fused,871154.0
+control_large_n,f32,s=16 k=512 long=2048,absent,1,2048,16,512,16777216,1,packed,packed,forced,915887.0
+control_large_n,f32,s=16 k=512 long=2048,absent,1,2048,16,512,16777216,1,faer_forced,faer,fused,875119.0
+control_large_n,f64,s=16 k=512 long=2048,absent,1,2048,16,512,16777216,1,default,faer,fused,1868088.0
+control_large_n,f64,s=16 k=512 long=2048,absent,1,2048,16,512,16777216,1,packed,packed,forced,1993516.0
+control_large_n,f64,s=16 k=512 long=2048,absent,1,2048,16,512,16777216,1,faer_forced,faer,fused,1870673.0
+control_large_n,c32,s=16 k=512 long=2048,absent,1,2048,16,512,16777216,1,default,faer,fused,2614963.0
+control_large_n,c32,s=16 k=512 long=2048,absent,1,2048,16,512,16777216,1,packed,packed,forced,3454117.0
+control_large_n,c32,s=16 k=512 long=2048,absent,1,2048,16,512,16777216,1,faer_forced,faer,fused,2616096.0
+control_large_n,c64,s=16 k=512 long=2048,absent,1,2048,16,512,16777216,1,default,packed,above_faer_limit(volume=16777216 limit=131072),6594370.0
+control_large_n,c64,s=16 k=512 long=2048,absent,1,2048,16,512,16777216,1,packed,packed,forced,6604094.0
+control_large_n,c64,s=16 k=512 long=2048,absent,1,2048,16,512,16777216,1,faer_forced,faer,fused,5433172.0
+control_large_m,f32,s=32 k=512 long=2048,absent,1,32,2048,512,33554432,1,default,faer,fused,1230701.0
+control_large_m,f32,s=32 k=512 long=2048,absent,1,32,2048,512,33554432,1,packed,packed,forced,1698758.0
+control_large_m,f32,s=32 k=512 long=2048,absent,1,32,2048,512,33554432,1,faer_forced,faer,fused,1230368.0
+control_large_m,f64,s=32 k=512 long=2048,absent,1,32,2048,512,33554432,1,default,faer,fused,1996169.0
+control_large_m,f64,s=32 k=512 long=2048,absent,1,32,2048,512,33554432,1,packed,packed,forced,2892655.0
+control_large_m,f64,s=32 k=512 long=2048,absent,1,32,2048,512,33554432,1,faer_forced,faer,fused,1997404.0
+control_large_m,c32,s=32 k=512 long=2048,absent,1,32,2048,512,33554432,1,default,faer,fused,4111007.0
+control_large_m,c32,s=32 k=512 long=2048,absent,1,32,2048,512,33554432,1,packed,packed,forced,5651013.0
+control_large_m,c32,s=32 k=512 long=2048,absent,1,32,2048,512,33554432,1,faer_forced,faer,fused,4108798.0
+control_large_m,c64,s=32 k=512 long=2048,absent,1,32,2048,512,33554432,1,default,packed,above_faer_limit(volume=33554432 limit=131072),10543047.0
+control_large_m,c64,s=32 k=512 long=2048,absent,1,32,2048,512,33554432,1,packed,packed,forced,10516800.0
+control_large_m,c64,s=32 k=512 long=2048,absent,1,32,2048,512,33554432,1,faer_forced,faer,fused,8315291.0
+control_large_n,f32,s=32 k=512 long=2048,absent,1,2048,32,512,33554432,1,default,faer,fused,1374661.0
+control_large_n,f32,s=32 k=512 long=2048,absent,1,2048,32,512,33554432,1,packed,packed,forced,1462815.0
+control_large_n,f32,s=32 k=512 long=2048,absent,1,2048,32,512,33554432,1,faer_forced,faer,fused,1372819.0
+control_large_n,f64,s=32 k=512 long=2048,absent,1,2048,32,512,33554432,1,default,faer,fused,3010205.0
+control_large_n,f64,s=32 k=512 long=2048,absent,1,2048,32,512,33554432,1,packed,packed,forced,3038688.0
+control_large_n,f64,s=32 k=512 long=2048,absent,1,2048,32,512,33554432,1,faer_forced,faer,fused,3005996.0
+control_large_n,c32,s=32 k=512 long=2048,absent,1,2048,32,512,33554432,1,default,faer,fused,4606207.0
+control_large_n,c32,s=32 k=512 long=2048,absent,1,2048,32,512,33554432,1,packed,packed,forced,5565688.0
+control_large_n,c32,s=32 k=512 long=2048,absent,1,2048,32,512,33554432,1,faer_forced,faer,fused,4600910.0
+control_large_n,c64,s=32 k=512 long=2048,absent,1,2048,32,512,33554432,1,default,packed,above_faer_limit(volume=33554432 limit=131072),10679570.0
+control_large_n,c64,s=32 k=512 long=2048,absent,1,2048,32,512,33554432,1,packed,packed,forced,10680006.0
+control_large_n,c64,s=32 k=512 long=2048,absent,1,2048,32,512,33554432,1,faer_forced,faer,fused,9439000.0
+# faer-limit-sweep 0.0.0 shapes=thin threads=4 reps=5 prime_ms=500 arms=default,packed,faer_forced (tcontract execution only, prebuilt plans, preallocated output)
+CHECK f32 thin_m s=1 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.419e-7 rel_packed_faer=2.419e-7 differ_packed_faer=201 rel_default=2.419e-7 rel_packed=8.062e-8 rel_arms=2.419e-7 tol=1e-5
+CHECK f64 thin_m s=1 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=7.508e-16 rel_packed_faer=6.007e-16 differ_packed_faer=245 rel_default=7.508e-16 rel_packed=1.502e-16 rel_arms=6.007e-16 tol=1e-10
+CHECK c32 thin_m s=1 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=3.303e-7 rel_packed_faer=8.806e-7 differ_packed_faer=280 rel_default=3.303e-7 rel_packed=8.804e-7 rel_arms=8.806e-7 tol=1e-5
+CHECK c64 thin_m s=1 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=5.155e-16 rel_packed_faer=1.127e-15 differ_packed_faer=281 rel_default=5.155e-16 rel_packed=1.131e-15 rel_arms=1.127e-15 tol=1e-10
+CHECK f32 thin_n s=1 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.929e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.929e-7 rel_packed=2.929e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_n s=1 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=6.235e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=6.235e-16 rel_packed=6.235e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_n s=1 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=4.131e-7 rel_packed_faer=5.540e-7 differ_packed_faer=280 rel_default=4.131e-7 rel_packed=6.344e-7 rel_arms=5.540e-7 tol=1e-5
+CHECK c64 thin_n s=1 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=1.038e-15 rel_packed_faer=8.852e-16 differ_packed_faer=281 rel_default=1.038e-15 rel_packed=1.032e-15 rel_arms=8.852e-16 tol=1e-10
+CHECK f32 thin_m s=2 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=1.598e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=1.598e-7 rel_packed=1.598e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_m s=2 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.976e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.976e-16 rel_packed=2.976e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_m s=2 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=6.830e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=6.830e-7 rel_packed=6.830e-7 rel_arms=0.000e0 tol=1e-5
+CHECK c64 thin_m s=2 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=1.268e-15 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=1.268e-15 rel_packed=1.268e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 thin_n s=2 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.329e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.329e-7 rel_packed=2.329e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_n s=2 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=4.957e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=4.957e-16 rel_packed=4.957e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_n s=2 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=5.395e-7 rel_packed_faer=1.673e-7 differ_packed_faer=474 rel_default=5.395e-7 rel_packed=5.364e-7 rel_arms=1.673e-7 tol=1e-5
+CHECK c64 thin_n s=2 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=1.620e-15 rel_packed_faer=3.739e-16 differ_packed_faer=476 rel_default=1.620e-15 rel_packed=1.631e-15 rel_arms=3.739e-16 tol=1e-10
+CHECK f32 thin_m s=4 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.181e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.181e-7 rel_packed=2.181e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_m s=4 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=4.062e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=4.062e-16 rel_packed=4.062e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_m s=4 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=5.565e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=5.565e-7 rel_packed=5.565e-7 rel_arms=0.000e0 tol=1e-5
+CHECK c64 thin_m s=4 k=141 long=282 c_mode=absent threads=4 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.131e-15 rel_packed_faer=3.975e-16 differ_packed_faer=930 rel_default=1.085e-15 rel_packed=1.085e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 thin_n s=4 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.661e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.661e-7 rel_packed=2.661e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_n s=4 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=4.957e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=4.957e-16 rel_packed=4.957e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_n s=4 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=5.395e-7 rel_packed_faer=2.342e-7 differ_packed_faer=970 rel_default=5.395e-7 rel_packed=5.364e-7 rel_arms=2.342e-7 tol=1e-5
+CHECK c64 thin_n s=4 k=141 long=282 c_mode=absent threads=4 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.620e-15 rel_packed_faer=3.739e-16 differ_packed_faer=955 rel_default=1.631e-15 rel_packed=1.631e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 thin_m s=6 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=1.806e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=1.806e-7 rel_packed=1.806e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_m s=6 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=4.204e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=4.204e-16 rel_packed=4.204e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_m s=6 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=5.465e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=5.465e-7 rel_packed=5.465e-7 rel_arms=0.000e0 tol=1e-5
+CHECK c64 thin_m s=6 k=141 long=282 c_mode=absent threads=4 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.093e-15 rel_packed_faer=2.908e-16 differ_packed_faer=1477 rel_default=1.067e-15 rel_packed=1.067e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 thin_n s=6 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.661e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.661e-7 rel_packed=2.661e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_n s=6 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=6.196e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=6.196e-16 rel_packed=6.196e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_n s=6 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=6.348e-7 rel_packed_faer=2.342e-7 differ_packed_faer=1447 rel_default=6.348e-7 rel_packed=6.251e-7 rel_arms=2.342e-7 tol=1e-5
+CHECK c64 thin_n s=6 k=141 long=282 c_mode=absent threads=4 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.620e-15 rel_packed_faer=3.739e-16 differ_packed_faer=1449 rel_default=1.631e-15 rel_packed=1.631e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 thin_m s=8 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.278e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.278e-7 rel_packed=2.278e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_m s=8 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=4.244e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=4.244e-16 rel_packed=4.244e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_m s=8 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=7.826e-7 rel_packed_faer=3.234e-7 differ_packed_faer=1647 rel_default=7.826e-7 rel_packed=7.884e-7 rel_arms=3.234e-7 tol=1e-5
+CHECK c64 thin_m s=8 k=141 long=282 c_mode=absent threads=4 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=2.094e-15 rel_packed_faer=5.163e-16 differ_packed_faer=1615 rel_default=1.839e-15 rel_packed=1.839e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 thin_n s=8 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.677e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.677e-7 rel_packed=2.677e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_n s=8 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=7.436e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=7.436e-16 rel_packed=7.436e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_n s=8 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=6.348e-7 rel_packed_faer=2.342e-7 differ_packed_faer=1942 rel_default=6.348e-7 rel_packed=6.251e-7 rel_arms=2.342e-7 tol=1e-5
+CHECK c64 thin_n s=8 k=141 long=282 c_mode=absent threads=4 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.620e-15 rel_packed_faer=4.051e-16 differ_packed_faer=1956 rel_default=1.631e-15 rel_packed=1.631e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 thin_m s=12 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.348e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.348e-7 rel_packed=2.348e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_m s=12 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=5.467e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=5.467e-16 rel_packed=5.467e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_m s=12 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=7.435e-7 rel_packed_faer=1.760e-7 differ_packed_faer=2996 rel_default=7.435e-7 rel_packed=7.323e-7 rel_arms=1.760e-7 tol=1e-5
+CHECK c64 thin_m s=12 k=141 long=282 c_mode=absent threads=4 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.358e-15 rel_packed_faer=3.747e-16 differ_packed_faer=3015 rel_default=1.328e-15 rel_packed=1.328e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 thin_n s=12 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.677e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.677e-7 rel_packed=2.677e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_n s=12 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=7.436e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=7.436e-16 rel_packed=7.436e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_n s=12 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=6.348e-7 rel_packed_faer=2.677e-7 differ_packed_faer=2942 rel_default=6.348e-7 rel_packed=6.251e-7 rel_arms=2.677e-7 tol=1e-5
+CHECK c64 thin_n s=12 k=141 long=282 c_mode=absent threads=4 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.620e-15 rel_packed_faer=4.986e-16 differ_packed_faer=2931 rel_default=1.631e-15 rel_packed=1.631e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 thin_m s=16 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.380e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.380e-7 rel_packed=2.380e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_m s=16 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=4.434e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=4.434e-16 rel_packed=4.434e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_m s=16 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=5.956e-7 rel_packed_faer=2.376e-7 differ_packed_faer=3952 rel_default=5.956e-7 rel_packed=5.947e-7 rel_arms=2.376e-7 tol=1e-5
+CHECK c64 thin_m s=16 k=141 long=282 c_mode=absent threads=4 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.095e-15 rel_packed_faer=3.872e-16 differ_packed_faer=3882 rel_default=1.020e-15 rel_packed=1.020e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 thin_n s=16 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.677e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.677e-7 rel_packed=2.677e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_n s=16 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=7.436e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=7.436e-16 rel_packed=7.436e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_n s=16 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=6.348e-7 rel_packed_faer=2.677e-7 differ_packed_faer=3911 rel_default=6.348e-7 rel_packed=6.251e-7 rel_arms=2.677e-7 tol=1e-5
+CHECK c64 thin_n s=16 k=141 long=282 c_mode=absent threads=4 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.620e-15 rel_packed_faer=4.986e-16 differ_packed_faer=3916 rel_default=1.631e-15 rel_packed=1.631e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 thin_m s=24 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.375e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.375e-7 rel_packed=2.375e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_m s=24 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=4.423e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=4.423e-16 rel_packed=4.423e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_m s=24 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=7.751e-7 rel_packed_faer=2.662e-7 differ_packed_faer=5822 rel_default=7.751e-7 rel_packed=7.745e-7 rel_arms=2.662e-7 tol=1e-5
+CHECK c64 thin_m s=24 k=141 long=282 c_mode=absent threads=4 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.275e-15 rel_packed_faer=4.057e-16 differ_packed_faer=5847 rel_default=1.282e-15 rel_packed=1.282e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 thin_n s=24 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.677e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.677e-7 rel_packed=2.677e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_n s=24 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=7.436e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=7.436e-16 rel_packed=7.436e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_n s=24 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=6.094e-7 rel_packed_faer=3.854e-7 differ_packed_faer=5881 rel_default=6.094e-7 rel_packed=6.000e-7 rel_arms=3.854e-7 tol=1e-5
+CHECK c64 thin_n s=24 k=141 long=282 c_mode=absent threads=4 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.555e-15 rel_packed_faer=6.580e-16 differ_packed_faer=5870 rel_default=1.566e-15 rel_packed=1.566e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 thin_m s=32 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.933e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.933e-7 rel_packed=2.933e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_m s=32 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=5.463e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=5.463e-16 rel_packed=5.463e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_m s=32 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=6.927e-7 rel_packed_faer=1.727e-7 differ_packed_faer=7568 rel_default=6.927e-7 rel_packed=6.921e-7 rel_arms=1.727e-7 tol=1e-5
+CHECK c64 thin_m s=32 k=141 long=282 c_mode=absent threads=4 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.418e-15 rel_packed_faer=4.503e-16 differ_packed_faer=7635 rel_default=1.416e-15 rel_packed=1.416e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 thin_n s=32 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=3.254e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=3.254e-7 rel_packed=3.254e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 thin_n s=32 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=7.272e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=7.272e-16 rel_packed=7.272e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 thin_n s=32 k=141 long=282 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=6.009e-7 rel_packed_faer=3.800e-7 differ_packed_faer=7813 rel_default=6.009e-7 rel_packed=5.916e-7 rel_arms=3.800e-7 tol=1e-5
+CHECK c64 thin_n s=32 k=141 long=282 c_mode=absent threads=4 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.534e-15 rel_packed_faer=6.488e-16 differ_packed_faer=7827 rel_default=1.544e-15 rel_packed=1.544e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 control_square n=64 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.095e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=2.095e-7 rel_packed=2.095e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 control_square n=64 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=4.335e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=4.335e-16 rel_packed=4.335e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 control_square n=64 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=4.740e-7 rel_packed_faer=2.666e-7 differ_packed_faer=2826 rel_default=4.740e-7 rel_packed=4.740e-7 rel_arms=2.666e-7 tol=1e-5
+CHECK c64 control_square n=64 c_mode=absent threads=4 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=8.866e-16 rel_packed_faer=4.414e-16 differ_packed_faer=2842 rel_default=8.276e-16 rel_packed=8.276e-16 rel_arms=0.000e0 tol=1e-10
+CHECK f32 control_square n=128 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=3.267e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=3.267e-7 rel_packed=3.267e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 control_square n=128 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=6.762e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=6.762e-16 rel_packed=6.762e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 control_square n=128 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=8.846e-7 rel_packed_faer=3.527e-7 differ_packed_faer=13555 rel_default=8.846e-7 rel_packed=8.471e-7 rel_arms=3.527e-7 tol=1e-5
+CHECK c64 control_square n=128 c_mode=absent threads=4 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.577e-15 rel_packed_faer=7.883e-16 differ_packed_faer=13629 rel_default=1.451e-15 rel_packed=1.451e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 control_square n=256 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=5.141e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=5.141e-7 rel_packed=5.141e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 control_square n=256 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=7.661e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=7.661e-16 rel_packed=7.661e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 control_square n=256 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=1.073e-6 rel_packed_faer=4.561e-7 differ_packed_faer=59232 rel_default=1.073e-6 rel_packed=9.893e-7 rel_arms=4.561e-7 tol=1e-5
+CHECK c64 control_square n=256 c_mode=absent threads=4 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.899e-15 rel_packed_faer=9.994e-16 differ_packed_faer=59457 rel_default=1.899e-15 rel_packed=1.899e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 control_mps_site chi=64 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=1.778e-7 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=1.778e-7 rel_packed=1.778e-7 rel_arms=0.000e0 tol=1e-5
+CHECK f64 control_mps_site chi=64 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=3.313e-16 rel_packed_faer=0.000e0 differ_packed_faer=0 rel_default=3.313e-16 rel_packed=3.313e-16 rel_arms=0.000e0 tol=1e-10
+CHECK c32 control_mps_site chi=64 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=7.493e-7 rel_packed_faer=6.627e-8 differ_packed_faer=3332 rel_default=7.493e-7 rel_packed=7.493e-7 rel_arms=6.627e-8 tol=1e-5
+CHECK c64 control_mps_site chi=64 c_mode=absent threads=4 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=1.627e-15 rel_packed_faer=1.743e-16 differ_packed_faer=3350 rel_default=1.627e-15 rel_packed=1.627e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 control_large_m s=16 k=512 long=2048 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=3.594e-7 rel_packed_faer=3.594e-7 differ_packed_faer=29319 rel_default=3.594e-7 rel_packed=6.289e-7 rel_arms=3.594e-7 tol=1e-5
+CHECK f64 control_large_m s=16 k=512 long=2048 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=6.694e-16 rel_packed_faer=1.506e-15 differ_packed_faer=30051 rel_default=6.694e-16 rel_packed=1.506e-15 rel_arms=1.506e-15 tol=1e-10
+CHECK c32 control_large_m s=16 k=512 long=2048 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=1.504e-6 rel_packed_faer=1.019e-6 differ_packed_faer=32631 rel_default=1.504e-6 rel_packed=1.103e-6 rel_arms=1.019e-6 tol=1e-5
+CHECK c64 control_large_m s=16 k=512 long=2048 c_mode=absent threads=4 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=3.919e-15 rel_packed_faer=2.910e-15 differ_packed_faer=32668 rel_default=2.149e-15 rel_packed=2.149e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 control_large_n s=16 k=512 long=2048 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=6.003e-7 rel_packed_faer=4.802e-7 differ_packed_faer=29054 rel_default=6.003e-7 rel_packed=7.203e-7 rel_arms=4.802e-7 tol=1e-5
+CHECK f64 control_large_n s=16 k=512 long=2048 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=7.827e-16 rel_packed_faer=1.454e-15 differ_packed_faer=29942 rel_default=7.827e-16 rel_packed=1.565e-15 rel_arms=1.454e-15 tol=1e-10
+CHECK c32 control_large_n s=16 k=512 long=2048 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=1.727e-6 rel_packed_faer=1.181e-6 differ_packed_faer=32622 rel_default=1.727e-6 rel_packed=1.088e-6 rel_arms=1.181e-6 tol=1e-5
+CHECK c64 control_large_n s=16 k=512 long=2048 c_mode=absent threads=4 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=3.213e-15 rel_packed_faer=3.671e-15 differ_packed_faer=32674 rel_default=2.212e-15 rel_packed=2.212e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 control_large_m s=32 k=512 long=2048 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=3.926e-7 rel_packed_faer=5.889e-7 differ_packed_faer=57991 rel_default=3.926e-7 rel_packed=5.889e-7 rel_arms=5.889e-7 tol=1e-5
+CHECK f64 control_large_m s=32 k=512 long=2048 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=7.313e-16 rel_packed_faer=1.828e-15 differ_packed_faer=60339 rel_default=7.313e-16 rel_packed=1.828e-15 rel_arms=1.828e-15 tol=1e-10
+CHECK c32 control_large_m s=32 k=512 long=2048 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=2.064e-6 rel_packed_faer=1.032e-6 differ_packed_faer=65209 rel_default=2.064e-6 rel_packed=1.574e-6 rel_arms=1.032e-6 tol=1e-5
+CHECK c64 control_large_m s=32 k=512 long=2048 c_mode=absent threads=4 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=3.492e-15 rel_packed_faer=4.393e-15 differ_packed_faer=65341 rel_default=2.196e-15 rel_packed=2.196e-15 rel_arms=0.000e0 tol=1e-10
+CHECK f32 control_large_n s=32 k=512 long=2048 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=5.954e-7 rel_packed_faer=5.358e-7 differ_packed_faer=58718 rel_default=5.954e-7 rel_packed=7.144e-7 rel_arms=5.358e-7 tol=1e-5
+CHECK f64 control_large_n s=32 k=512 long=2048 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=7.763e-16 rel_packed_faer=1.553e-15 differ_packed_faer=60249 rel_default=7.763e-16 rel_packed=1.663e-15 rel_arms=1.553e-15 tol=1e-10
+CHECK c32 control_large_n s=32 k=512 long=2048 c_mode=absent threads=4 default=faer packed=packed faer_forced=faer route_faer=fused rel_faer=1.816e-6 rel_packed_faer=1.144e-6 differ_packed_faer=65239 rel_default=1.816e-6 rel_packed=1.428e-6 rel_arms=1.144e-6 tol=1e-5
+CHECK c64 control_large_n s=32 k=512 long=2048 c_mode=absent threads=4 default=packed packed=packed faer_forced=faer route_faer=fused rel_faer=3.109e-15 rel_packed_faer=3.552e-15 differ_packed_faer=65331 rel_default=2.490e-15 rel_packed=2.490e-15 rel_arms=0.000e0 tol=1e-10
+class,dtype,params,c_mode,batch,m,n,k,mnk,threads,arm,algorithm,reason,ns
+thin_m,f32,s=1 k=141 long=282,absent,1,1,282,141,39762,4,default,faer,fused,4886.0
+thin_m,f32,s=1 k=141 long=282,absent,1,1,282,141,39762,4,packed,packed,forced,20970.0
+thin_m,f32,s=1 k=141 long=282,absent,1,1,282,141,39762,4,faer_forced,faer,fused,4787.0
+thin_m,f64,s=1 k=141 long=282,absent,1,1,282,141,39762,4,default,faer,fused,8663.0
+thin_m,f64,s=1 k=141 long=282,absent,1,1,282,141,39762,4,packed,packed,forced,28281.0
+thin_m,f64,s=1 k=141 long=282,absent,1,1,282,141,39762,4,faer_forced,faer,fused,8946.0
+thin_m,c32,s=1 k=141 long=282,absent,1,1,282,141,39762,4,default,faer,fused,5877.0
+thin_m,c32,s=1 k=141 long=282,absent,1,1,282,141,39762,4,packed,packed,forced,27696.0
+thin_m,c32,s=1 k=141 long=282,absent,1,1,282,141,39762,4,faer_forced,faer,fused,5997.0
+thin_m,c64,s=1 k=141 long=282,absent,1,1,282,141,39762,4,default,faer,fused,8593.0
+thin_m,c64,s=1 k=141 long=282,absent,1,1,282,141,39762,4,packed,packed,forced,35656.0
+thin_m,c64,s=1 k=141 long=282,absent,1,1,282,141,39762,4,faer_forced,faer,fused,8733.0
+thin_n,f32,s=1 k=141 long=282,absent,1,282,1,141,39762,4,default,faer,fused,4010.0
+thin_n,f32,s=1 k=141 long=282,absent,1,282,1,141,39762,4,packed,packed,forced,14939.0
+thin_n,f32,s=1 k=141 long=282,absent,1,282,1,141,39762,4,faer_forced,faer,fused,4035.0
+thin_n,f64,s=1 k=141 long=282,absent,1,282,1,141,39762,4,default,faer,fused,7159.0
+thin_n,f64,s=1 k=141 long=282,absent,1,282,1,141,39762,4,packed,packed,forced,24221.0
+thin_n,f64,s=1 k=141 long=282,absent,1,282,1,141,39762,4,faer_forced,faer,fused,7233.0
+thin_n,c32,s=1 k=141 long=282,absent,1,282,1,141,39762,4,default,faer,fused,12043.0
+thin_n,c32,s=1 k=141 long=282,absent,1,282,1,141,39762,4,packed,packed,forced,25293.0
+thin_n,c32,s=1 k=141 long=282,absent,1,282,1,141,39762,4,faer_forced,faer,fused,11969.0
+thin_n,c64,s=1 k=141 long=282,absent,1,282,1,141,39762,4,default,faer,fused,16119.0
+thin_n,c64,s=1 k=141 long=282,absent,1,282,1,141,39762,4,packed,packed,forced,41545.0
+thin_n,c64,s=1 k=141 long=282,absent,1,282,1,141,39762,4,faer_forced,faer,fused,17041.0
+thin_m,f32,s=2 k=141 long=282,absent,1,2,282,141,79524,4,default,faer,fused,18373.0
+thin_m,f32,s=2 k=141 long=282,absent,1,2,282,141,79524,4,packed,packed,forced,22067.0
+thin_m,f32,s=2 k=141 long=282,absent,1,2,282,141,79524,4,faer_forced,faer,fused,18378.0
+thin_m,f64,s=2 k=141 long=282,absent,1,2,282,141,79524,4,default,faer,fused,18746.0
+thin_m,f64,s=2 k=141 long=282,absent,1,2,282,141,79524,4,packed,packed,forced,29962.0
+thin_m,f64,s=2 k=141 long=282,absent,1,2,282,141,79524,4,faer_forced,faer,fused,18721.0
+thin_m,c32,s=2 k=141 long=282,absent,1,2,282,141,79524,4,default,faer,fused,11620.0
+thin_m,c32,s=2 k=141 long=282,absent,1,2,282,141,79524,4,packed,packed,forced,25352.0
+thin_m,c32,s=2 k=141 long=282,absent,1,2,282,141,79524,4,faer_forced,faer,fused,11653.0
+thin_m,c64,s=2 k=141 long=282,absent,1,2,282,141,79524,4,default,faer,fused,11617.0
+thin_m,c64,s=2 k=141 long=282,absent,1,2,282,141,79524,4,packed,packed,forced,32786.0
+thin_m,c64,s=2 k=141 long=282,absent,1,2,282,141,79524,4,faer_forced,faer,fused,11843.0
+thin_n,f32,s=2 k=141 long=282,absent,1,282,2,141,79524,4,default,faer,fused,4078.0
+thin_n,f32,s=2 k=141 long=282,absent,1,282,2,141,79524,4,packed,packed,forced,15875.0
+thin_n,f32,s=2 k=141 long=282,absent,1,282,2,141,79524,4,faer_forced,faer,fused,4129.0
+thin_n,f64,s=2 k=141 long=282,absent,1,282,2,141,79524,4,default,faer,fused,7711.0
+thin_n,f64,s=2 k=141 long=282,absent,1,282,2,141,79524,4,packed,packed,forced,26163.0
+thin_n,f64,s=2 k=141 long=282,absent,1,282,2,141,79524,4,faer_forced,faer,fused,7737.0
+thin_n,c32,s=2 k=141 long=282,absent,1,282,2,141,79524,4,default,faer,fused,5943.0
+thin_n,c32,s=2 k=141 long=282,absent,1,282,2,141,79524,4,packed,packed,forced,23786.0
+thin_n,c32,s=2 k=141 long=282,absent,1,282,2,141,79524,4,faer_forced,faer,fused,6036.0
+thin_n,c64,s=2 k=141 long=282,absent,1,282,2,141,79524,4,default,faer,fused,9640.0
+thin_n,c64,s=2 k=141 long=282,absent,1,282,2,141,79524,4,packed,packed,forced,35829.0
+thin_n,c64,s=2 k=141 long=282,absent,1,282,2,141,79524,4,faer_forced,faer,fused,9600.0
+thin_m,f32,s=4 k=141 long=282,absent,1,4,282,141,159048,4,default,faer,fused,18952.0
+thin_m,f32,s=4 k=141 long=282,absent,1,4,282,141,159048,4,packed,packed,forced,19813.0
+thin_m,f32,s=4 k=141 long=282,absent,1,4,282,141,159048,4,faer_forced,faer,fused,18981.0
+thin_m,f64,s=4 k=141 long=282,absent,1,4,282,141,159048,4,default,faer,fused,8253.0
+thin_m,f64,s=4 k=141 long=282,absent,1,4,282,141,159048,4,packed,packed,forced,22055.0
+thin_m,f64,s=4 k=141 long=282,absent,1,4,282,141,159048,4,faer_forced,faer,fused,8314.0
+thin_m,c32,s=4 k=141 long=282,absent,1,4,282,141,159048,4,default,faer,fused,11702.0
+thin_m,c32,s=4 k=141 long=282,absent,1,4,282,141,159048,4,packed,packed,forced,27340.0
+thin_m,c32,s=4 k=141 long=282,absent,1,4,282,141,159048,4,faer_forced,faer,fused,11583.0
+thin_m,c64,s=4 k=141 long=282,absent,1,4,282,141,159048,4,default,packed,above_faer_limit(volume=159048 limit=131072),30771.0
+thin_m,c64,s=4 k=141 long=282,absent,1,4,282,141,159048,4,packed,packed,forced,31257.0
+thin_m,c64,s=4 k=141 long=282,absent,1,4,282,141,159048,4,faer_forced,faer,fused,13654.0
+thin_n,f32,s=4 k=141 long=282,absent,1,282,4,141,159048,4,default,faer,fused,5986.0
+thin_n,f32,s=4 k=141 long=282,absent,1,282,4,141,159048,4,packed,packed,forced,17578.0
+thin_n,f32,s=4 k=141 long=282,absent,1,282,4,141,159048,4,faer_forced,faer,fused,5982.0
+thin_n,f64,s=4 k=141 long=282,absent,1,282,4,141,159048,4,default,faer,fused,5660.0
+thin_n,f64,s=4 k=141 long=282,absent,1,282,4,141,159048,4,packed,packed,forced,21866.0
+thin_n,f64,s=4 k=141 long=282,absent,1,282,4,141,159048,4,faer_forced,faer,fused,5575.0
+thin_n,c32,s=4 k=141 long=282,absent,1,282,4,141,159048,4,default,faer,fused,7311.0
+thin_n,c32,s=4 k=141 long=282,absent,1,282,4,141,159048,4,packed,packed,forced,24111.0
+thin_n,c32,s=4 k=141 long=282,absent,1,282,4,141,159048,4,faer_forced,faer,fused,7212.0
+thin_n,c64,s=4 k=141 long=282,absent,1,282,4,141,159048,4,default,packed,above_faer_limit(volume=159048 limit=131072),38221.0
+thin_n,c64,s=4 k=141 long=282,absent,1,282,4,141,159048,4,packed,packed,forced,38800.0
+thin_n,c64,s=4 k=141 long=282,absent,1,282,4,141,159048,4,faer_forced,faer,fused,12129.0
+thin_m,f32,s=6 k=141 long=282,absent,1,6,282,141,238572,4,default,faer,fused,11339.0
+thin_m,f32,s=6 k=141 long=282,absent,1,6,282,141,238572,4,packed,packed,forced,18985.0
+thin_m,f32,s=6 k=141 long=282,absent,1,6,282,141,238572,4,faer_forced,faer,fused,11177.0
+thin_m,f64,s=6 k=141 long=282,absent,1,6,282,141,238572,4,default,faer,fused,8092.0
+thin_m,f64,s=6 k=141 long=282,absent,1,6,282,141,238572,4,packed,packed,forced,22090.0
+thin_m,f64,s=6 k=141 long=282,absent,1,6,282,141,238572,4,faer_forced,faer,fused,8028.0
+thin_m,c32,s=6 k=141 long=282,absent,1,6,282,141,238572,4,default,faer,fused,13886.0
+thin_m,c32,s=6 k=141 long=282,absent,1,6,282,141,238572,4,packed,packed,forced,33186.0
+thin_m,c32,s=6 k=141 long=282,absent,1,6,282,141,238572,4,faer_forced,faer,fused,13703.0
+thin_m,c64,s=6 k=141 long=282,absent,1,6,282,141,238572,4,default,packed,above_faer_limit(volume=238572 limit=131072),58222.0
+thin_m,c64,s=6 k=141 long=282,absent,1,6,282,141,238572,4,packed,packed,forced,57552.0
+thin_m,c64,s=6 k=141 long=282,absent,1,6,282,141,238572,4,faer_forced,faer,fused,16977.0
+thin_n,f32,s=6 k=141 long=282,absent,1,282,6,141,238572,4,default,faer,fused,6765.0
+thin_n,f32,s=6 k=141 long=282,absent,1,282,6,141,238572,4,packed,packed,forced,17662.0
+thin_n,f32,s=6 k=141 long=282,absent,1,282,6,141,238572,4,faer_forced,faer,fused,6583.0
+thin_n,f64,s=6 k=141 long=282,absent,1,282,6,141,238572,4,default,faer,fused,6627.0
+thin_n,f64,s=6 k=141 long=282,absent,1,282,6,141,238572,4,packed,packed,forced,21668.0
+thin_n,f64,s=6 k=141 long=282,absent,1,282,6,141,238572,4,faer_forced,faer,fused,6708.0
+thin_n,c32,s=6 k=141 long=282,absent,1,282,6,141,238572,4,default,faer,fused,10786.0
+thin_n,c32,s=6 k=141 long=282,absent,1,282,6,141,238572,4,packed,packed,forced,30908.0
+thin_n,c32,s=6 k=141 long=282,absent,1,282,6,141,238572,4,faer_forced,faer,fused,10974.0
+thin_n,c64,s=6 k=141 long=282,absent,1,282,6,141,238572,4,default,packed,above_faer_limit(volume=238572 limit=131072),50545.0
+thin_n,c64,s=6 k=141 long=282,absent,1,282,6,141,238572,4,packed,packed,forced,50392.0
+thin_n,c64,s=6 k=141 long=282,absent,1,282,6,141,238572,4,faer_forced,faer,fused,19351.0
+thin_m,f32,s=8 k=141 long=282,absent,1,8,282,141,318096,4,default,faer,fused,8271.0
+thin_m,f32,s=8 k=141 long=282,absent,1,8,282,141,318096,4,packed,packed,forced,20804.0
+thin_m,f32,s=8 k=141 long=282,absent,1,8,282,141,318096,4,faer_forced,faer,fused,8383.0
+thin_m,f64,s=8 k=141 long=282,absent,1,8,282,141,318096,4,default,faer,fused,8089.0
+thin_m,f64,s=8 k=141 long=282,absent,1,8,282,141,318096,4,packed,packed,forced,16916.0
+thin_m,f64,s=8 k=141 long=282,absent,1,8,282,141,318096,4,faer_forced,faer,fused,8135.0
+thin_m,c32,s=8 k=141 long=282,absent,1,8,282,141,318096,4,default,faer,fused,13914.0
+thin_m,c32,s=8 k=141 long=282,absent,1,8,282,141,318096,4,packed,packed,forced,26588.0
+thin_m,c32,s=8 k=141 long=282,absent,1,8,282,141,318096,4,faer_forced,faer,fused,13853.0
+thin_m,c64,s=8 k=141 long=282,absent,1,8,282,141,318096,4,default,packed,above_faer_limit(volume=318096 limit=131072),68302.0
+thin_m,c64,s=8 k=141 long=282,absent,1,8,282,141,318096,4,packed,packed,forced,57926.0
+thin_m,c64,s=8 k=141 long=282,absent,1,8,282,141,318096,4,faer_forced,faer,fused,25931.0
+thin_n,f32,s=8 k=141 long=282,absent,1,282,8,141,318096,4,default,faer,fused,5760.0
+thin_n,f32,s=8 k=141 long=282,absent,1,282,8,141,318096,4,packed,packed,forced,19414.0
+thin_n,f32,s=8 k=141 long=282,absent,1,282,8,141,318096,4,faer_forced,faer,fused,5796.0
+thin_n,f64,s=8 k=141 long=282,absent,1,282,8,141,318096,4,default,faer,fused,7241.0
+thin_n,f64,s=8 k=141 long=282,absent,1,282,8,141,318096,4,packed,packed,forced,24236.0
+thin_n,f64,s=8 k=141 long=282,absent,1,282,8,141,318096,4,faer_forced,faer,fused,7374.0
+thin_n,c32,s=8 k=141 long=282,absent,1,282,8,141,318096,4,default,faer,fused,12140.0
+thin_n,c32,s=8 k=141 long=282,absent,1,282,8,141,318096,4,packed,packed,forced,30854.0
+thin_n,c32,s=8 k=141 long=282,absent,1,282,8,141,318096,4,faer_forced,faer,fused,12027.0
+thin_n,c64,s=8 k=141 long=282,absent,1,282,8,141,318096,4,default,packed,above_faer_limit(volume=318096 limit=131072),52902.0
+thin_n,c64,s=8 k=141 long=282,absent,1,282,8,141,318096,4,packed,packed,forced,52437.0
+thin_n,c64,s=8 k=141 long=282,absent,1,282,8,141,318096,4,faer_forced,faer,fused,22113.0
+thin_m,f32,s=12 k=141 long=282,absent,1,12,282,141,477144,4,default,faer,fused,8050.0
+thin_m,f32,s=12 k=141 long=282,absent,1,12,282,141,477144,4,packed,packed,forced,21659.0
+thin_m,f32,s=12 k=141 long=282,absent,1,12,282,141,477144,4,faer_forced,faer,fused,8110.0
+thin_m,f64,s=12 k=141 long=282,absent,1,12,282,141,477144,4,default,faer,fused,9608.0
+thin_m,f64,s=12 k=141 long=282,absent,1,12,282,141,477144,4,packed,packed,forced,38554.0
+thin_m,f64,s=12 k=141 long=282,absent,1,12,282,141,477144,4,faer_forced,faer,fused,9493.0
+thin_m,c32,s=12 k=141 long=282,absent,1,12,282,141,477144,4,default,faer,fused,16662.0
+thin_m,c32,s=12 k=141 long=282,absent,1,12,282,141,477144,4,packed,packed,forced,56525.0
+thin_m,c32,s=12 k=141 long=282,absent,1,12,282,141,477144,4,faer_forced,faer,fused,16682.0
+thin_m,c64,s=12 k=141 long=282,absent,1,12,282,141,477144,4,default,packed,above_faer_limit(volume=477144 limit=131072),53725.0
+thin_m,c64,s=12 k=141 long=282,absent,1,12,282,141,477144,4,packed,packed,forced,54311.0
+thin_m,c64,s=12 k=141 long=282,absent,1,12,282,141,477144,4,faer_forced,faer,fused,31318.0
+thin_n,f32,s=12 k=141 long=282,absent,1,282,12,141,477144,4,default,faer,fused,6159.0
+thin_n,f32,s=12 k=141 long=282,absent,1,282,12,141,477144,4,packed,packed,forced,19937.0
+thin_n,f32,s=12 k=141 long=282,absent,1,282,12,141,477144,4,faer_forced,faer,fused,5969.0
+thin_n,f64,s=12 k=141 long=282,absent,1,282,12,141,477144,4,default,faer,fused,9871.0
+thin_n,f64,s=12 k=141 long=282,absent,1,282,12,141,477144,4,packed,packed,forced,26282.0
+thin_n,f64,s=12 k=141 long=282,absent,1,282,12,141,477144,4,faer_forced,faer,fused,9811.0
+thin_n,c32,s=12 k=141 long=282,absent,1,282,12,141,477144,4,default,faer,fused,16988.0
+thin_n,c32,s=12 k=141 long=282,absent,1,282,12,141,477144,4,packed,packed,forced,38787.0
+thin_n,c32,s=12 k=141 long=282,absent,1,282,12,141,477144,4,faer_forced,faer,fused,16953.0
+thin_n,c64,s=12 k=141 long=282,absent,1,282,12,141,477144,4,default,packed,above_faer_limit(volume=477144 limit=131072),66289.0
+thin_n,c64,s=12 k=141 long=282,absent,1,282,12,141,477144,4,packed,packed,forced,66351.0
+thin_n,c64,s=12 k=141 long=282,absent,1,282,12,141,477144,4,faer_forced,faer,fused,31709.0
+thin_m,f32,s=16 k=141 long=282,absent,1,16,282,141,636192,4,default,faer,fused,8016.0
+thin_m,f32,s=16 k=141 long=282,absent,1,16,282,141,636192,4,packed,packed,forced,16650.0
+thin_m,f32,s=16 k=141 long=282,absent,1,16,282,141,636192,4,faer_forced,faer,fused,7982.0
+thin_m,f64,s=16 k=141 long=282,absent,1,16,282,141,636192,4,default,faer,fused,14131.0
+thin_m,f64,s=16 k=141 long=282,absent,1,16,282,141,636192,4,packed,packed,forced,40430.0
+thin_m,f64,s=16 k=141 long=282,absent,1,16,282,141,636192,4,faer_forced,faer,fused,14066.0
+thin_m,c32,s=16 k=141 long=282,absent,1,16,282,141,636192,4,default,faer,fused,25993.0
+thin_m,c32,s=16 k=141 long=282,absent,1,16,282,141,636192,4,packed,packed,forced,59570.0
+thin_m,c32,s=16 k=141 long=282,absent,1,16,282,141,636192,4,faer_forced,faer,fused,26178.0
+thin_m,c64,s=16 k=141 long=282,absent,1,16,282,141,636192,4,default,packed,above_faer_limit(volume=636192 limit=131072),89417.0
+thin_m,c64,s=16 k=141 long=282,absent,1,16,282,141,636192,4,packed,packed,forced,90015.0
+thin_m,c64,s=16 k=141 long=282,absent,1,16,282,141,636192,4,faer_forced,faer,fused,42614.0
+thin_n,f32,s=16 k=141 long=282,absent,1,282,16,141,636192,4,default,faer,fused,7553.0
+thin_n,f32,s=16 k=141 long=282,absent,1,282,16,141,636192,4,packed,packed,forced,21973.0
+thin_n,f32,s=16 k=141 long=282,absent,1,282,16,141,636192,4,faer_forced,faer,fused,7536.0
+thin_n,f64,s=16 k=141 long=282,absent,1,282,16,141,636192,4,default,faer,fused,13021.0
+thin_n,f64,s=16 k=141 long=282,absent,1,282,16,141,636192,4,packed,packed,forced,29639.0
+thin_n,f64,s=16 k=141 long=282,absent,1,282,16,141,636192,4,faer_forced,faer,fused,13310.0
+thin_n,c32,s=16 k=141 long=282,absent,1,282,16,141,636192,4,default,faer,fused,22826.0
+thin_n,c32,s=16 k=141 long=282,absent,1,282,16,141,636192,4,packed,packed,forced,45948.0
+thin_n,c32,s=16 k=141 long=282,absent,1,282,16,141,636192,4,faer_forced,faer,fused,22413.0
+thin_n,c64,s=16 k=141 long=282,absent,1,282,16,141,636192,4,default,packed,above_faer_limit(volume=636192 limit=131072),80274.0
+thin_n,c64,s=16 k=141 long=282,absent,1,282,16,141,636192,4,packed,packed,forced,79803.0
+thin_n,c64,s=16 k=141 long=282,absent,1,282,16,141,636192,4,faer_forced,faer,fused,41392.0
+thin_m,f32,s=24 k=141 long=282,absent,1,24,282,141,954288,4,default,faer,fused,9603.0
+thin_m,f32,s=24 k=141 long=282,absent,1,24,282,141,954288,4,packed,packed,forced,32457.0
+thin_m,f32,s=24 k=141 long=282,absent,1,24,282,141,954288,4,faer_forced,faer,fused,9527.0
+thin_m,f64,s=24 k=141 long=282,absent,1,24,282,141,954288,4,default,faer,fused,17047.0
+thin_m,f64,s=24 k=141 long=282,absent,1,24,282,141,954288,4,packed,packed,forced,27632.0
+thin_m,f64,s=24 k=141 long=282,absent,1,24,282,141,954288,4,faer_forced,faer,fused,17487.0
+thin_m,c32,s=24 k=141 long=282,absent,1,24,282,141,954288,4,default,faer,fused,31225.0
+thin_m,c32,s=24 k=141 long=282,absent,1,24,282,141,954288,4,packed,packed,forced,48732.0
+thin_m,c32,s=24 k=141 long=282,absent,1,24,282,141,954288,4,faer_forced,faer,fused,31357.0
+thin_m,c64,s=24 k=141 long=282,absent,1,24,282,141,954288,4,default,packed,above_faer_limit(volume=954288 limit=131072),125360.0
+thin_m,c64,s=24 k=141 long=282,absent,1,24,282,141,954288,4,packed,packed,forced,120371.0
+thin_m,c64,s=24 k=141 long=282,absent,1,24,282,141,954288,4,faer_forced,faer,fused,60030.0
+thin_n,f32,s=24 k=141 long=282,absent,1,282,24,141,954288,4,default,faer,fused,10146.0
+thin_n,f32,s=24 k=141 long=282,absent,1,282,24,141,954288,4,packed,packed,forced,23530.0
+thin_n,f32,s=24 k=141 long=282,absent,1,282,24,141,954288,4,faer_forced,faer,fused,10182.0
+thin_n,f64,s=24 k=141 long=282,absent,1,282,24,141,954288,4,default,faer,fused,18293.0
+thin_n,f64,s=24 k=141 long=282,absent,1,282,24,141,954288,4,packed,packed,forced,34499.0
+thin_n,f64,s=24 k=141 long=282,absent,1,282,24,141,954288,4,faer_forced,faer,fused,18523.0
+thin_n,c32,s=24 k=141 long=282,absent,1,282,24,141,954288,4,default,faer,fused,32133.0
+thin_n,c32,s=24 k=141 long=282,absent,1,282,24,141,954288,4,packed,packed,forced,55404.0
+thin_n,c32,s=24 k=141 long=282,absent,1,282,24,141,954288,4,faer_forced,faer,fused,32516.0
+thin_n,c64,s=24 k=141 long=282,absent,1,282,24,141,954288,4,default,packed,above_faer_limit(volume=954288 limit=131072),99050.0
+thin_n,c64,s=24 k=141 long=282,absent,1,282,24,141,954288,4,packed,packed,forced,97831.0
+thin_n,c64,s=24 k=141 long=282,absent,1,282,24,141,954288,4,faer_forced,faer,fused,60565.0
+thin_m,f32,s=32 k=141 long=282,absent,1,32,282,141,1272384,4,default,faer,fused,14357.0
+thin_m,f32,s=32 k=141 long=282,absent,1,32,282,141,1272384,4,packed,packed,forced,33660.0
+thin_m,f32,s=32 k=141 long=282,absent,1,32,282,141,1272384,4,faer_forced,faer,fused,14324.0
+thin_m,f64,s=32 k=141 long=282,absent,1,32,282,141,1272384,4,default,faer,fused,22610.0
+thin_m,f64,s=32 k=141 long=282,absent,1,32,282,141,1272384,4,packed,packed,forced,53210.0
+thin_m,f64,s=32 k=141 long=282,absent,1,32,282,141,1272384,4,faer_forced,faer,fused,22796.0
+thin_m,c32,s=32 k=141 long=282,absent,1,32,282,141,1272384,4,default,faer,fused,42534.0
+thin_m,c32,s=32 k=141 long=282,absent,1,32,282,141,1272384,4,packed,packed,forced,75222.0
+thin_m,c32,s=32 k=141 long=282,absent,1,32,282,141,1272384,4,faer_forced,faer,fused,42557.0
+thin_m,c64,s=32 k=141 long=282,absent,1,32,282,141,1272384,4,default,packed,above_faer_limit(volume=1272384 limit=131072),135069.0
+thin_m,c64,s=32 k=141 long=282,absent,1,32,282,141,1272384,4,packed,packed,forced,130614.0
+thin_m,c64,s=32 k=141 long=282,absent,1,32,282,141,1272384,4,faer_forced,faer,fused,83711.0
+thin_n,f32,s=32 k=141 long=282,absent,1,282,32,141,1272384,4,default,faer,fused,12522.0
+thin_n,f32,s=32 k=141 long=282,absent,1,282,32,141,1272384,4,packed,packed,forced,28110.0
+thin_n,f32,s=32 k=141 long=282,absent,1,282,32,141,1272384,4,faer_forced,faer,fused,12746.0
+thin_n,f64,s=32 k=141 long=282,absent,1,282,32,141,1272384,4,default,faer,fused,23203.0
+thin_n,f64,s=32 k=141 long=282,absent,1,282,32,141,1272384,4,packed,packed,forced,42352.0
+thin_n,f64,s=32 k=141 long=282,absent,1,282,32,141,1272384,4,faer_forced,faer,fused,23021.0
+thin_n,c32,s=32 k=141 long=282,absent,1,282,32,141,1272384,4,default,faer,fused,42215.0
+thin_n,c32,s=32 k=141 long=282,absent,1,282,32,141,1272384,4,packed,packed,forced,68801.0
+thin_n,c32,s=32 k=141 long=282,absent,1,282,32,141,1272384,4,faer_forced,faer,fused,41919.0
+thin_n,c64,s=32 k=141 long=282,absent,1,282,32,141,1272384,4,default,packed,above_faer_limit(volume=1272384 limit=131072),123565.0
+thin_n,c64,s=32 k=141 long=282,absent,1,282,32,141,1272384,4,packed,packed,forced,122848.0
+thin_n,c64,s=32 k=141 long=282,absent,1,282,32,141,1272384,4,faer_forced,faer,fused,79355.0
+control_square,f32,n=64,absent,1,64,64,64,262144,4,default,faer,fused,6492.0
+control_square,f32,n=64,absent,1,64,64,64,262144,4,packed,packed,forced,17636.0
+control_square,f32,n=64,absent,1,64,64,64,262144,4,faer_forced,faer,fused,6610.0
+control_square,f64,n=64,absent,1,64,64,64,262144,4,default,faer,fused,6735.0
+control_square,f64,n=64,absent,1,64,64,64,262144,4,packed,packed,forced,21863.0
+control_square,f64,n=64,absent,1,64,64,64,262144,4,faer_forced,faer,fused,6717.0
+control_square,c32,n=64,absent,1,64,64,64,262144,4,default,faer,fused,11105.0
+control_square,c32,n=64,absent,1,64,64,64,262144,4,packed,packed,forced,27248.0
+control_square,c32,n=64,absent,1,64,64,64,262144,4,faer_forced,faer,fused,11052.0
+control_square,c64,n=64,absent,1,64,64,64,262144,4,default,packed,above_faer_limit(volume=262144 limit=131072),45099.0
+control_square,c64,n=64,absent,1,64,64,64,262144,4,packed,packed,forced,43104.0
+control_square,c64,n=64,absent,1,64,64,64,262144,4,faer_forced,faer,fused,19743.0
+control_square,f32,n=128,absent,1,128,128,128,2097152,4,default,faer,fused,19173.0
+control_square,f32,n=128,absent,1,128,128,128,2097152,4,packed,packed,forced,35874.0
+control_square,f32,n=128,absent,1,128,128,128,2097152,4,faer_forced,faer,fused,19064.0
+control_square,f64,n=128,absent,1,128,128,128,2097152,4,default,faer,fused,36312.0
+control_square,f64,n=128,absent,1,128,128,128,2097152,4,packed,packed,forced,56014.0
+control_square,f64,n=128,absent,1,128,128,128,2097152,4,faer_forced,faer,fused,36428.0
+control_square,c32,n=128,absent,1,128,128,128,2097152,4,default,faer,fused,68256.0
+control_square,c32,n=128,absent,1,128,128,128,2097152,4,packed,packed,forced,96989.0
+control_square,c32,n=128,absent,1,128,128,128,2097152,4,faer_forced,faer,fused,68365.0
+control_square,c64,n=128,absent,1,128,128,128,2097152,4,default,packed,above_faer_limit(volume=2097152 limit=131072),189204.0
+control_square,c64,n=128,absent,1,128,128,128,2097152,4,packed,packed,forced,187752.0
+control_square,c64,n=128,absent,1,128,128,128,2097152,4,faer_forced,faer,fused,128948.0
+control_square,f32,n=256,absent,1,256,256,256,16777216,4,default,faer,fused,139481.0
+control_square,f32,n=256,absent,1,256,256,256,16777216,4,packed,packed,forced,159442.0
+control_square,f32,n=256,absent,1,256,256,256,16777216,4,faer_forced,faer,fused,139384.0
+control_square,f64,n=256,absent,1,256,256,256,16777216,4,default,faer,fused,258263.0
+control_square,f64,n=256,absent,1,256,256,256,16777216,4,packed,packed,forced,301149.0
+control_square,f64,n=256,absent,1,256,256,256,16777216,4,faer_forced,faer,fused,257993.0
+control_square,c32,n=256,absent,1,256,256,256,16777216,4,default,faer,fused,499291.0
+control_square,c32,n=256,absent,1,256,256,256,16777216,4,packed,packed,forced,600308.0
+control_square,c32,n=256,absent,1,256,256,256,16777216,4,faer_forced,faer,fused,498885.0
+control_square,c64,n=256,absent,1,256,256,256,16777216,4,default,packed,above_faer_limit(volume=16777216 limit=131072),1169644.0
+control_square,c64,n=256,absent,1,256,256,256,16777216,4,packed,packed,forced,1165365.0
+control_square,c64,n=256,absent,1,256,256,256,16777216,4,faer_forced,faer,fused,1011975.0
+control_mps_site,f32,chi=64,absent,1,64,64,128,524288,4,default,faer,fused,8160.0
+control_mps_site,f32,chi=64,absent,1,64,64,128,524288,4,packed,packed,forced,21074.0
+control_mps_site,f32,chi=64,absent,1,64,64,128,524288,4,faer_forced,faer,fused,8151.0
+control_mps_site,f64,chi=64,absent,1,64,64,128,524288,4,default,faer,fused,12433.0
+control_mps_site,f64,chi=64,absent,1,64,64,128,524288,4,packed,packed,forced,30050.0
+control_mps_site,f64,chi=64,absent,1,64,64,128,524288,4,faer_forced,faer,fused,12409.0
+control_mps_site,c32,chi=64,absent,1,64,64,128,524288,4,default,faer,fused,20448.0
+control_mps_site,c32,chi=64,absent,1,64,64,128,524288,4,packed,packed,forced,39125.0
+control_mps_site,c32,chi=64,absent,1,64,64,128,524288,4,faer_forced,faer,fused,20554.0
+control_mps_site,c64,chi=64,absent,1,64,64,128,524288,4,default,packed,above_faer_limit(volume=524288 limit=131072),66600.0
+control_mps_site,c64,chi=64,absent,1,64,64,128,524288,4,packed,packed,forced,66070.0
+control_mps_site,c64,chi=64,absent,1,64,64,128,524288,4,faer_forced,faer,fused,39766.0
+control_large_m,f32,s=16 k=512 long=2048,absent,1,16,2048,512,16777216,4,default,faer,fused,146449.0
+control_large_m,f32,s=16 k=512 long=2048,absent,1,16,2048,512,16777216,4,packed,packed,forced,291281.0
+control_large_m,f32,s=16 k=512 long=2048,absent,1,16,2048,512,16777216,4,faer_forced,faer,fused,146520.0
+control_large_m,f64,s=16 k=512 long=2048,absent,1,16,2048,512,16777216,4,default,faer,fused,312344.0
+control_large_m,f64,s=16 k=512 long=2048,absent,1,16,2048,512,16777216,4,packed,packed,forced,593326.0
+control_large_m,f64,s=16 k=512 long=2048,absent,1,16,2048,512,16777216,4,faer_forced,faer,fused,312604.0
+control_large_m,c32,s=16 k=512 long=2048,absent,1,16,2048,512,16777216,4,default,faer,fused,610338.0
+control_large_m,c32,s=16 k=512 long=2048,absent,1,16,2048,512,16777216,4,packed,packed,forced,914750.0
+control_large_m,c32,s=16 k=512 long=2048,absent,1,16,2048,512,16777216,4,faer_forced,faer,fused,610343.0
+control_large_m,c64,s=16 k=512 long=2048,absent,1,16,2048,512,16777216,4,default,packed,above_faer_limit(volume=16777216 limit=131072),2050587.0
+control_large_m,c64,s=16 k=512 long=2048,absent,1,16,2048,512,16777216,4,packed,packed,forced,2054446.0
+control_large_m,c64,s=16 k=512 long=2048,absent,1,16,2048,512,16777216,4,faer_forced,faer,fused,1031483.0
+control_large_n,f32,s=16 k=512 long=2048,absent,1,2048,16,512,16777216,4,default,faer,fused,212977.0
+control_large_n,f32,s=16 k=512 long=2048,absent,1,2048,16,512,16777216,4,packed,packed,forced,264355.0
+control_large_n,f32,s=16 k=512 long=2048,absent,1,2048,16,512,16777216,4,faer_forced,faer,fused,208135.0
+control_large_n,f64,s=16 k=512 long=2048,absent,1,2048,16,512,16777216,4,default,faer,fused,494215.0
+control_large_n,f64,s=16 k=512 long=2048,absent,1,2048,16,512,16777216,4,packed,packed,forced,488498.0
+control_large_n,f64,s=16 k=512 long=2048,absent,1,2048,16,512,16777216,4,faer_forced,faer,fused,492988.0
+control_large_n,c32,s=16 k=512 long=2048,absent,1,2048,16,512,16777216,4,default,faer,fused,672757.0
+control_large_n,c32,s=16 k=512 long=2048,absent,1,2048,16,512,16777216,4,packed,packed,forced,894182.0
+control_large_n,c32,s=16 k=512 long=2048,absent,1,2048,16,512,16777216,4,faer_forced,faer,fused,672193.0
+control_large_n,c64,s=16 k=512 long=2048,absent,1,2048,16,512,16777216,4,default,packed,above_faer_limit(volume=16777216 limit=131072),1722617.0
+control_large_n,c64,s=16 k=512 long=2048,absent,1,2048,16,512,16777216,4,packed,packed,forced,1723981.0
+control_large_n,c64,s=16 k=512 long=2048,absent,1,2048,16,512,16777216,4,faer_forced,faer,fused,1468458.0
+control_large_m,f32,s=32 k=512 long=2048,absent,1,32,2048,512,33554432,4,default,faer,fused,305849.0
+control_large_m,f32,s=32 k=512 long=2048,absent,1,32,2048,512,33554432,4,packed,packed,forced,449224.0
+control_large_m,f32,s=32 k=512 long=2048,absent,1,32,2048,512,33554432,4,faer_forced,faer,fused,305653.0
+control_large_m,f64,s=32 k=512 long=2048,absent,1,32,2048,512,33554432,4,default,faer,fused,511254.0
+control_large_m,f64,s=32 k=512 long=2048,absent,1,32,2048,512,33554432,4,packed,packed,forced,1027823.0
+control_large_m,f64,s=32 k=512 long=2048,absent,1,32,2048,512,33554432,4,faer_forced,faer,fused,510164.0
+control_large_m,c32,s=32 k=512 long=2048,absent,1,32,2048,512,33554432,4,default,faer,fused,1031892.0
+control_large_m,c32,s=32 k=512 long=2048,absent,1,32,2048,512,33554432,4,packed,packed,forced,1570143.0
+control_large_m,c32,s=32 k=512 long=2048,absent,1,32,2048,512,33554432,4,faer_forced,faer,fused,1030982.0
+control_large_m,c64,s=32 k=512 long=2048,absent,1,32,2048,512,33554432,4,default,packed,above_faer_limit(volume=33554432 limit=131072),3188508.0
+control_large_m,c64,s=32 k=512 long=2048,absent,1,32,2048,512,33554432,4,packed,packed,forced,3194048.0
+control_large_m,c64,s=32 k=512 long=2048,absent,1,32,2048,512,33554432,4,faer_forced,faer,fused,2078991.0
+control_large_n,f32,s=32 k=512 long=2048,absent,1,2048,32,512,33554432,4,default,faer,fused,329741.0
+control_large_n,f32,s=32 k=512 long=2048,absent,1,2048,32,512,33554432,4,packed,packed,forced,392636.0
+control_large_n,f32,s=32 k=512 long=2048,absent,1,2048,32,512,33554432,4,faer_forced,faer,fused,322826.0
+control_large_n,f64,s=32 k=512 long=2048,absent,1,2048,32,512,33554432,4,default,faer,fused,776472.0
+control_large_n,f64,s=32 k=512 long=2048,absent,1,2048,32,512,33554432,4,packed,packed,forced,761354.0
+control_large_n,f64,s=32 k=512 long=2048,absent,1,2048,32,512,33554432,4,faer_forced,faer,fused,775828.0
+control_large_n,c32,s=32 k=512 long=2048,absent,1,2048,32,512,33554432,4,default,faer,fused,1163584.0
+control_large_n,c32,s=32 k=512 long=2048,absent,1,2048,32,512,33554432,4,packed,packed,forced,1421559.0
+control_large_n,c32,s=32 k=512 long=2048,absent,1,2048,32,512,33554432,4,faer_forced,faer,fused,1159907.0
+control_large_n,c64,s=32 k=512 long=2048,absent,1,2048,32,512,33554432,4,default,packed,above_faer_limit(volume=33554432 limit=131072),2730915.0
+control_large_n,c64,s=32 k=512 long=2048,absent,1,2048,32,512,33554432,4,packed,packed,forced,2741583.0
+control_large_n,c64,s=32 k=512 long=2048,absent,1,2048,32,512,33554432,4,faer_forced,faer,fused,2422600.0

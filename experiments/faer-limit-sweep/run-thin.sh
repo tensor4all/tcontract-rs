@@ -7,6 +7,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 sessions=${1:-3}
+start=${2:-1}
 prefix=thin-session
 idle=$root/benchmarks/scripts/idle_cpus.py
 pinned=$root/benchmarks/scripts/pinned.sh
@@ -53,7 +54,7 @@ run_pinned() {
     return 1
 }
 
-for s in $(seq 1 "$sessions"); do
+for s in $(seq "$start" $((start + sessions - 1))); do
     : > "$out/$prefix$s.csv"
     : > "$out/$prefix$s.txt"
     : > "$out/$prefix$s.guard"

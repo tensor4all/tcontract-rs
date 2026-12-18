@@ -817,12 +817,19 @@ fn main() {
     } else {
         let tp = threadteam::Pool::builder()
             .threads(threads)
+            .acquire_timeout(Duration::from_secs(10))
             .build()
             .expect("the host pool builds");
-        let pool = Pool::borrow(&tp);
+        let team = tp.into_team(threads).expect("the pool reserves a team");
+        let pool = Pool::borrow(team.pool());
         assert_eq!(pool.size(), threads, "pool width");
-        let mut exec = Exec::new(&pool, threads).expect("the exec bundle builds");
+        let mut exec = Exec::from_token(
+            team.exec(pool.size()),
+            Some(pool.workspace()),
+            tcontract_exec::BatchPolicy::default(),
+        );
         assert_eq!(exec.budget(), threads, "exec budget");
+        assert!(exec.token_ref().carries_team(), "team-carrying token");
         run_all(
             &cases,
             &c_modes,

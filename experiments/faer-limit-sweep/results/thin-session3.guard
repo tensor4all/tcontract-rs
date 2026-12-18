@@ -1,0 +1,24 @@
+=== session 3, 1T, cpus=0 ===
+pinned.sh: cpus=0 idle_window=3s max_busy=0.05 retries=3
+cpu0 busy=0.000
+appended 312 rows to /home/shinaoka/projects/workers/minisforum-w13/tcontract-rs/experiments/faer-limit-sweep/results/.tmp.3.1.csv
+cpu0 busy=0.000
+pinned.sh: cpus 0 idle before and after (attempt 1)
+=== session 3, 4T, cpus=0,1,2,3 ===
+pinned.sh: cpus=0,1,2,3 idle_window=3s max_busy=0.05 retries=3
+cpu0 busy=0.003
+cpu1 busy=0.140
+cpu2 busy=0.000
+cpu3 busy=0.003
+idle_cpus: busy CPUs [1]
+pinned.sh: cpus 0,1,2,3 busy before run (attempt 1); waiting
+cpu0 busy=0.000
+cpu1 busy=0.000
+cpu2 busy=0.000
+cpu3 busy=0.000
+appended 312 rows to /home/shinaoka/projects/workers/minisforum-w13/tcontract-rs/experiments/faer-limit-sweep/results/.tmp.3.4.csv
+cpu0 busy=0.000
+cpu1 busy=0.000
+cpu2 busy=0.000
+cpu3 busy=0.000
+pinned.sh: cpus 0,1,2,3 idle before and after (attempt 2)
