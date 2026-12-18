@@ -86,20 +86,21 @@ impl BlockSparseDesc {
     ///
     /// # Errors
     ///
-    /// Checks run in order:
+    /// Table-level checks run first:
+    /// [`BlockSparseError::SectionExtentsLen`],
+    /// [`BlockSparseError::CoordinatesLen`],
+    /// [`BlockSparseError::StridesLen`], and tensor-wide
+    /// [`BlockSparseError::Overflow`].
     ///
-    /// 1. Table lengths and section-extent `isize` bounds:
-    ///    [`BlockSparseError::SectionExtentsLen`],
-    ///    [`BlockSparseError::CoordinatesLen`],
-    ///    [`BlockSparseError::StridesLen`], and tensor-wide
-    ///    [`BlockSparseError::Overflow`].
-    /// 2. Per block in index order (`0..num_blocks`):
-    ///    [`BlockSparseError::CoordOutOfRange`],
-    ///    [`BlockSparseError::Overflow`] (strides, span, end, byte end), and
-    ///    [`BlockSparseError::SelfOverlap`].
-    /// 3. Across blocks: [`BlockSparseError::DuplicateBlock`] and
-    ///    [`BlockSparseError::Overlap`], each naming the lowest offending
-    ///    block index (and lowest partner index on ties).
+    /// Next, block-specific checks run across all blocks: per-block
+    /// [`BlockSparseError::CoordOutOfRange`], [`BlockSparseError::Overflow`]
+    /// (strides, span, end, byte end), and [`BlockSparseError::SelfOverlap`],
+    /// as well as cross-block [`BlockSparseError::DuplicateBlock`] and
+    /// [`BlockSparseError::Overlap`]. When multiple blocks fail, the error
+    /// with the lowest offending `block` index across all of these kinds is
+    /// returned (breaking ties on the same `block` index in the order:
+    /// per-block checks, `DuplicateBlock`, `Overlap`, and choosing the lowest
+    /// `other` index for pairwise errors).
     ///
     /// # Examples
     ///
@@ -191,82 +192,76 @@ impl BlockSparseDesc {
         // heap churn when inspecting extents and strides.
         let mut extents_buf = Vec::with_capacity(num_modes);
 
+        // Track the candidate error with the lowest offending block index
+        // across all block-specific validation phases (per-block, duplicate,
+        // and overlap).
+        let mut best_err: Option<(usize, BlockSparseError)> = None;
+
         for block in 0..num_blocks {
             let base = block * num_modes;
             let coords = &non_zero_coordinates[base..base + num_modes];
-            extents_buf.clear();
-            let mut is_empty = false;
-
-            for (mode, &coord) in coords.iter().enumerate() {
-                let sections = sections_per_mode[mode];
-                if coord >= sections {
-                    return Err(BlockSparseError::CoordOutOfRange {
-                        block,
-                        mode,
-                        coord,
-                        sections,
-                    });
-                }
-                let ext = section_extents[mode_section_offsets[mode] + coord];
-                if ext == 0 {
-                    is_empty = true;
-                }
-                extents_buf.push(ext);
-            }
-
-            let offset = block_offsets[block];
-            let (span, geom) = match block_strides.as_deref() {
-                None => {
-                    if is_empty {
-                        check_end_bytes(block, offset, 0, scalar)?;
-                        (0, None)
-                    } else {
-                        let span = packed_span(block, &extents_buf)?;
-                        let end = check_end_bytes(block, offset, span, scalar)?;
-                        let geom = BlockGeom::contiguous(block, offset, end);
-                        (span, Some(geom))
+            let strides = block_strides
+                .as_deref()
+                .map(|all| &all[base..base + num_modes]);
+            match validate_block(
+                block,
+                coords,
+                &sections_per_mode,
+                &mode_section_offsets,
+                &section_extents,
+                block_offsets[block],
+                strides,
+                scalar,
+                &mut extents_buf,
+            ) {
+                Ok((span, geom)) => {
+                    // INVARIANT: `check_end_bytes` verified `offset + span`
+                    // does not overflow and fits in `isize` bytes.
+                    let end = block_offsets[block] + span;
+                    required_len = required_len.max(end);
+                    block_spans.push(span);
+                    if let Some(g) = geom {
+                        non_empty.push(g);
                     }
                 }
-                Some(all_strides) => {
-                    let strides = &all_strides[base..base + num_modes];
-                    for &s in strides {
-                        if isize::try_from(s).is_err() {
-                            return Err(BlockSparseError::Overflow {
-                                block: Some(block),
-                                what: "stride",
-                            });
+                Err(err) => {
+                    if best_err.is_none() {
+                        if block == 0 {
+                            // Block 0 already failed a per-block check; no
+                            // duplicate or overlap error can name a strictly
+                            // lower block index.
+                            return Err(err);
                         }
-                    }
-                    if is_empty {
-                        check_end_bytes(block, offset, 0, scalar)?;
-                        (0, None)
-                    } else {
-                        let span = strided_span(block, &extents_buf, strides)?;
-                        let end = check_end_bytes(block, offset, span, scalar)?;
-                        let geom =
-                            BlockGeom::from_strided(block, offset, end, &extents_buf, strides)?;
-                        (span, Some(geom))
+                        best_err = Some((block, err));
                     }
                 }
-            };
-
-            // INVARIANT: `check_end_bytes` verified `offset + span` does not
-            // overflow and fits in `isize` bytes.
-            let end = offset + span;
-            required_len = required_len.max(end);
-            block_spans.push(span);
-            if let Some(g) = geom {
-                non_empty.push(g);
             }
         }
 
         if let Some((block, other)) = lowest_duplicate(&non_zero_coordinates, num_blocks, num_modes)
         {
-            return Err(BlockSparseError::DuplicateBlock { block, other });
+            if best_err
+                .as_ref()
+                .is_none_or(|&(best_idx, _)| block < best_idx)
+            {
+                best_err = Some((block, BlockSparseError::DuplicateBlock { block, other }));
+            }
         }
 
-        if let Some((block, other)) = lowest_overlap(&mut non_empty) {
-            return Err(BlockSparseError::Overlap { block, other });
+        let max_overlap_block = best_err.as_ref().map(|&(idx, _)| idx);
+        if max_overlap_block != Some(0) {
+            if let Some((block, other)) = lowest_overlap(&mut non_empty, max_overlap_block) {
+                if best_err
+                    .as_ref()
+                    .is_none_or(|&(best_idx, _)| block < best_idx)
+                {
+                    best_err = Some((block, BlockSparseError::Overlap { block, other }));
+                }
+            }
+        }
+
+        if let Some((_, err)) = best_err {
+            return Err(err);
         }
 
         Ok(Self {
@@ -805,6 +800,73 @@ impl fmt::Debug for BlockSparseDesc {
                 &&self.block_offsets[..self.block_offsets.len().min(SHOWN)],
             )
             .finish()
+    }
+}
+
+/// Validate one block's coordinates, strides, span, byte end, and self-injectivity.
+#[allow(clippy::too_many_arguments)]
+fn validate_block(
+    block: usize,
+    coords: &[usize],
+    sections_per_mode: &[usize],
+    mode_section_offsets: &[usize],
+    section_extents: &[usize],
+    offset: usize,
+    strides: Option<&[usize]>,
+    scalar: ScalarKind,
+    extents_buf: &mut Vec<usize>,
+) -> Result<(usize, Option<BlockGeom>), BlockSparseError> {
+    extents_buf.clear();
+    let mut is_empty = false;
+
+    for (mode, &coord) in coords.iter().enumerate() {
+        let sections = sections_per_mode[mode];
+        if coord >= sections {
+            return Err(BlockSparseError::CoordOutOfRange {
+                block,
+                mode,
+                coord,
+                sections,
+            });
+        }
+        let ext = section_extents[mode_section_offsets[mode] + coord];
+        if ext == 0 {
+            is_empty = true;
+        }
+        extents_buf.push(ext);
+    }
+
+    match strides {
+        None => {
+            if is_empty {
+                check_end_bytes(block, offset, 0, scalar)?;
+                Ok((0, None))
+            } else {
+                let span = packed_span(block, extents_buf)?;
+                let end = check_end_bytes(block, offset, span, scalar)?;
+                let geom = BlockGeom::contiguous(block, offset, end);
+                Ok((span, Some(geom)))
+            }
+        }
+        Some(strides) => {
+            for &s in strides {
+                if isize::try_from(s).is_err() {
+                    return Err(BlockSparseError::Overflow {
+                        block: Some(block),
+                        what: "stride",
+                    });
+                }
+            }
+            if is_empty {
+                check_end_bytes(block, offset, 0, scalar)?;
+                Ok((0, None))
+            } else {
+                let span = strided_span(block, extents_buf, strides)?;
+                let end = check_end_bytes(block, offset, span, scalar)?;
+                let geom = BlockGeom::from_strided(block, offset, end, extents_buf, strides)?;
+                Ok((span, Some(geom)))
+            }
+        }
     }
 }
 

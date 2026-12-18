@@ -25,13 +25,16 @@
 //!
 //! # Mapping to cuTENSOR
 //!
-//! Follows the cuTENSOR 2.7.0 data model (`cutensorCreateBlockSparseTensorDescriptor`);
-//! C header signatures were not verified locally (`cutensor.h` is absent on this
-//! host). As noted on `tensor4all/cpueinsum-rs#81`, cuTENSOR's block-sparse API
-//! is beta and may change; this module follows its data model rather than
-//! mirroring exact C symbol names or unverified alignment parameters.
+//! Follows the cuTENSOR 2.7.0 data model (provisionally
+//! `cutensorCreateBlockSparseTensorDescriptor`); C header signatures and
+//! parameter spellings were not verified locally (`cutensor.h` is absent on
+//! this host) and unverified alignment parameters are omitted. Treat the C
+//! symbol and parameter spellings in the table below as provisional rather than
+//! verified header names. As noted on `tensor4all/cpueinsum-rs#81`, cuTENSOR's
+//! block-sparse API is beta and may change; this module follows its data model
+//! rather than mirroring exact C symbol names.
 //!
-//! | Here | cuTENSOR 2.7.0 data model |
+//! | Here | cuTENSOR 2.7.0 data model (provisional C spellings) |
 //! | --- | --- |
 //! | [`BlockSparseDesc::num_modes`] | `numModes` |
 //! | [`BlockSparseDesc::sections_per_mode`] | `numSectionsPerMode[mode]` |

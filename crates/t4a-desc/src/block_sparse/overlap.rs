@@ -150,23 +150,28 @@ impl BlockGeom {
         }
     }
 
-    /// Materialize the sorted touched elements of a general (non-hierarchical)
-    /// block from its coalesced active modes.
-    fn materialize_general(&self, modes: &[(usize, usize)]) -> Vec<usize> {
-        let mut out = vec![self.start];
-        for &(e, s) in modes {
-            let prev_len = out.len();
-            out.reserve(prev_len * (e - 1));
-            for i in 1..e {
-                // INVARIANT: `strided_span` verified `start + Σ (e - 1) · s` fits `isize`.
-                let step = i * s;
-                for j in 0..prev_len {
-                    out.push(out[j] + step);
+    /// Append the active `(extent, stride)` modes (`extent >= 2`, `stride >= 1`)
+    /// describing this block's touched elements relative to `self.start`.
+    fn push_active_modes(&self, out: &mut Vec<(usize, usize)>) {
+        match &self.kind {
+            GeomKind::Contiguous => {
+                let len = self.end - self.start;
+                if len >= 2 {
+                    out.push((len, 1));
                 }
             }
+            GeomKind::Hierarchical { seg_len, outer } => {
+                if *seg_len >= 2 {
+                    out.push((*seg_len, 1));
+                }
+                for &(e, s, _) in outer {
+                    out.push((e, s));
+                }
+            }
+            GeomKind::General { modes } => {
+                out.extend_from_slice(modes);
+            }
         }
-        out.sort_unstable();
-        out
     }
 
     /// Collect all non-unit strides (`>= 2`) of this block for modular testing.
@@ -219,9 +224,13 @@ impl BlockGeom {
 }
 
 /// Find the lexicographically smallest overlapping pair `(block, other)` with
-/// `block < other` over all non-empty blocks.
-pub(super) fn lowest_overlap(blocks: &mut [BlockGeom]) -> Option<(usize, usize)> {
-    if blocks.len() < 2 {
+/// `block < other` over all non-empty blocks, optionally skipping pairs whose
+/// lower block index is `>= max_block`.
+pub(super) fn lowest_overlap(
+    blocks: &mut [BlockGeom],
+    max_block: Option<usize>,
+) -> Option<(usize, usize)> {
+    if blocks.len() < 2 || max_block == Some(0) {
         return None;
     }
     blocks.sort_unstable_by_key(|b| (b.start, b.id));
@@ -242,6 +251,9 @@ pub(super) fn lowest_overlap(blocks: &mut [BlockGeom]) -> Option<(usize, usize)>
             } else {
                 (cur_id, prev_id)
             };
+            if max_block.is_some_and(|lim| pair.0 >= lim) {
+                continue;
+            }
             if best.is_some_and(|b| pair >= b) {
                 continue;
             }
@@ -291,7 +303,8 @@ fn hierarchical_next_ge(outer: &[(usize, usize, usize)], rem: usize) -> Option<u
 }
 
 /// Exact intra-block injectivity check for a non-hierarchical block with
-/// coalesced active modes (`e >= 2, s >= 1`).
+/// coalesced active modes (`e >= 2, s >= 1`), without allocating a
+/// footprint-sized offset table.
 fn check_general_injective(
     block: usize,
     span: usize,
@@ -307,46 +320,164 @@ fn check_general_injective(
         }
     }
 
-    // Exact O(log s) check for 2 active modes:
-    // collision iff ∃ 0 < dx < e0, 0 < dy < e1 with dx * s0 == dy * s1,
-    // i.e. s1 / gcd(s0, s1) < e0 and s0 / gcd(s0, s1) < e1.
+    // Exact O(log s) check for 2 active modes.
     if modes.len() == 2 {
-        let ((e0, s0), (e1, s1)) = (modes[0], modes[1]);
-        let g = gcd(s0, s1);
-        if s1 / g < e0 && s0 / g < e1 {
-            return Err(BlockSparseError::SelfOverlap { block });
-        }
-        return Ok(());
+        return if pair_collides(modes[0], modes[1]) {
+            Err(BlockSparseError::SelfOverlap { block })
+        } else {
+            Ok(())
+        };
     }
 
-    // Fast pairwise check before full enumeration.
+    // Fast pairwise check before multi-mode reduction.
     for i in 0..modes.len() {
         for j in (i + 1)..modes.len() {
-            let ((e0, s0), (e1, s1)) = (modes[i], modes[j]);
-            let g = gcd(s0, s1);
-            if s1 / g < e0 && s0 / g < e1 {
+            if pair_collides(modes[i], modes[j]) {
                 return Err(BlockSparseError::SelfOverlap { block });
             }
         }
     }
 
-    // Exact check for >= 3 non-hierarchical modes: materialize relative offsets.
-    let mut offsets = Vec::with_capacity(num_elems);
-    offsets.push(0usize);
-    for &(e, s) in modes {
-        let prev_len = offsets.len();
-        for i in 1..e {
-            let step = i * s;
-            for j in 0..prev_len {
-                offsets.push(offsets[j] + step);
+    // Exact iterative extent clamping:
+    // A collision exists iff there is `d != 0` with `|d_k| < e_k` and
+    // `Σ d_k · s_k == 0`. For each mode `k`,
+    // `|d_k| · s_k == |Σ_{j != k} d_j · s_j| <= Σ_{j != k} (e_j - 1) · s_j`,
+    // so `|d_k|` cannot exceed `other_max / s_k` (and modes with `max_diff == 0`
+    // must have `d_k == 0` and can be dropped).
+    let mut work: Vec<(usize, usize)> = modes.to_vec();
+    loop {
+        if work.len() <= 1 {
+            return Ok(());
+        }
+        let mut common = 0usize;
+        for &(_, s) in &work {
+            common = gcd(common, s);
+        }
+        if common > 1 {
+            for &mut (_, ref mut s) in &mut work {
+                *s /= common;
+            }
+        }
+
+        let mut total_max = 0u128;
+        for &(e, s) in &work {
+            let term = ((e - 1) as u128)
+                .checked_mul(s as u128)
+                .expect("mode span fits u128");
+            total_max = total_max.checked_add(term).expect("total span fits u128");
+        }
+
+        let mut made_big_progress = false;
+        let mut write = 0usize;
+        for read in 0..work.len() {
+            let (e, s) = work[read];
+            let self_max = (e - 1) as u128 * s as u128;
+            let other_max = total_max - self_max;
+            let max_diff = other_max / (s as u128);
+            if max_diff == 0 {
+                made_big_progress = true;
+                continue;
+            }
+            let clamped_e = if max_diff < (e - 1) as u128 {
+                let next = (max_diff + 1) as usize;
+                if next <= e / 2 {
+                    made_big_progress = true;
+                }
+                next
+            } else {
+                e
+            };
+            work[write] = (clamped_e, s);
+            write += 1;
+        }
+        work.truncate(write);
+        if !made_big_progress {
+            break;
+        }
+    }
+
+    if work.len() <= 1 {
+        return Ok(());
+    }
+    if work.len() == 2 {
+        return if pair_collides(work[0], work[1]) {
+            Err(BlockSparseError::SelfOverlap { block })
+        } else {
+            Ok(())
+        };
+    }
+
+    // Place the two largest-extent modes in slots 0 and 1 so the O(log s)
+    // 2-variable linear Diophantine base case absorbs the widest extents, and
+    // sort the remaining modes by ascending stride so outer DFS levels prune
+    // tightly.
+    work.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    work[2..].sort_unstable_by_key(|&(e, s)| (s, e));
+
+    let mut rem_max = vec![0i128; work.len()];
+    let mut acc_max = 0i128;
+    for (k, &(e, s)) in work.iter().enumerate() {
+        rem_max[k] = acc_max;
+        let term = ((e - 1) as i128)
+            .checked_mul(s as i128)
+            .expect("mode span fits i128");
+        acc_max = acc_max.checked_add(term).expect("total span fits i128");
+    }
+
+    // By symmetry (`d -> -d`), any non-zero collision has a highest non-zero
+    // coordinate `h >= 2` with `d_h >= 1` (pairs `(0, 1)` were already checked).
+    for h in 2..work.len() {
+        let (eh, sh) = work[h];
+        let sh_i = sh as i128;
+        let max_dh = ((eh - 1) as i128).min(rem_max[h] / sh_i);
+        for dh in 1..=max_dh {
+            let acc = dh.checked_mul(sh_i).expect("partial sum fits i128");
+            if injective_dfs(&work, &rem_max, h - 1, acc) {
+                return Err(BlockSparseError::SelfOverlap { block });
             }
         }
     }
-    offsets.sort_unstable();
-    if offsets.windows(2).any(|w| w[0] == w[1]) {
-        return Err(BlockSparseError::SelfOverlap { block });
-    }
     Ok(())
+}
+
+/// Exact 2-mode self-overlap test:
+/// collision iff `∃ 0 < dx < e0, 0 < dy < e1` with `dx * s0 == dy * s1`,
+/// i.e. `s1 / gcd(s0, s1) < e0` and `s0 / gcd(s0, s1) < e1`.
+fn pair_collides((e0, s0): (usize, usize), (e1, s1): (usize, usize)) -> bool {
+    let g = gcd(s0, s1);
+    s1 / g < e0 && s0 / g < e1
+}
+
+/// Branch-and-bound search for `Σ_{j <= k} d_j · s_j == -acc` with
+/// `|d_j| < e_j`, using `O(rank)` stack space and an `O(log s)` 2-variable
+/// linear Diophantine base case at `k == 1`.
+fn injective_dfs(work: &[(usize, usize)], rem_max: &[i128], k: usize, acc: i128) -> bool {
+    if k == 1 {
+        if acc == 0 {
+            return true;
+        }
+        let (e0, s0) = work[0];
+        let (e1, s1) = work[1];
+        let lim0 = (e0 - 1) as i128;
+        let lim1 = (e1 - 1) as i128;
+        return has_linear_diophantine_2d(s0 as i128, -lim0, lim0, s1 as i128, -lim1, lim1, -acc);
+    }
+
+    let (ek, sk) = work[k];
+    let sk_i = sk as i128;
+    let lim_k = (ek - 1) as i128;
+    let bound = rem_max[k];
+    let lo = (-lim_k).max(div_ceil_i128(-bound - acc, sk_i));
+    let hi = lim_k.min(div_floor_i128(bound - acc, sk_i));
+    for dk in lo..=hi {
+        let next_acc = acc
+            .checked_add(dk.checked_mul(sk_i).expect("term fits i128"))
+            .expect("partial sum fits i128");
+        if injective_dfs(work, rem_max, k - 1, next_acc) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Exact test for whether two blocks whose bounding intervals intersect share
@@ -372,24 +503,9 @@ fn blocks_overlap(a: &BlockGeom, b: &BlockGeom) -> bool {
         return hierarchical_overlap(a, b);
     }
 
-    // Fallback when at least one block is non-hierarchical: materialize its
-    // sorted elements and test against the other block.
-    match (&a.kind, &b.kind) {
-        (GeomKind::General { modes: ma }, GeomKind::General { modes: mb }) => {
-            let ea = a.materialize_general(ma);
-            let eb = b.materialize_general(mb);
-            sorted_slices_intersect(&ea, &eb)
-        }
-        (GeomKind::General { modes }, _) => {
-            let ea = a.materialize_general(modes);
-            sorted_elements_overlap_hierarchical(&ea, b)
-        }
-        (_, GeomKind::General { modes }) => {
-            let eb = b.materialize_general(modes);
-            sorted_elements_overlap_hierarchical(&eb, a)
-        }
-        _ => unreachable!(),
-    }
+    // Fallback when at least one block is non-hierarchical: solve the exact
+    // linear Diophantine overlap equation without materializing element sets.
+    general_blocks_overlap(a, b)
 }
 
 /// Sound O(rank) modular disjointness certificate.
@@ -469,36 +585,282 @@ fn hierarchical_overlap(a: &BlockGeom, b: &BlockGeom) -> bool {
     false
 }
 
-/// Two-pointer intersection test on two sorted slices.
-fn sorted_slices_intersect(a: &[usize], b: &[usize]) -> bool {
-    let (mut i, mut j) = (0, 0);
-    while i < a.len() && j < b.len() {
-        match a[i].cmp(&b[j]) {
-            core::cmp::Ordering::Equal => return true,
-            core::cmp::Ordering::Less => i += 1,
-            core::cmp::Ordering::Greater => j += 1,
+/// Exact overlap test when at least one block is non-hierarchical, solving
+/// `Σ i_k · sa_k - Σ j_l · sb_l == b.start - a.start` without materializing
+/// footprint-sized element sets.
+fn general_blocks_overlap(a: &BlockGeom, b: &BlockGeom) -> bool {
+    let mut modes_a = Vec::new();
+    let mut modes_b = Vec::new();
+    a.push_active_modes(&mut modes_a);
+    b.push_active_modes(&mut modes_b);
+
+    // Represent each term as `(lo, hi, stride)` with `stride > 0`, seeking
+    // `Σ x_m · stride_m == target` with `lo_m <= x_m <= hi_m`.
+    let mut terms: Vec<(i128, i128, i128)> = Vec::with_capacity(modes_a.len() + modes_b.len());
+    for (e, s) in modes_a {
+        terms.push((0, (e - 1) as i128, s as i128));
+    }
+    for (e, s) in modes_b {
+        terms.push((-((e - 1) as i128), 0, s as i128));
+    }
+    let mut target = b.start as i128 - a.start as i128;
+
+    // Merge terms sharing identical strides via exact Minkowski sum:
+    // `{x + y : x in [lo1, hi1], y in [lo2, hi2]} == [lo1 + lo2, hi1 + hi2]`.
+    terms.sort_unstable_by_key(|&(_, _, s)| s);
+    let mut merged: Vec<(i128, i128, i128)> = Vec::with_capacity(terms.len());
+    for (lo, hi, s) in terms {
+        if let Some(last) = merged.last_mut() {
+            if last.2 == s {
+                last.0 += lo;
+                last.1 += hi;
+                continue;
+            }
+        }
+        merged.push((lo, hi, s));
+    }
+    let mut terms = merged;
+
+    // Iterative GCD reduction and domain tightening.
+    loop {
+        if terms.is_empty() {
+            return target == 0;
+        }
+        let mut common = 0i128;
+        for &(_, _, s) in &terms {
+            common = gcd_i128(common, s);
+        }
+        if target % common != 0 {
+            return false;
+        }
+        if common > 1 {
+            target /= common;
+            for &mut (_, _, ref mut s) in &mut terms {
+                *s /= common;
+            }
+        }
+
+        if terms.len() == 1 {
+            let (lo, hi, s) = terms[0];
+            return target % s == 0 && {
+                let q = target / s;
+                lo <= q && q <= hi
+            };
+        }
+
+        let mut total_min = 0i128;
+        let mut total_max = 0i128;
+        for &(lo, hi, s) in &terms {
+            total_min = total_min
+                .checked_add(lo.checked_mul(s).expect("lower bound fits i128"))
+                .expect("total min fits i128");
+            total_max = total_max
+                .checked_add(hi.checked_mul(s).expect("upper bound fits i128"))
+                .expect("total max fits i128");
+        }
+        if target < total_min || target > total_max {
+            return false;
+        }
+
+        let mut made_big_progress = false;
+        let mut write = 0usize;
+        for read in 0..terms.len() {
+            let (lo, hi, s) = terms[read];
+            let lo_term = lo * s;
+            let hi_term = hi * s;
+            let other_min = total_min - lo_term;
+            let other_max = total_max - hi_term;
+            let new_lo = lo.max(div_ceil_i128(target - other_max, s));
+            let new_hi = hi.min(div_floor_i128(target - other_min, s));
+            if new_lo > new_hi {
+                return false;
+            }
+            if new_lo == new_hi {
+                target -= new_lo * s;
+                total_min -= lo_term;
+                total_max -= hi_term;
+                made_big_progress = true;
+                continue;
+            }
+            if new_lo != lo || new_hi != hi {
+                if (new_hi - new_lo) <= (hi - lo) / 2 {
+                    made_big_progress = true;
+                }
+                total_min = total_min - lo_term + new_lo * s;
+                total_max = total_max - hi_term + new_hi * s;
+            }
+            terms[write] = (new_lo, new_hi, s);
+            write += 1;
+        }
+        terms.truncate(write);
+        if !made_big_progress {
+            break;
+        }
+    }
+
+    match terms.len() {
+        0 => target == 0,
+        1 => {
+            let (lo, hi, s) = terms[0];
+            target % s == 0 && {
+                let q = target / s;
+                lo <= q && q <= hi
+            }
+        }
+        2 => {
+            let (lo0, hi0, s0) = terms[0];
+            let (lo1, hi1, s1) = terms[1];
+            has_linear_diophantine_2d(s0, lo0, hi0, s1, lo1, hi1, target)
+        }
+        _ => {
+            // Put the two largest-range terms in slots 0 and 1 for the O(log s)
+            // 2D Diophantine base case, and sort remaining terms by ascending
+            // stride for tight branch-and-bound pruning.
+            terms
+                .sort_unstable_by(|a, b| (b.1 - b.0).cmp(&(a.1 - a.0)).then_with(|| a.2.cmp(&b.2)));
+            terms[2..].sort_unstable_by_key(|&(lo, hi, s)| (s, hi - lo));
+
+            let mut rem_min = vec![0i128; terms.len()];
+            let mut rem_max = vec![0i128; terms.len()];
+            let mut acc_min = 0i128;
+            let mut acc_max = 0i128;
+            for (k, &(lo, hi, s)) in terms.iter().enumerate() {
+                rem_min[k] = acc_min;
+                rem_max[k] = acc_max;
+                acc_min += lo * s;
+                acc_max += hi * s;
+            }
+            overlap_dfs(&terms, &rem_min, &rem_max, terms.len() - 1, target)
+        }
+    }
+}
+
+/// Branch-and-bound search for `Σ_{j <= k} x_j · s_j == rem_target` with
+/// `lo_j <= x_j <= hi_j`, using an `O(log s)` 2-variable base case at `k == 1`.
+fn overlap_dfs(
+    terms: &[(i128, i128, i128)],
+    rem_min: &[i128],
+    rem_max: &[i128],
+    k: usize,
+    rem_target: i128,
+) -> bool {
+    if k == 1 {
+        let (lo0, hi0, s0) = terms[0];
+        let (lo1, hi1, s1) = terms[1];
+        return has_linear_diophantine_2d(s0, lo0, hi0, s1, lo1, hi1, rem_target);
+    }
+    let (lo_k, hi_k, s_k) = terms[k];
+    let x_lo = lo_k.max(div_ceil_i128(rem_target - rem_max[k], s_k));
+    let x_hi = hi_k.min(div_floor_i128(rem_target - rem_min[k], s_k));
+    for x_k in x_lo..=x_hi {
+        let next_target = rem_target
+            .checked_sub(x_k.checked_mul(s_k).expect("term fits i128"))
+            .expect("remaining target fits i128");
+        if overlap_dfs(terms, rem_min, rem_max, k - 1, next_target) {
+            return true;
         }
     }
     false
 }
 
-/// Test whether any element in sorted slice `elems` lies in hierarchical block `b`.
-fn sorted_elements_overlap_hierarchical(elems: &[usize], b: &BlockGeom) -> bool {
-    let mut idx = elems.partition_point(|&x| x < b.start);
-    while idx < elems.len() {
-        let x = elems[idx];
-        if x >= b.end {
-            return false;
-        }
-        let Some((b0, b1)) = b.next_segment_ge(x) else {
-            return false;
-        };
-        if b0 <= x && x < b1 {
-            return true;
-        }
-        idx += elems[idx..].partition_point(|&v| v < b0);
+/// Whether there exist integers `x in [x_lo, x_hi]` and `y in [y_lo, y_hi]`
+/// satisfying `a * x + b * y == c`, where `a > 0` and `b > 0`.
+fn has_linear_diophantine_2d(
+    a: i128,
+    x_lo: i128,
+    x_hi: i128,
+    b: i128,
+    y_lo: i128,
+    y_hi: i128,
+    c: i128,
+) -> bool {
+    debug_assert!(a > 0 && b > 0);
+    if x_lo > x_hi || y_lo > y_hi {
+        return false;
     }
-    false
+    let (g, u, _) = extended_gcd_i128(a, b);
+    if c % g != 0 {
+        return false;
+    }
+    let a1 = a / g;
+    let b1 = b / g;
+    let c1 = c / g;
+
+    // Particular solution `(x0, y0)` with `0 <= x0 < b1` so intermediate
+    // products stay strictly below `2^126` (all strides fit in `isize`).
+    let u_mod = u.rem_euclid(b1);
+    let c1_mod = c1.rem_euclid(b1);
+    let x0 = u_mod.checked_mul(c1_mod).expect("u_mod * c1_mod fits i128") % b1;
+    let a1_x0 = a1.checked_mul(x0).expect("a1 * x0 fits i128");
+    let y0 = c1.checked_sub(a1_x0).expect("c1 - a1 * x0 fits i128") / b1;
+    debug_assert_eq!(a1 * x0 + b1 * y0, c1);
+
+    // General solution: `x(t) = x0 + t * b1`, `y(t) = y0 - t * a1`.
+    let tx_lo = div_ceil_i128(x_lo - x0, b1);
+    let tx_hi = div_floor_i128(x_hi - x0, b1);
+    let ty_lo = div_ceil_i128(y0 - y_hi, a1);
+    let ty_hi = div_floor_i128(y0 - y_lo, a1);
+
+    let t_lo = tx_lo.max(ty_lo);
+    let t_hi = tx_hi.min(ty_hi);
+    if t_lo <= t_hi {
+        let x = x0 + t_lo * b1;
+        let y = y0 - t_lo * a1;
+        debug_assert!(x_lo <= x && x <= x_hi);
+        debug_assert!(y_lo <= y && y <= y_hi);
+        debug_assert_eq!(a * x + b * y, c);
+        true
+    } else {
+        false
+    }
+}
+
+/// Extended Euclidean algorithm: returns `(g, u, v)` with `g = gcd(a, b) > 0`
+/// and `u * a + v * b == g` for `a > 0, b > 0`.
+const fn extended_gcd_i128(a: i128, b: i128) -> (i128, i128, i128) {
+    let (mut old_r, mut r) = (a, b);
+    let (mut old_s, mut s) = (1i128, 0i128);
+    let (mut old_t, mut t) = (0i128, 1i128);
+    while r != 0 {
+        let q = old_r / r;
+        let next_r = old_r - q * r;
+        old_r = r;
+        r = next_r;
+        let next_s = old_s - q * s;
+        old_s = s;
+        s = next_s;
+        let next_t = old_t - q * t;
+        old_t = t;
+        t = next_t;
+    }
+    (old_r, old_s, old_t)
+}
+
+/// Exact mathematical `floor(n / d)` for `d > 0`.
+#[inline]
+const fn div_floor_i128(n: i128, d: i128) -> i128 {
+    n.div_euclid(d)
+}
+
+/// Exact mathematical `ceil(n / d)` for `d > 0`.
+#[inline]
+const fn div_ceil_i128(n: i128, d: i128) -> i128 {
+    let q = n.div_euclid(d);
+    let r = n.rem_euclid(d);
+    if r == 0 {
+        q
+    } else {
+        q + 1
+    }
+}
+
+const fn gcd_i128(mut a: i128, mut b: i128) -> i128 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a
 }
 
 const fn gcd(mut a: usize, mut b: usize) -> usize {

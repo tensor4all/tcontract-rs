@@ -421,6 +421,152 @@ fn per_block_errors_report_lowest_failing_block_across_kinds() {
 }
 
 #[test]
+fn mixed_phase_errors_report_lowest_block_index_across_all_kinds() {
+    // 1. Out-of-range coordinate at block 2 must not win over overlap at blocks (0, 1).
+    let err = BlockSparseDesc::new(
+        ScalarKind::F64,
+        vec![2],
+        vec![2, 2],
+        vec![0, 1, 5],
+        vec![0, 1, 10],
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(err, BlockSparseError::Overlap { block: 0, other: 1 });
+
+    // 2. Overflow at block 2 must not win over overlap at blocks (0, 1):
+    // three one-element blocks at offsets [0, 0, usize::MAX].
+    let err = BlockSparseDesc::new(
+        ScalarKind::F64,
+        vec![3],
+        vec![1, 1, 1],
+        vec![0, 1, 2],
+        vec![0, 0, usize::MAX],
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(err, BlockSparseError::Overlap { block: 0, other: 1 });
+
+    // 3. Duplicate at blocks (1, 2) must not mask overlap at blocks (0, 1).
+    let err = BlockSparseDesc::new(
+        ScalarKind::F64,
+        vec![2],
+        vec![1, 1],
+        vec![0, 1, 1],
+        vec![0, 0, 1],
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(err, BlockSparseError::Overlap { block: 0, other: 1 });
+
+    // 4. Duplicate at blocks (1, 2) must not win over a lower-index range error at block 0.
+    let err = BlockSparseDesc::new(
+        ScalarKind::F64,
+        vec![2],
+        vec![1, 1],
+        vec![5, 0, 0],
+        vec![0, 1, 2],
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        BlockSparseError::CoordOutOfRange {
+            block: 0,
+            mode: 0,
+            coord: 5,
+            sections: 2,
+        }
+    );
+
+    // 5. Out-of-range at block 1 must not mask duplicate at blocks (0, 2).
+    let err = BlockSparseDesc::new(
+        ScalarKind::F64,
+        vec![2],
+        vec![1, 1],
+        vec![0, 5, 0],
+        vec![0, 1, 2],
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(err, BlockSparseError::DuplicateBlock { block: 0, other: 2 });
+
+    // 6. Out-of-range at block 1 must not mask overlap at blocks (0, 2).
+    let err = BlockSparseDesc::new(
+        ScalarKind::F64,
+        vec![2],
+        vec![2, 2],
+        vec![0, 5, 1],
+        vec![0, 10, 1],
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(err, BlockSparseError::Overlap { block: 0, other: 2 });
+
+    // 7. SelfOverlap at block 2 must not mask overlap at blocks (0, 1).
+    let err = BlockSparseDesc::new(
+        ScalarKind::F64,
+        vec![3, 1],
+        vec![2, 2, 2, 2],
+        vec![0, 0, 1, 0, 2, 0],
+        vec![0, 1, 10],
+        Some(vec![1, 2, 1, 2, 0, 1]),
+    )
+    .unwrap_err();
+    assert_eq!(err, BlockSparseError::Overlap { block: 0, other: 1 });
+
+    // 8. Overflow at block 0 wins over higher-index overlap/duplicate at blocks (1, 2).
+    let err = BlockSparseDesc::new(
+        ScalarKind::F64,
+        vec![2],
+        vec![1, 1],
+        vec![0, 1, 1],
+        vec![usize::MAX, 0, 0],
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        BlockSparseError::Overflow {
+            block: Some(0),
+            what: "block end",
+        }
+    );
+
+    // 9. Tie at the same lowest block index breaks in check order:
+    // per-block (CoordOutOfRange / Overflow / SelfOverlap) > DuplicateBlock > Overlap.
+    let err = BlockSparseDesc::new(
+        ScalarKind::F64,
+        vec![2],
+        vec![1, 1],
+        vec![0, 0],
+        vec![0, 0],
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(err, BlockSparseError::DuplicateBlock { block: 0, other: 1 });
+
+    let err = BlockSparseDesc::new(
+        ScalarKind::F64,
+        vec![2],
+        vec![1, 1],
+        vec![5, 5],
+        vec![0, 0],
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        BlockSparseError::CoordOutOfRange {
+            block: 0,
+            mode: 0,
+            coord: 5,
+            sections: 2,
+        }
+    );
+}
+
+#[test]
 fn check_len_names_lowest_block_past_end_not_longest() {
     // Ends: block 0 at 8, block 1 at 4, block 2 at 12.
     let desc = BlockSparseDesc::new(

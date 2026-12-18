@@ -408,3 +408,219 @@ fn exact_disjointness_matches_brute_force_oracle_on_small_2d_strided_pairs() {
         }
     }
 }
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn large_non_hierarchical_3d_injective_block_avoids_footprint_allocation() {
+    // Regression: one F32 block with extents [1 << 58, 2, 2] and strides [4, 5, 6]
+    // is injective (the four inner offsets {0, 5, 6, 11} have distinct residues
+    // mod 4) and its byte end fits isize, so validation must succeed without
+    // allocating a footprint-sized offset table.
+    let huge = 1usize << 58;
+    let desc = BlockSparseDesc::new(
+        ScalarKind::F32,
+        vec![1, 1, 1],
+        vec![huge, 2, 2],
+        vec![0, 0, 0],
+        vec![0],
+        Some(vec![4, 5, 6]),
+    )
+    .unwrap();
+    assert_eq!(desc.block_span(0), (1usize << 60) + 8);
+
+    // Same huge extent with an actual 3-way collision (4 + 5 == 9) is still
+    // rejected as SelfOverlap without allocating.
+    let err = BlockSparseDesc::new(
+        ScalarKind::F32,
+        vec![1, 1, 1],
+        vec![huge, 2, 2],
+        vec![0, 0, 0],
+        vec![0],
+        Some(vec![4, 5, 9]),
+    )
+    .unwrap_err();
+    assert_eq!(err, BlockSparseError::SelfOverlap { block: 0 });
+
+    // Two large extents [1 << 28, 1 << 28, 2]: injective when s2 = (4 << 56) + 2,
+    // self-overlapping when s2 = (4 << 56) + 3.
+    let mid = 1usize << 28;
+    assert!(BlockSparseDesc::new(
+        ScalarKind::F32,
+        vec![1, 1, 1],
+        vec![mid, mid, 2],
+        vec![0, 0, 0],
+        vec![0],
+        Some(vec![4, (4 << 28) + 1, (4 << 56) + 2]),
+    )
+    .is_ok());
+    assert_eq!(
+        BlockSparseDesc::new(
+            ScalarKind::F32,
+            vec![1, 1, 1],
+            vec![mid, mid, 2],
+            vec![0, 0, 0],
+            vec![0],
+            Some(vec![4, (4 << 28) + 1, (4 << 56) + 3]),
+        )
+        .unwrap_err(),
+        BlockSparseError::SelfOverlap { block: 0 }
+    );
+
+    // Two huge extents with near-equal strides [1 << 30, (1 << 30) + 1] that
+    // would ping-pong single-unit clamping: must terminate immediately and give
+    // the exact injective vs self-overlap boundary at extent 1 << 29 vs (1 << 29) + 1.
+    let half_gig = 1usize << 29;
+    let gig = 1usize << 30;
+    assert!(BlockSparseDesc::new(
+        ScalarKind::F32,
+        vec![1, 1, 1],
+        vec![half_gig, half_gig, 2],
+        vec![0, 0, 0],
+        vec![0],
+        Some(vec![gig, gig + 1, half_gig + 1]),
+    )
+    .is_ok());
+    assert_eq!(
+        BlockSparseDesc::new(
+            ScalarKind::F32,
+            vec![1, 1, 1],
+            vec![half_gig + 1, half_gig, 2],
+            vec![0, 0, 0],
+            vec![0],
+            Some(vec![gig, gig + 1, half_gig + 1]),
+        )
+        .unwrap_err(),
+        BlockSparseError::SelfOverlap { block: 0 }
+    );
+
+    // Pairwise overlap against the huge non-hierarchical block must also avoid
+    // materializing its elements: offset 3 lies in a gap (disjoint), while
+    // offset 11 (= 0*4 + 1*5 + 1*6) collides.
+    assert!(BlockSparseDesc::new(
+        ScalarKind::F32,
+        vec![2, 2, 2],
+        vec![huge, 1, 2, 1, 2, 1],
+        vec![0, 0, 0, 1, 1, 1],
+        vec![0, 3],
+        Some(vec![4, 5, 6, 1, 1, 1]),
+    )
+    .is_ok());
+    assert_eq!(
+        BlockSparseDesc::new(
+            ScalarKind::F32,
+            vec![2, 2, 2],
+            vec![huge, 1, 2, 1, 2, 1],
+            vec![0, 0, 0, 1, 1, 1],
+            vec![0, 11],
+            Some(vec![4, 5, 6, 1, 1, 1]),
+        )
+        .unwrap_err(),
+        BlockSparseError::Overlap { block: 0, other: 1 }
+    );
+
+    // Two huge non-hierarchical blocks with strides [8, 9, 10] touch residues
+    // {0, 1, 2, 3} mod 8 at offset 0 and {4, 5, 6, 7} mod 8 at offset 4 (disjoint),
+    // but collide at offset 1.
+    let half_huge = 1usize << 57;
+    assert!(BlockSparseDesc::new(
+        ScalarKind::F32,
+        vec![2, 1, 1],
+        vec![half_huge, half_huge, 2, 2],
+        vec![0, 0, 0, 1, 0, 0],
+        vec![0, 4],
+        Some(vec![8, 9, 10, 8, 9, 10]),
+    )
+    .is_ok());
+    assert_eq!(
+        BlockSparseDesc::new(
+            ScalarKind::F32,
+            vec![2, 1, 1],
+            vec![half_huge, half_huge, 2, 2],
+            vec![0, 0, 0, 1, 0, 0],
+            vec![0, 1],
+            Some(vec![8, 9, 10, 8, 9, 10]),
+        )
+        .unwrap_err(),
+        BlockSparseError::Overlap { block: 0, other: 1 }
+    );
+}
+
+/// Brute-force reference set of touched elements for a 3D block, returning
+/// `None` if the block aliases itself.
+fn brute_force_3d(offset: usize, ext: [usize; 3], stride: [usize; 3]) -> Option<Vec<usize>> {
+    let mut elems = Vec::with_capacity(ext[0] * ext[1] * ext[2]);
+    for i0 in 0..ext[0] {
+        for i1 in 0..ext[1] {
+            for i2 in 0..ext[2] {
+                elems.push(offset + i0 * stride[0] + i1 * stride[1] + i2 * stride[2]);
+            }
+        }
+    }
+    elems.sort_unstable();
+    let len = elems.len();
+    elems.dedup();
+    (elems.len() == len).then_some(elems)
+}
+
+#[test]
+fn exact_3d_injectivity_and_overlap_matches_brute_force_oracle() {
+    let shapes = [[2, 2, 2], [3, 2, 2], [2, 3, 2]];
+    let strides = [
+        [2, 3, 4],
+        [2, 3, 5],
+        [3, 4, 5],
+        [4, 5, 6],
+        [2, 5, 7],
+        [3, 5, 8],
+    ];
+    let offsets = [0usize, 1, 2, 3, 7];
+
+    for &ea in &shapes {
+        for &sa in &strides {
+            let set_a = brute_force_3d(0, ea, sa);
+            for &eb in &shapes {
+                for &sb in &strides {
+                    for &off_b in &offsets {
+                        let set_b = brute_force_3d(off_b, eb, sb);
+                        let got = BlockSparseDesc::new(
+                            ScalarKind::F64,
+                            vec![2, 2, 2],
+                            vec![ea[0], eb[0], ea[1], eb[1], ea[2], eb[2]],
+                            vec![0, 0, 0, 1, 1, 1],
+                            vec![0, off_b],
+                            Some(vec![sa[0], sa[1], sa[2], sb[0], sb[1], sb[2]]),
+                        );
+                        match (set_a.as_deref(), set_b.as_deref()) {
+                            (None, _) => assert_eq!(
+                                got.unwrap_err(),
+                                BlockSparseError::SelfOverlap { block: 0 },
+                                "ea={ea:?} sa={sa:?} eb={eb:?} sb={sb:?} off_b={off_b}"
+                            ),
+                            (Some(_), None) => assert_eq!(
+                                got.unwrap_err(),
+                                BlockSparseError::SelfOverlap { block: 1 },
+                                "ea={ea:?} sa={sa:?} eb={eb:?} sb={sb:?} off_b={off_b}"
+                            ),
+                            (Some(a), Some(b)) => {
+                                let overlaps = a.iter().any(|x| b.binary_search(x).is_ok());
+                                if overlaps {
+                                    assert_eq!(
+                                        got.unwrap_err(),
+                                        BlockSparseError::Overlap { block: 0, other: 1 },
+                                        "ea={ea:?} sa={sa:?} eb={eb:?} sb={sb:?} off_b={off_b}"
+                                    );
+                                } else {
+                                    assert!(
+                                        got.is_ok(),
+                                        "false overlap for ea={ea:?} sa={sa:?} eb={eb:?} sb={sb:?} off_b={off_b}: {:?}",
+                                        got.unwrap_err()
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
