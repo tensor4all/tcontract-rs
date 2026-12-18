@@ -69,6 +69,7 @@
 
 mod desc;
 mod error;
+mod overlap;
 
 pub use desc::BlockSparseDesc;
 pub use error::BlockSparseError;
