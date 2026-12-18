@@ -67,13 +67,17 @@ fn the_external_record_is_the_manifest_s() {
     // fixtures used to store (the digest the package pinned).
     assert!(record.system("nowhere").is_none());
     let ccsd = record.system("ccsd-nk2").expect("a system");
-    assert_eq!(ccsd.mesh().expect("a mesh"), Mesh::new(&[2, 1, 1]).unwrap());
+    let ccsd_mesh = system_mesh(ccsd).expect("a mesh");
+    assert_eq!(ccsd_mesh, Mesh::new(&[2, 1, 1]).unwrap());
     assert_eq!(
-        ccsd.mesh().unwrap().digest().expect("the two-point table"),
+        ccsd_mesh.digest().expect("the two-point table"),
         "570d9df4d176b54b005541988a370cde5883b7e1abb340baff293cc0887228d3"
     );
     let he2 = record.system("he2-112").expect("a system");
-    assert_eq!(he2.mesh().expect("a mesh"), Mesh::new(&[1, 1, 2]).unwrap());
+    assert_eq!(
+        system_mesh(he2).expect("a mesh"),
+        Mesh::new(&[1, 1, 2]).unwrap()
+    );
     assert_eq!(
         he2.calls_of("pbc_rccsd_t_corpus/T.disconnected").count(),
         48
@@ -139,13 +143,15 @@ fn a_fixture_mesh_of_another_size_is_refused() {
         tensors: BTreeMap::new(),
         calls: Vec::new(),
     };
-    let error = system.mesh().expect_err("three k-points").to_string();
+    let error = system_mesh(&system)
+        .expect_err("three k-points")
+        .to_string();
     assert!(error.contains("has 2 k-points, not 3"), "{error}");
     let bad = System {
         mesh: vec![0, 1, 1],
         ..system
     };
-    let error = bad.mesh().expect_err("no extent").to_string();
+    let error = system_mesh(&bad).expect_err("no extent").to_string();
     assert!(error.contains("not three positive extents"), "{error}");
 }
 
@@ -213,7 +219,7 @@ fn a_missing_or_other_fixture_is_refused_with_the_remedy() {
             assert!(error.contains(expected), "{error}");
         }
     };
-    let error = Fixture::open(None, manifest).expect_err("no path");
+    let error = open_fixture(None, manifest).expect_err("no path");
     assert!(
         error
             .to_string()
@@ -225,7 +231,7 @@ fn a_missing_or_other_fixture_is_refused_with_the_remedy() {
     let unique = format!("zqcbench-record-test-{}.json", std::process::id());
     let absent = std::env::temp_dir().join(format!("absent-{unique}"));
     let _ = std::fs::remove_file(&absent);
-    let error = Fixture::open(Some(absent.as_path()), manifest).expect_err("not there");
+    let error = open_fixture(Some(absent.as_path()), manifest).expect_err("not there");
     assert!(
         error.to_string().contains(absent.to_str().unwrap()),
         "{error}"
@@ -240,10 +246,128 @@ fn a_missing_or_other_fixture_is_refused_with_the_remedy() {
         "{\"schema\": \"zqcbench-call-realizations/2\", \"passed\": true}",
     )
     .unwrap();
-    let error = Fixture::open(Some(other_path.as_path()), manifest).expect_err("another digest");
+    let error = open_fixture(Some(other_path.as_path()), manifest).expect_err("another digest");
     assert!(
         error.to_string().contains("the record hashes to"),
         "{error}"
     );
     says_how(&error);
+}
+
+/// A fixture system whose parent-tensor map holds another count than the
+/// corpus bound is refused, and the refusal names the remedy like every
+/// other one.  The record here is synthetic (the manifest's own rows, mesh
+/// and binding, with a wrong parent count), so this negative also runs --
+/// and passes, refusing -- without the fixture, which g12's exact-failure
+/// count depends on.
+#[test]
+fn a_system_with_another_parent_count_is_refused_with_the_remedy() {
+    use crate::seed::sha256::{hex, sha256};
+    use crate::seed::static_corpus::CORPUS_SOURCE_COMMIT;
+    use tcontract_testkit::zqcbench::{Calls, Fork, Parent, ReferenceMesh, Stated};
+    let manifest = SeedManifest::corpus();
+    let mut tensors = BTreeMap::new();
+    for index in 0..13 {
+        tensors.insert(
+            format!("p{index}"),
+            Parent {
+                labels: "ov".to_string(),
+                extents: vec![1, 1],
+                values: vec![0.0, 0.0],
+            },
+        );
+    }
+    let mut record = Record {
+        schema: SCHEMA.to_string(),
+        fork: Fork {
+            commit: String::new(),
+            branch: String::new(),
+        },
+        pyscf: String::new(),
+        passed: true,
+        reference_mesh: ReferenceMesh {
+            mesh: manifest.momentum.mesh.as_slice().to_vec(),
+            nk: manifest.momentum.nk(),
+            gamma_index: manifest.momentum.gamma_index,
+            kconserv_sha256: manifest
+                .momentum
+                .mesh
+                .digest()
+                .expect("the reference table"),
+        },
+        calls: Calls {
+            ccsd: BTreeMap::new(),
+            triples: BTreeMap::new(),
+        },
+        realized: Vec::new(),
+        plan_only: Vec::new(),
+        fixture: vec![
+            System {
+                name: "ccsd-nk2".to_string(),
+                mesh: vec![2, 1, 1],
+                nk: 2,
+                o: 1,
+                v: 1,
+                tensors,
+                calls: Vec::new(),
+            },
+            System {
+                name: "he2-112".to_string(),
+                mesh: vec![1, 1, 2],
+                nk: 2,
+                o: 1,
+                v: 1,
+                tensors: BTreeMap::new(),
+                calls: Vec::new(),
+            },
+        ],
+    };
+    // The manifest's row sets and call-table counts, so every non-completeness
+    // check of the reader holds and the refusal below is the wholeness one.
+    for row in manifest.rows.iter().filter(|row| row.is_realized()) {
+        record.realized.push(row.name().to_string());
+        let (corpus, case) = row.name().split_once('/').expect("`corpus/case`");
+        match corpus {
+            "pbc_rccsd_corpus" => {
+                record.calls.ccsd.insert(case.to_string(), 1);
+            }
+            "pbc_rccsd_t_corpus" => {
+                record.calls.triples.insert(case.to_string(), 1);
+            }
+            _ => {}
+        }
+    }
+    for row in manifest.rows.iter().filter(|row| row.is_plan_only()) {
+        record.plan_only.push(Stated {
+            row: row.name().to_string(),
+            metadata: Vec::new(),
+            reason: String::new(),
+        });
+    }
+    let text = serde_json::to_string(&record).expect("the synthetic record is JSON");
+    let manifest = crate::seed::manifest::build(|manifest| {
+        manifest.momentum.record.sha256 = hex(&sha256(text.as_bytes()));
+    });
+    let unique = format!("zqcbench-record-test-{}.json", std::process::id());
+    let extra = std::env::temp_dir().join(format!("extra-{unique}"));
+    let _removed = Removed(extra.clone());
+    std::fs::write(&extra, &text).unwrap();
+    let error = open_fixture(Some(extra.as_path()), &manifest).expect_err("wrong parent counts");
+    let error = error.to_string();
+    assert!(
+        error.contains("ccsd-nk2: 13 parent tensors, not 12"),
+        "{error}"
+    );
+    // The remedy names the binding the reader was given -- here the altered
+    // one, whose digest is the synthetic bytes' -- and how to get the record.
+    for expected in [
+        "the Rule 2A conformance tests read",
+        CORPUS_REPOSITORY,
+        CORPUS_SOURCE_COMMIT,
+        manifest.momentum.record.sha256.as_str(),
+        "git clone",
+        "To get it:",
+    ] {
+        assert!(error.contains(expected), "{error}");
+    }
 }

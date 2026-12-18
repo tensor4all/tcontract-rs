@@ -11,6 +11,11 @@ description = "Test support for the tcontract stack: an independent label oracle
 num-complex = { workspace = true }
 rand = { workspace = true }
 rand_chacha = "0.3"
+# The ZQCBench Rule 2A record reader (`zqcbench`): the same float parsing the
+# bench's serde_json carries (`float_roundtrip`), so a record's doubles are
+# read identically on both sides.
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
 strided-view = { workspace = true }
 # The second backend implements the contraction interface and reads Problem
 # roles; the oracle and fixtures below share no code with it.

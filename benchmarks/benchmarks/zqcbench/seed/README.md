@@ -25,7 +25,12 @@ repository and a refreshed copy here, never an edit to these files.
 `benchmarks/src/seed/` is a close translation of the package's `rng.py`,
 `scope.py`, `generator.py`, `contract.py` and `momentum.py`; the translation
 map and license history are in `docs/provenance.md`, and the phase history
-in `docs/worklogs/`. The provenance evidence — policies, recordings, scope
+in `docs/worklogs/`. The Rule 2A record reader and the development/oracle
+tools — the reference-vectors and oracle-digest scripts — are single-owned in
+`crates/tcontract-testkit` (`src/zqcbench.rs` and `tools/`), which the bench
+depends on for its tests only, never at run time; the script paths under
+`benchmarks/scripts/` remain as thin wrappers that delegate to those tools.
+The provenance evidence — policies, recordings, scope
 provenance, selection numbers, canonical calls — stays in the corpus
 repository, which alone owns it; the harness vendors none of it. The anchor
 bundle (the operands the application recorded, outside git) is external
@@ -56,7 +61,9 @@ The tests read `call_realizations.json` from a checkout of the pinned
 commit through `ZQCBENCH_CALL_REALIZATIONS`, holding it to the manifest's
 `momentum.record` binding (digest and schema), the reference mesh and its
 kconserv digest, the realized and plan-only row sets, and the captured-calls
-fixture (`benchmarks/src/seed/record/`); missing fails with remedy. Normal
+fixture (`tcontract-testkit::zqcbench`, the reader's single owner,
+re-exported by the tests' shims in `benchmarks/src/seed/record.rs` and
+`benchmarks/benchmarks/zqcbench/record.rs`); missing fails with remedy. Normal
 commands never read it.
 
 ```sh
@@ -68,7 +75,8 @@ ZQCBENCH_CALL_REALIZATIONS=$PWD/tcontract-qcbench/corpus/seed_generator/call_rea
 ## Reference vectors and oracle digests (computed locally, not in CI)
 
 To compare the port with the package on the corpus's own tensors,
-`benchmarks/scripts/zqcbench_reference_vectors.py` runs the *package's*
+`crates/tcontract-testkit/tools/zqcbench_reference_vectors.py` (wrapped at
+the old `benchmarks/scripts/` path) runs the *package's*
 generator (numpy) and writes the SHA-256 of three windows of each of the
 121 tensors, of the whole tensors of at most 128 MiB, and of the same
 tensors at the deterministic L2 extents, with the package's identity; a
@@ -86,7 +94,8 @@ ZQCBENCH_REFERENCE_VECTORS=$PWD/vectors.json \
 
 The expected values of the philox and scope oracle tests are SHA-256
 digests computed from the same package:
-`benchmarks/scripts/zqcbench_oracle_digests.py` recomputes them (numpy and
+`crates/tcontract-testkit/tools/zqcbench_oracle_digests.py` (wrapped at the
+old `benchmarks/scripts/` path) recomputes them (numpy and
 the corpus package), `--update` rewrites the digest literals in
 `benchmarks/src/seed/philox/tests.rs` and
 `benchmarks/src/seed/scope/tests.rs`, and `--check` refuses a package that

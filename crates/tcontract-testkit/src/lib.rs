@@ -4,6 +4,7 @@
 //! |---|---|
 //! | [`oracle`] | an independent label oracle: brute force over label assignments, sharing no code with the planner; `rank_k_reference` expresses `op(A) op(A)^{H\|T}` through it |
 //! | [`fixtures`] | seeded data and layout helpers |
+//! | [`zqcbench`] | the ZQCBench Rule 2A record reader (`call_realizations.json`), held to an explicit binding context the bench supplies, and the development/oracle tools under `tools/` |
 //! | [`NaiveBackend`] | a second implementation of the contraction interface: a plain loop nest over the validated problem's roles |
 //! | [`custom_kernels`] | a downstream crate's own packed micro-kernels, for the selection and ownership contracts |
 //!
@@ -20,6 +21,7 @@
 pub mod custom_kernels;
 pub mod fixtures;
 pub mod oracle;
+pub mod zqcbench;
 
 use strided_view::{StridedView, StridedViewMut};
 use tcontract::api::{

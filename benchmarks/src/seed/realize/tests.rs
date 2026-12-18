@@ -14,7 +14,7 @@ use super::{call_metadata, fill, operands, Generated, Mapping};
 use crate::seed::generator::{element, to_le_bytes, TensorRequest, DEFAULT_CHUNK_ELEMS};
 use crate::seed::manifest::{Read, Realization, SeedManifest};
 use crate::seed::momentum::Mesh;
-use crate::seed::record::{external, Call, Record, System};
+use crate::seed::record::{external, system_mesh, Call, Record, System};
 use crate::seed::sha256::{hex, sha256};
 use crate::seed::SeedError;
 
@@ -114,7 +114,7 @@ fn digest(operand: &[C]) -> String {
 fn check_calls(exec: &mut Exec<'_>, manifest: &SeedManifest, record: &Record) -> usize {
     let mut checked = 0;
     for system in &record.fixture {
-        let mesh = system.mesh().expect("the system's mesh");
+        let mesh = system_mesh(system).expect("the system's mesh");
         for call in &system.calls {
             let row = manifest
                 .rows
@@ -250,7 +250,7 @@ fn a_generated_operand_is_its_parents_elements() {
         // At the extent of each fixture system, at every metadata the route
         // called the row with there.
         for system in &record.fixture {
-            let mesh = system.mesh().expect("the system's mesh");
+            let mesh = system_mesh(system).expect("the system's mesh");
             for row in manifest.rows.iter().filter(|row| {
                 row.realization
                     .as_ref()

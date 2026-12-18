@@ -94,5 +94,10 @@ path = "benchmarks/tcontract/exec_entry/exec_entry.rs"
 name = "fused_gemm"
 path = "benchmarks/tcontract/fused_gemm/fused_gemm.rs"
 
+[dev-dependencies]
+# The Rule 2A record reader and the development/oracle tools live in the
+# testkit; the bench depends on it for its tests only, never at run time.
+tcontract-testkit = { path = "../crates/tcontract-testkit" }
+
 [lints]
 workspace = true
