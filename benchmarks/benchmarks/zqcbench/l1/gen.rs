@@ -15,7 +15,7 @@ use num_complex::Complex;
 use tcontract_bench::seed::generator::{
     to_le_bytes, DType, SeedElem, TensorRequest, DEFAULT_CHUNK_ELEMS,
 };
-use tcontract_bench::seed::manifest::SeedManifest;
+use tcontract_bench::seed::manifest::TensorRegistry;
 use tcontract_bench::seed::{sha256, SeedError};
 use tcontract_exec::Exec;
 
@@ -33,11 +33,14 @@ struct Made {
 }
 
 /// `seed-gen`.
-pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> ExitCode {
+///
+/// It works from the shared [`TensorRegistry`] alone: one tensor's scope is
+/// prepared lazily and no row of the corpus is constructed.
+pub fn run(opts: &SeedOptions, registry: &TensorRegistry, exec: &mut Exec<'_>) -> ExitCode {
     let Some(id) = opts.tensor.as_deref() else {
         die("seed-gen needs --tensor ID: a tensor of the manifest")
     };
-    let Some(tensor) = manifest.tensors.get(id) else {
+    let Some(tensor) = registry.tensors.get(id) else {
         die(&format!(
             "--tensor {id:?}: no tensor of that id in the manifest"
         ))
@@ -81,7 +84,7 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
         ));
     }
     let at_reference = extents == tensor.extents;
-    let base_seed = opts.base_seed(manifest);
+    let base_seed = opts.base_seed(registry.base_seed_default);
 
     println!(
         "tensor       : {id} ({}), system {}",

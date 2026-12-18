@@ -177,6 +177,26 @@ fn is_sha256(text: &str) -> bool {
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
 
+/// The tensor-level facts of the compiled-in corpus, built once by
+/// [`SeedManifest::tensor_registry`]: the systems' extents, every tensor,
+/// the momentum (mesh and record binding) and the default base seed.
+/// `seed-gen` works from this alone; the 70 rows and their derived numbers
+/// are a separate construction ([`corpus_rows`]) for `run`/`verify` and the
+/// other row consumers.  Both entry points are public, and a caller may use
+/// both in one process, which then holds the registry and the rows as two
+/// constructions from the same `static_corpus` source (the source data is
+/// never duplicated); the normal zqcbench commands each take one path, and
+/// the tests exercise both.
+#[derive(Debug)]
+pub struct TensorRegistry {
+    pub base_seed_default: u64,
+    /// The extent of every index domain, per reference system.
+    pub systems: BTreeMap<String, BTreeMap<String, u64>>,
+    pub tensors: BTreeMap<String, Tensor>,
+    /// The reference mesh, from which kconserv is derived.
+    pub momentum: Momentum,
+}
+
 /// A seed manifest, checked.
 #[derive(Debug)]
 pub struct SeedManifest {
@@ -912,6 +932,15 @@ impl SeedManifest {
         CORPUS.get_or_init(construct)
     }
 
+    /// The shared tensor-level facts of the compiled-in corpus, built once:
+    /// the systems' extents, every tensor, the momentum (mesh and record
+    /// binding) and the default base seed.  `seed-gen` works from this
+    /// alone; it constructs none of the rows and no row numbers.
+    pub fn tensor_registry() -> &'static TensorRegistry {
+        static REGISTRY: OnceLock<TensorRegistry> = OnceLock::new();
+        REGISTRY.get_or_init(construct_registry)
+    }
+
     /// SHA-256 over the bits of every scope-table number the generator
     /// reads, tensors in id order
     /// ([`crate::seed::scope::scope_floats_sha256`]).  It pins what the
@@ -1038,7 +1067,21 @@ impl SeedManifest {
 /// bytes and GEMM sides are derived, the same checks are made, and a
 /// problem is a panic naming it, because the data is not a file a user
 /// handed over but reviewed source the generator wrote.
+/// The whole corpus -- the registry's tensor-level facts and the 70 rows
+/// with their derived numbers -- as the generated file names it.
 fn construct() -> SeedManifest {
+    let registry = construct_registry();
+    let rows = corpus_rows(&registry);
+    SeedManifest {
+        base_seed_default: registry.base_seed_default,
+        systems: registry.systems,
+        tensors: registry.tensors,
+        rows,
+        momentum: registry.momentum,
+    }
+}
+
+fn construct_registry() -> TensorRegistry {
     assert_eq!(
         statics::MOMENTUM_DOMAIN,
         MOMENTUM,
@@ -1151,6 +1194,57 @@ fn construct() -> SeedManifest {
         );
     }
 
+    if !problems.is_empty() {
+        panic!(
+            "the generated seed corpus is inconsistent:\n  {}",
+            problems.join("\n  ")
+        );
+    }
+    TensorRegistry {
+        base_seed_default: statics::BASE_SEED_DEFAULT,
+        systems,
+        tensors,
+        momentum: Momentum {
+            domain: statics::MOMENTUM_DOMAIN.to_string(),
+            mesh,
+            gamma_index: statics::MOMENTUM_GAMMA_INDEX,
+            record: RecordBinding {
+                file: statics::MOMENTUM_RECORD.file.to_string(),
+                schema: statics::MOMENTUM_RECORD.schema.to_string(),
+                sha256: statics::MOMENTUM_RECORD.sha256.to_string(),
+            },
+        },
+    }
+}
+
+// Test-only: how many times this thread has constructed the corpus's rows.
+// Thread-local, so parallel tests that do construct the rows cannot disturb
+// another thread's count; no production code reads it and no production
+// cache is added.
+#[cfg(test)]
+thread_local! {
+    static ROWS_CONSTRUCTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn note_rows_construction() {
+    ROWS_CONSTRUCTIONS.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(test)]
+pub(crate) fn rows_constructions_on_this_thread() -> usize {
+    ROWS_CONSTRUCTIONS.with(|count| count.get())
+}
+
+/// The corpus's 70 rows with their derived numbers, built from the registry
+/// instance passed in: the one construction path of the generated data's
+/// rows, split from the registry's construction by ownership -- rows are
+/// checked against the tensors and systems the registry holds.
+/// `SeedManifest::corpus` composes the two; `seed-gen` never calls this.
+pub fn corpus_rows(registry: &TensorRegistry) -> Vec<Row> {
+    #[cfg(test)]
+    note_rows_construction();
+    let mut problems = Vec::new();
     let mut rows: Vec<Row> = Vec::with_capacity(statics::ROWS.len());
     let mut names = BTreeSet::new();
     for raw_row in statics::ROWS {
@@ -1177,7 +1271,7 @@ fn construct() -> SeedManifest {
                 continue;
             };
             let at = format!("{name}: operand {}", role.name());
-            match tensors.get(operand.tensor) {
+            match registry.tensors.get(operand.tensor) {
                 Some(tensor) => {
                     // Every operand of a row is of one system, the one
                     // the row's extents are derived at: an operand of
@@ -1211,7 +1305,7 @@ fn construct() -> SeedManifest {
             problems.push(format!("{name}: a row names no operand of the manifest"));
             continue;
         };
-        let base = match systems.get(&system) {
+        let base = match registry.systems.get(&system) {
             Some(base) => base,
             None => {
                 problems.push(format!("{name}: its system {system:?} has no extents"));
@@ -1279,7 +1373,7 @@ fn construct() -> SeedManifest {
                         .map(|&(_, n)| n)
                 })
                 .collect();
-            let tensor = &tensors[operand.tensor];
+            let tensor = &registry.tensors[operand.tensor];
             if wanted.as_ref() != Some(&tensor.extents) {
                 row_problems.push(format!(
                     "{name}: operand {} is {} with extents {:?}, but its labels {text:?} have \
@@ -1297,8 +1391,8 @@ fn construct() -> SeedManifest {
                 raw_row.tier,
                 &row.equation,
                 &domains,
-                &systems,
-                &tensors,
+                &registry.systems,
+                &registry.tensors,
                 &row.numbers,
                 &row.operands,
                 &mut row_problems,
@@ -1317,22 +1411,7 @@ fn construct() -> SeedManifest {
             problems.join("\n  ")
         );
     }
-    SeedManifest {
-        base_seed_default: statics::BASE_SEED_DEFAULT,
-        systems,
-        tensors,
-        rows,
-        momentum: Momentum {
-            domain: statics::MOMENTUM_DOMAIN.to_string(),
-            mesh,
-            gamma_index: statics::MOMENTUM_GAMMA_INDEX,
-            record: RecordBinding {
-                file: statics::MOMENTUM_RECORD.file.to_string(),
-                schema: statics::MOMENTUM_RECORD.schema.to_string(),
-                sha256: statics::MOMENTUM_RECORD.sha256.to_string(),
-            },
-        },
-    }
+    rows
 }
 
 /// A tensor's axes from its index domains: its labels, the extents the
