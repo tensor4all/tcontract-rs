@@ -173,6 +173,93 @@ fn cases() -> Vec<Case> {
     v
 }
 
+/// Thin-output-side sweep (#160): short output side `s` against a long output
+/// side of 282 and a shared K of 141, in both orientations, beside control
+/// shapes that are not meant to be caught by a short-side rule.
+fn thin_cases() -> Vec<Case> {
+    let mut v = Vec::new();
+    let (short_sizes, k, long) = ([1usize, 2, 4, 6, 8, 12, 16, 24, 32], 141usize, 282usize);
+    for &s in &short_sizes {
+        // thin M: (s x 141) * (141 x 282) -> (s x 282)
+        v.push(Case {
+            class: "thin_m",
+            params: format!("s={s} k={k} long={long}"),
+            a: vec![s, k],
+            la: ids("ij"),
+            b: vec![k, long],
+            lb: ids("jk"),
+            d: vec![s, long],
+            ld: ids("ik"),
+        });
+        // thin N: (282 x 141) * (141 x s) -> (282 x s)
+        v.push(Case {
+            class: "thin_n",
+            params: format!("s={s} k={k} long={long}"),
+            a: vec![long, k],
+            la: ids("ij"),
+            b: vec![k, s],
+            lb: ids("jk"),
+            d: vec![long, s],
+            ld: ids("ik"),
+        });
+    }
+    // Controls: output short side well above any candidate T (squares and an
+    // MPS site), where the volume-only planner's route is already the faster
+    // one on the recorded hosts.
+    for &n in &[64usize, 128, 256] {
+        v.push(Case {
+            class: "control_square",
+            params: format!("n={n}"),
+            a: vec![n, n],
+            la: ids("ij"),
+            b: vec![n, n],
+            lb: ids("jk"),
+            d: vec![n, n],
+            ld: ids("ik"),
+        });
+    }
+    {
+        let chi = 64usize;
+        v.push(Case {
+            class: "control_mps_site",
+            params: format!("chi={chi}"),
+            a: vec![chi, 2, chi],
+            la: ids("bsc"),
+            b: vec![chi, 2, chi],
+            lb: ids("bsd"),
+            d: vec![chi, chi],
+            ld: ids("cd"),
+        });
+    }
+    // Controls with a short output side but a much larger volume / long side
+    // than the sweep pair: a rule keyed only on the short side would take them
+    // too, so a regression would show here.
+    for &s in &[16usize, 32] {
+        let (k, long) = (512usize, 2048usize);
+        v.push(Case {
+            class: "control_large_m",
+            params: format!("s={s} k={k} long={long}"),
+            a: vec![s, k],
+            la: ids("ij"),
+            b: vec![k, long],
+            lb: ids("jk"),
+            d: vec![s, long],
+            ld: ids("ik"),
+        });
+        v.push(Case {
+            class: "control_large_n",
+            params: format!("s={s} k={k} long={long}"),
+            a: vec![long, k],
+            la: ids("ij"),
+            b: vec![k, s],
+            lb: ids("jk"),
+            d: vec![long, s],
+            ld: ids("ik"),
+        });
+    }
+    v
+}
+
 // ---------------------------------------------------------------------------
 // Shapes, data, oracle
 // ---------------------------------------------------------------------------
@@ -299,7 +386,7 @@ fn timed(reps: usize, prime_ms: u64, mut f: impl FnMut()) -> f64 {
 fn apply<S: Scalar>(
     plan: &Plan<S>,
     mode: CMode,
-    exec: &Exec<'_>,
+    exec: &mut Exec<'_>,
     alpha: S,
     av: &StridedView<'_, S>,
     bv: &StridedView<'_, S>,
@@ -323,7 +410,7 @@ fn time_plan<S: Scalar>(
     strides: &[isize],
     av: &StridedView<'_, S>,
     bv: &StridedView<'_, S>,
-    exec: &Exec<'_>,
+    exec: &mut Exec<'_>,
     reps: usize,
     prime_ms: u64,
 ) -> f64 {
@@ -356,7 +443,7 @@ fn one_case<S: Scalar>(
     case: &Case,
     mode: CMode,
     threads: usize,
-    exec: &Exec<'_>,
+    exec: &mut Exec<'_>,
     arms: &[&str],
     reps: usize,
     prime_ms: u64,
@@ -458,24 +545,33 @@ fn one_case<S: Scalar>(
     let got_packed = d.clone();
     let rel_packed = rel_err(&got_packed, &want);
     let rel_arms = rel_err(&got_packed, &got_default);
-    let rel_faer = plan_faer.as_ref().map(|plan| {
+    let faer_cmp = plan_faer.as_ref().map(|plan| {
         d.copy_from_slice(&start);
         {
             let mut dv = StridedViewMut::new(&mut d, &case.d, &sd, 0).unwrap();
             apply(plan, mode, exec, alpha, &av, &bv, beta, &mut dv);
         }
-        rel_err(&d, &want)
+        let rel = rel_err(&d, &want);
+        let rel_pf = rel_err(&d, &got_packed);
+        let ndiff = d
+            .iter()
+            .zip(&got_packed)
+            .filter(|(&x, &y)| Element::norm(Element::sub(x, y)) != 0.0)
+            .count();
+        (rel, rel_pf, ndiff)
     });
+    let rel_faer = faer_cmp.map(|t| t.0);
 
     let tol = if dtype == DType::F64 || dtype == DType::C64 {
         1e-10
     } else {
         1e-5
     };
-    let faer_check = match (&alg_faer, rel_faer) {
-        (Some((alg, reason)), Some(rel)) => {
-            format!(" faer_forced={alg} route_faer={reason} rel_faer={rel:.3e}")
-        }
+    let faer_check = match (&alg_faer, faer_cmp) {
+        (Some((alg, reason)), Some((rel, rel_pf, ndiff))) => format!(
+            " faer_forced={alg} route_faer={reason} rel_faer={rel:.3e} \
+             rel_packed_faer={rel_pf:.3e} differ_packed_faer={ndiff}"
+        ),
         _ => String::new(),
     };
     checks.push(format!(
@@ -556,7 +652,7 @@ fn dispatch<S: Scalar>(
     case: &Case,
     mode: CMode,
     threads: usize,
-    exec: &Exec<'_>,
+    exec: &mut Exec<'_>,
     arms: &[&str],
     reps: usize,
     prime_ms: u64,
@@ -621,6 +717,8 @@ fn main() {
     // `default` and `packed` are always recorded; `faer_forced` is opt-in so the
     // earlier two-arm run stays reproducible.
     let mut arms: Vec<&str> = ARMS.to_vec();
+    let mut shapes = "all".to_string();
+    let mut c_modes: Vec<CMode> = CMode::ALL.to_vec();
     let mut i = 1;
     while i < args.len() {
         let next = || args.get(i + 1).cloned().unwrap_or_default();
@@ -655,6 +753,23 @@ fn main() {
                 csv = Some(next());
                 i += 1;
             }
+            "--shapes" => {
+                shapes = next();
+                i += 1;
+            }
+            "--c-modes" => {
+                let spec = next();
+                c_modes.clear();
+                for m in spec.split(',').filter(|m| !m.is_empty()) {
+                    c_modes.push(match m {
+                        "absent" => CMode::Absent,
+                        "output" => CMode::Output,
+                        other => panic!("--c-modes: unknown mode {other} (absent|output)"),
+                    });
+                }
+                assert!(!c_modes.is_empty(), "--c-modes leaves no mode");
+                i += 1;
+            }
             "--check-only" => check_only = true,
             other => eprintln!("warning: ignoring {other}"),
         }
@@ -671,21 +786,27 @@ fn main() {
     }
 
     let mut checks = vec![format!(
-        "# faer-limit-sweep {} threads={threads} reps={reps} prime_ms={prime_ms} \
-         arms={} (tcontract execution only, prebuilt plans, preallocated output)",
+        "# faer-limit-sweep {} shapes={shapes} threads={threads} reps={reps} \
+         prime_ms={prime_ms} arms={} (tcontract execution only, prebuilt plans, \
+         preallocated output)",
         env!("CARGO_PKG_VERSION"),
         arms.join(","),
     )];
     let mut rows = vec![HEADER.to_string()];
-    let cases = cases();
+    let cases = match shapes.as_str() {
+        "all" => cases(),
+        "thin" => thin_cases(),
+        other => panic!("--shapes: unknown set {other} (all|thin)"),
+    };
 
     let timing = !check_only;
     if threads == 1 {
-        let exec = Exec::serial();
+        let mut exec = Exec::serial();
         run_all(
             &cases,
+            &c_modes,
             threads,
-            &exec,
+            &mut exec,
             &arms,
             reps,
             prime_ms,
@@ -694,18 +815,19 @@ fn main() {
             &mut checks,
         );
     } else {
-        let tp = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
+        let tp = threadteam::Pool::builder()
+            .threads(threads)
             .build()
             .expect("the host pool builds");
-        assert_eq!(tp.current_num_threads(), threads, "pool width");
         let pool = Pool::borrow(&tp);
-        let exec = Exec::rayon(&pool);
+        assert_eq!(pool.size(), threads, "pool width");
+        let mut exec = Exec::new(&pool, threads).expect("the exec bundle builds");
         assert_eq!(exec.budget(), threads, "exec budget");
         run_all(
             &cases,
+            &c_modes,
             threads,
-            &exec,
+            &mut exec,
             &arms,
             reps,
             prime_ms,
@@ -744,8 +866,9 @@ fn main() {
 #[allow(clippy::too_many_arguments)]
 fn run_all(
     cases: &[Case],
+    c_modes: &[CMode],
     threads: usize,
-    exec: &Exec<'_>,
+    exec: &mut Exec<'_>,
     arms: &[&str],
     reps: usize,
     prime_ms: u64,
@@ -754,7 +877,7 @@ fn run_all(
     checks: &mut Vec<String>,
 ) {
     for case in cases {
-        for mode in CMode::ALL {
+        for &mode in c_modes {
             dispatch::<f32>(
                 case, mode, threads, exec, arms, reps, prime_ms, timing, rows, checks,
             );

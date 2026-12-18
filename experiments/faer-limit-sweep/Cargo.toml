@@ -3,7 +3,7 @@ name = "faer-limit-sweep"
 version = "0.0.0"
 edition = "2021"
 publish = false
-description = "Where the planner's faer route and the packed driver cross over, per dtype and thread count (tcontract-rs#63/#69)"
+description = "Where the planner's faer route and the packed driver cross over, per dtype and thread count (tcontract-rs#63/#69/#160)"
 
 # A standalone crate: excluded from the root workspace, like the other probes
 # under `experiments/`. `rayon` must resolve to the same version as the one
@@ -12,8 +12,8 @@ description = "Where the planner's faer route and the packed driver cross over, 
 # workspace resolves.
 [dependencies]
 num-complex = "0.4"
-rayon = "1.10"
-strided-view = { git = "https://github.com/tensor4all/strided-rs.git", rev = "12ff2de906f4d894a4329f7dbf195b0f874f846e", version = "=0.4.6" }
+strided-view = "0.18.0"
+threadteam = "0.6"
 tcontract = { path = "../../crates/tcontract" }
 tcontract-exec = { path = "../../crates/tcontract-exec" }
 tcontract-kernel = { path = "../../crates/tcontract-kernel" }
