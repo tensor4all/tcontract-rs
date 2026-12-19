@@ -10,6 +10,8 @@ from. Releases before 0.13.0 are recorded in their annotated tags
 
 ## [Unreleased]
 
+- `tcontract-exec` 0.18.0 and `tcontract` 0.23.0 adopt the `threadteam` 0.7, `colmat` (`faer`) 0.37 and `strided-*` 0.19 release lines (#271). `tcontract` requires `tcontract-exec` `^0.18.0`. The `Exec` and `Team` types from `threadteam` 0.6 and 0.7 are distinct; downstream callers must use 0.7 to pass these types across the API boundary.
+
 - `t4a-desc` 0.1.1: add the checked, dependency-free `BlockSparseDesc` and `BlockSparseError` for cuTENSOR-style block-sparse layouts (#265).
 
 ## [0.22.0] - 2026-12-12
