@@ -11,6 +11,7 @@ from. Releases before 0.13.0 are recorded in their annotated tags
 ## [Unreleased]
 
 - `t4a-desc` 0.1.1: add the checked, dependency-free `BlockSparseDesc` and `BlockSparseError` for cuTENSOR-style block-sparse layouts (#265).
+- `tcontract` (opt-in `xprec` feature, off by default): add `api::DoubleDouble` (`DType::F64x2`), a newtype over `xprec::Df64` that runs homogeneous general contractions on the portable packed CPU driver (`ref.f64x2.real.4x4`) with double-double storage, coefficients and accumulation throughout, and typed rejections on unsupported strategies and the C ABI (#220). `tcontract-kernel` adds `ResolvedGemm::from_static_family` to bind a crate-owned static descriptor without unsealing the registry. Default builds are unchanged.
 
 ## [0.22.0] - 2026-12-12
 

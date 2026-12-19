@@ -6,9 +6,14 @@ computes `D = alpha * op(A) * op(B) + beta * op(C)` for strided operands of
 (diagonals), reductions and conjugation, without transposing or copying the
 operands: a packed, block-scatter driver (TBLIS-style) packs general strides
 straight into microkernel panels, with faer as a strategy for problems that fuse
-into one copy-free batched GEMM. Threads and scratch memory come from an
-explicit execution context the host passes in; there is no ambient pool and no
-environment variable that changes behavior.
+into one copy-free batched GEMM. With the opt-in `xprec` Cargo feature, Rust
+callers can also run homogeneous double-double contractions
+(`tcontract::api::DoubleDouble`, `DType::F64x2`, wrapping `xprec::Df64`) on the
+portable packed CPU driver, keeping storage, coefficients and accumulation in
+double-double arithmetic without any intermediate `f64` conversion (no SIMD
+double-double kernel, mixed precision or C ABI dtype). Threads and scratch
+memory come from an explicit execution context the host passes in; there is no
+ambient pool and no environment variable that changes behavior.
 
 The C ABI is the standard [TAPP](https://arxiv.org/abs/2601.07827) tensor
 product interface, declared by the pinned upstream headers, plus DLPack
@@ -26,7 +31,7 @@ AI-assisted contributions are welcome; see [AGENTS.md](AGENTS.md) and
 | `t4a-desc` | Device-neutral kernel descriptors, with no dependency at all: the grouped-GEMM job list in NVIDIA's grouped-GEMM model (`gemm::GemmJob` with per-job `m, n, k, lda, ldb, ldc` and element offsets; ops N/T/C per call), validated once into a `gemm::GemmBatch` with its groups and strided runs (#209), and the validated block-sparse tensor descriptor in cuTENSOR's model (`block_sparse::BlockSparseDesc`, tensor4all/cpueinsum-rs#81). Shared by CPU routes and GPU backends; no buffer, executor or scalar value. |
 | `tcontract-exec` | Execution resources over `threadteam`: the per-call `Exec` bundle (placement token, optional workspace, batch policy), the `Pool` wrapper (a `threadteam::Pool` plus reusable scratch), width chosen from work. Starts no task. |
 | `tcontract-kernel` | The kernel layer: packed formats, kernel-family descriptors and their registry, resolution with frozen blocking, packing and write-back, cache blocking, and every microkernel family (scalar, AVX2, AVX-512 and NEON register-tile kernels, portable reference kernels, native complex kernels). |
-| `tcontract` | Binary contraction over one validated `Problem` (from `DotGeneral` or from labels): `Plan<T>`, `PlanConfig`, the packed, faer and elementwise strategies chosen by the planner, `contract_batched`, `FusedGemmPlan` (a `t4a-desc` grouped GEMM run as one packed traversal, #208), the labels-based unary update (`unary`), shared errors, and the backend trait. |
+| `tcontract` | Binary contraction over one validated `Problem` (from `DotGeneral` or from labels): `Plan<T>`, `PlanConfig`, the packed, faer and elementwise strategies chosen by the planner, `DoubleDouble` (opt-in `xprec` feature, packed route only, #220), `contract_batched`, `FusedGemmPlan` (a `t4a-desc` grouped GEMM run as one packed traversal, #208), the labels-based unary update (`unary`), shared errors, and the backend trait. |
 | `tcontract-capi` | `libtcontract_capi` (cdylib, staticlib, rlib): the TAPP C ABI over `tcontract`, DLPack operands, executors. The only crate that produces a library for C. |
 | `tcontract-testkit` | Test support: an independent label oracle, seeded fixtures, a naive second backend, downstream-kernel fixtures. Not a production fallback. |
 | `tcontract-bench` (`benchmarks/`) | Benchmark harness (`tcbench`, C and Rust ABI rows); not part of the library. |
