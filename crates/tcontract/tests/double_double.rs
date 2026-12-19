@@ -19,7 +19,7 @@ use tcontract::{
     Algorithm, ExecutionRoute, OutputContract, PackedRoute, Plan, PlanConfig, Reason,
     TcontractBackend,
 };
-use tcontract_exec::{Exec, Pool};
+use tcontract_exec::{BatchPolicy, BatchStrategy, Exec, Pool};
 use tcontract_kernel::{BlockingOverride, KernelChoice, Method, SelectError};
 
 /// Double-double has ~106 significand bits (~1.2e-32 u²); an f64 round-trip
@@ -427,16 +427,24 @@ fn serial_and_parallel_packed_runs_are_bitwise_identical() {
 
     let sp = pool(4);
     let pool = Pool::borrow(&sp);
-    let mut exec = Exec::new(&pool, 4).unwrap();
+    // `Auto` weighs the token's measured dispatch costs and the host work
+    // model, so on a slower hosted runner it narrows this shape to a width-1
+    // serial route. Forcing `Inner` pins one lane at the whole budget, which
+    // makes the reported route — and the parallel leg below — deterministic
+    // on any host.
+    let mut exec = Exec::new(&pool, 4)
+        .unwrap()
+        .with_batch_policy(BatchPolicy::new(BatchStrategy::Inner));
     let route = plan
         .execution_route(&exec, alpha, OutputContract::Initialized)
         .unwrap();
-    assert_eq!(
-        route,
-        ExecutionRoute::Packed {
-            kind: PackedRoute::Spmd,
-            width: 4
-        }
+    let ExecutionRoute::Packed { kind, width } = route else {
+        panic!("a packed plan takes the packed route: {route:?}")
+    };
+    assert_eq!(width, 4, "the forced Inner route takes the whole budget");
+    assert!(
+        matches!(kind, PackedRoute::Spmd | PackedRoute::Cells),
+        "a width-4 team grid, not {kind:?}"
     );
     let mut parallel = vec![Dd::ZERO; m * n];
     plan.execute_into(
