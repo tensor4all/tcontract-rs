@@ -65,6 +65,19 @@ jobs:
       - run: python3 scripts/check-agent-skills.py
       - run: python3 benchmarks/scripts/test_idle_cpus.py
       - run: python3 benchmarks/scripts/test_tblis_decision.py
+      - run: python3 benchmarks/scripts/test_zqcbench_seed_sync.py
+      # This unit test importlib-loads and executes zqcbench_oracle_digests.py,
+      # so the script itself needs no separate py_compile step.
+      - run: python3 benchmarks/scripts/test_zqcbench_oracle_digests.py
+      # The seed package's README pins, and a refusal of a vendored record. This job
+      # checks out no corpus, so the pinned commit's bytes are not compared here; the
+      # `test` job checks the corpus out (at the commit seed/README.md pins) for the
+      # Rule 2A conformance tests. CI runs the standard-library unit tests only: it
+      # recomputes neither the corpus+numpy oracle digests nor the reference vectors
+      # (seed/README.md says which local steps do).
+      - run: python3 benchmarks/scripts/zqcbench_seed_sync.py --check
+      # Compiles only: the reference vectors need the corpus package and numpy to run.
+      - run: python3 -m py_compile benchmarks/scripts/zqcbench_reference_vectors.py
       - run: bash -n benchmarks/scripts/pinned.sh benchmarks/scripts/paired.sh benchmarks/scripts/build_tblis.sh benchmarks/benchmarks/tcontract/contract/run.sh benchmarks/c/run.sh
 
   clippy:
@@ -95,8 +108,20 @@ jobs:
       matrix:
         os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
+    env:
+      # The Rule 2A conformance tests (the tcontract-bench lib's and zqcbench's) read the
+      # corpus's call_realizations.json, which the harness binds by digest and does not
+      # vendor: without it they fail, naming the corpus commit to check out.
+      ZQCBENCH_CALL_REALIZATIONS: ${{ github.workspace }}/tcontract-qcbench/corpus/seed_generator/call_realizations.json
     steps:
       - uses: actions/checkout@v4
+      # The corpus at the commit the harness compiles in (static_corpus::CORPUS_SOURCE_COMMIT,
+      # named by benchmarks/benchmarks/zqcbench/seed/README.md): where the record is read from.
+      - uses: actions/checkout@v4
+        with:
+          repository: chenningyuan/tcontract-qcbench
+          ref: 3ef447c1591ba60eec887eed10c4929e03554a04
+          path: tcontract-qcbench
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:

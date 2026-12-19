@@ -1,0 +1,44 @@
+{
+ "schema": "zqcbench-generator-contract/1",
+ "generator": {
+  "id": "zqcbench-philox-scope/1",
+  "stream_label": "zqcbench-seed/1",
+  "philox": {
+   "rounds": 10,
+   "multipliers": [
+    "0xd2e7470ee14c6c93",
+    "0xca5a826395121157"
+   ],
+   "weyl": [
+    "0x9e3779b97f4a7c15",
+    "0xbb67ae8584caa73b"
+   ]
+  }
+ },
+ "quantile_levels": [
+  0.0,
+  1e-05,
+  0.0001,
+  0.001,
+  0.01,
+  0.05,
+  0.1,
+  0.2,
+  0.3,
+  0.4,
+  0.5,
+  0.6,
+  0.7,
+  0.8,
+  0.9,
+  0.95,
+  0.99,
+  0.999,
+  0.9999,
+  0.99999,
+  1.0
+ ],
+ "denormal": {
+  "floor_log2": -511
+ }
+}

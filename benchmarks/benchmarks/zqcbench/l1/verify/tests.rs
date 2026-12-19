@@ -1,0 +1,724 @@
+//! The outputs of a call's arms that [`super::measure`] keeps: one per arm,
+//! in the order the arms ran, each what its arm writes when it runs alone,
+//! and the first of them what the rest are compared with.
+
+use std::collections::BTreeMap;
+
+use num_complex::Complex;
+use tcontract_bench::seed::manifest::{Realization, SeedManifest, View};
+use tcontract_exec::Exec;
+
+use super::super::call::{self, Source};
+use super::{agreement, measure, Agreement, TOLERANCE};
+use crate::engines::distance;
+use crate::Options as BenchOptions;
+
+/// The engines this binary has, in their declared order.
+const ENGINES: &[&str] = crate::ENGINE_ORDER;
+
+/// Runs `f` with an `Exec` of one thread.
+fn with_exec<R>(f: impl FnOnce(&mut Exec<'_>) -> R) -> R {
+    tcontract_bench::threads::BenchThreads::new(1, |_| ()).with_exec(|exec, _| f(exec))
+}
+
+/// One execution of each of `engines`, in the order a rotation by `rotate`
+/// gives.
+fn options(engines: &[&str], rotate: usize) -> BenchOptions {
+    BenchOptions {
+        size_mib: 0.0,
+        n_spec: String::new(),
+        reps: 1,
+        prime_ms: 0,
+        dtypes: Vec::new(),
+        case_filter: None,
+        families: Vec::new(),
+        engines: engines.iter().map(|engine| engine.to_string()).collect(),
+        rotate,
+        statistic: crate::Statistic::Best,
+        regime: "zqcbench-seed-test".to_string(),
+        batch: "1".to_string(),
+        csv: None,
+        census_csv: None,
+        stress: crate::corpus::Stress::None,
+        permute: crate::corpus::Permute::None,
+    }
+}
+
+/// A seeded call of a small row, with its rounding allowance evaluated.
+fn seeded() -> call::Call<Complex<f64>> {
+    let manifest = SeedManifest::corpus();
+    let index = manifest
+        .rows
+        .iter()
+        .position(|row| row.name() == "pbc_r_ri_gdf_hf_corpus/coulomb.matrix")
+        .expect("a row of the manifest");
+    let row = &manifest.rows[index];
+    let plan = manifest
+        .plan(index)
+        .expect("a row that plans at the reference extents");
+    let name = call::call_name(row, &[]);
+    let made = with_exec(|exec| {
+        call::seeded::<Complex<f64>>(
+            manifest,
+            manifest.base_seed_default,
+            call::CallSpec {
+                row,
+                plan: &plan,
+                metadata: &[],
+                name: &name,
+            },
+            exec,
+            None,
+        )
+    })
+    .and_then(|call| with_exec(|exec| call.with_rounding_bound(exec)));
+    let call = made.expect("the call is made");
+    assert_eq!(call.source, Source::Seeded);
+    call
+}
+
+/// The engines of what a run kept, in order.
+fn kept<T>(measured: &crate::engines::Measured<T>) -> Vec<&str> {
+    measured
+        .outputs
+        .iter()
+        .map(|(engine, _)| engine.as_str())
+        .collect()
+}
+
+#[test]
+fn a_kept_output_is_what_its_arm_writes_when_it_runs_alone() {
+    let call = seeded();
+    let both = with_exec(|exec| measure(&call, &options(ENGINES, 0), exec));
+    assert_eq!(kept(&both), ENGINES);
+    assert_eq!(both.outputs.len(), both.rows.len());
+    for (engine, output) in &both.outputs {
+        let alone = with_exec(|exec| measure(&call, &options(&[engine], 0), exec));
+        assert_eq!(kept(&alone), [engine.as_str()]);
+        assert_eq!(alone.agreement.len(), 0, "one arm alone compares nothing");
+        assert_eq!(alone.outputs[0].1.len(), call.sized.elems_c());
+        assert_eq!(
+            alone.outputs[0].1, *output,
+            "{engine}: the output kept with the other arms is not what it writes alone"
+        );
+    }
+}
+
+#[test]
+fn the_first_arm_run_is_what_the_rest_are_compared_with() {
+    let call = seeded();
+    let allowance = call.allowance.as_deref();
+    let declared = with_exec(|exec| measure(&call, &options(ENGINES, 0), exec));
+    for (engine, output) in &declared.outputs {
+        let apart = distance(output, &declared.outputs[0].1, allowance);
+        let reported = declared
+            .agreement
+            .iter()
+            .find(|(other, _)| other == engine)
+            .map(|(_, apart)| apart.relative);
+        if engine == &declared.outputs[0].0 {
+            assert_eq!(reported, None, "the first arm is not compared with itself");
+        } else {
+            assert_eq!(reported, Some(apart.relative));
+            assert!(apart.relative <= TOLERANCE, "{engine}: {apart:?}");
+        }
+    }
+
+    // The other order: the last arm of each order keeps the buffer it wrote,
+    // and neither order changes what an arm's output is.
+    if ENGINES.len() < 2 {
+        return;
+    }
+    let rotated = with_exec(|exec| measure(&call, &options(ENGINES, 1), exec));
+    let order = options(ENGINES, 1).exec_order();
+    assert_eq!(kept(&rotated), order);
+    for (engine, output) in &rotated.outputs {
+        let declared = &declared
+            .outputs
+            .iter()
+            .find(|(other, _)| other == engine)
+            .expect("an arm of the declared order")
+            .1;
+        assert_eq!(
+            output, declared,
+            "{engine}: its output depends on the order"
+        );
+    }
+    let compared = rotated
+        .agreement
+        .iter()
+        .map(|(engine, _)| engine.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(compared, order[1..]);
+    assert_eq!(
+        rotated.agreement[0].1.relative,
+        distance(&rotated.outputs[1].1, &rotated.outputs[0].1, allowance).relative
+    );
+}
+
+/// An array of the record, `[re, im, ...]`, as the engines take it.
+fn values(held: &[f64]) -> Vec<Complex<f64>> {
+    assert_eq!(held.len() % 2, 0, "[re, im, ...]");
+    held.chunks_exact(2)
+        .map(|pair| Complex::new(pair[0], pair[1]))
+        .collect()
+}
+
+#[test]
+fn the_engines_find_the_route_s_output_on_the_route_s_operands() {
+    // The record's fixture holds the two operands of 20 captured calls and
+    // what the application's route found on them: every call of every
+    // realized periodic CCSD row on a small system, and one call of each (T)
+    // row.  Given an operand as the route stored it, an engine must find the
+    // route's output.  That is what says a realization's labels are stored
+    // in the order of its equation, with the conjugate the route handed, and
+    // that its equation is the contraction the route made.  The fixture is
+    // the one place the harness hands an engine arrays it did not generate.
+    let manifest = SeedManifest::corpus();
+    // The record is read by the lib's reader
+    // (`tcontract_bench::seed::record`): held to the corpus's binding, and
+    // whole, before any of its systems or calls is looked at.
+    let fixture = tcontract_bench::seed::record::external();
+    let system_fixture = |name: &str| -> &'static tcontract_bench::seed::record::System {
+        fixture
+            .record
+            .system(name)
+            .unwrap_or_else(|| panic!("no fixture system {name}"))
+    };
+    let (checked, worst) = with_exec(|exec| {
+        let (mut checked, mut worst) = (0usize, 0f64);
+        for (name, held) in [("ccsd-nk2", 17), ("he2-112", 3)] {
+            let system = system_fixture(name);
+            let extents = [
+                ("nk", u64::try_from(system.nk).expect("k-points")),
+                ("o", system.o),
+                ("v", system.v),
+            ]
+            .into_iter()
+            .map(|(domain, extent)| (domain.to_string(), extent))
+            .collect::<BTreeMap<_, _>>();
+            let with_output: Vec<_> = system
+                .calls
+                .iter()
+                .filter(|call| call.c.is_some() && call.a.is_some() && call.b.is_some())
+                .collect();
+            assert_eq!(with_output.len(), held, "{name}");
+            for captured in with_output {
+                let index = manifest
+                    .rows
+                    .iter()
+                    .position(|row| row.name() == captured.row)
+                    .unwrap_or_else(|| panic!("{}: no row of the manifest", captured.row));
+                let row = &manifest.rows[index];
+                let Some(Realization::Realized(realized)) = &row.realization else {
+                    panic!("{} is not realized", captured.row)
+                };
+                let plan = manifest.rows[index]
+                    .at(|d| extents.get(d).copied())
+                    .unwrap_or_else(|problems| panic!("{} {}: {problems:?}", name, captured.row));
+                let output = values(captured.c.as_deref().expect("an output was held"));
+                let operands = [
+                    values(captured.a.as_deref().expect("an operand was held")),
+                    values(captured.b.as_deref().expect("an operand was held")),
+                ];
+                let call = format!("{}@{}", captured.row, realized.tag(&captured.metadata));
+                let call = call::given(&call, &plan, operands, Some(output.clone()))
+                    .and_then(|call| call.with_rounding_bound(exec))
+                    .unwrap_or_else(|error| panic!("{name} {}: {error}", captured.row));
+                let measured = measure(&call, &options(ENGINES, 0), exec);
+                assert_eq!(kept(&measured), ENGINES, "{name} {}", captured.row);
+                for (arm, (_, got)) in measured.rows.iter().zip(&measured.outputs) {
+                    let apart = distance(got, &output, call.allowance.as_deref());
+                    assert_eq!(
+                        agreement(apart),
+                        Agreement::Tight,
+                        "{name} {} {}: {} ({})",
+                        captured.row,
+                        arm.engine,
+                        arm.notes,
+                        apart.apart()
+                    );
+                    worst = worst.max(apart.relative);
+                }
+                checked += 1;
+            }
+        }
+        (checked, worst)
+    });
+    assert_eq!(checked, 20);
+    println!(
+        "{checked} captured calls with their output, {ENGINES:?}: the engines are at worst \
+         {worst:.2e} from the route"
+    );
+    assert!(
+        worst <= TOLERANCE,
+        "the engines are {worst:.2e} from the route"
+    );
+}
+
+#[test]
+fn a_scaled_plan_uses_the_l2_extents_in_verify_and_run() {
+    let manifest = SeedManifest::corpus();
+    let row = manifest
+        .rows
+        .iter()
+        .find(|row| row.name() == "pbc_r_ri_gdf_hf_corpus/coulomb.matrix")
+        .expect("a row of the manifest");
+    let opts = crate::l1::standard_options(&["--l2", "0.5", "--threads", "1"].map(String::from), 1);
+    let l2 = call::L2 {
+        factor: 0.5,
+        reverse_b: true,
+    };
+    let reference = row
+        .at(|d| manifest.systems[&row.system].get(d).copied())
+        .expect("reference plan");
+    let want = row
+        .at(|d| manifest.systems[&row.system].get(d).map(|&n| l2.of(n)))
+        .expect("scaled plan");
+    assert_ne!(want, reference);
+    for registry in [true, false] {
+        with_exec(|exec| {
+            let selection = super::Selection::new(manifest, &opts, exec, registry);
+            let selected = selection
+                .calls
+                .iter()
+                .find(|call| call.row.name() == row.name())
+                .expect("the row is selected");
+            assert_eq!(selected.plan.as_ref(), Some(&want));
+            let plan = selected.plan.as_ref().expect("a scaled plan");
+            assert_eq!(plan.labels.len(), reference.labels.len());
+            for (&(label, extent), &(seen, reference_extent)) in
+                plan.labels.iter().zip(&reference.labels)
+            {
+                assert_eq!(label, seen);
+                assert_eq!(extent, l2.of(reference_extent), "{label}");
+            }
+        });
+    }
+}
+
+#[test]
+fn every_arm_is_compared_with_the_recorded_output() {
+    let mut call = seeded();
+    let both = with_exec(|exec| measure(&call, &options(ENGINES, 0), exec));
+    call.recorded = Some(both.outputs[0].1.clone());
+    let compared = with_exec(|exec| measure(&call, &options(ENGINES, 0), exec));
+    assert_eq!(compared.rows.len(), ENGINES.len());
+    for row in &compared.rows {
+        assert!(
+            row.notes.contains("recorded="),
+            "{}: {}",
+            row.engine,
+            row.notes
+        );
+        assert!(
+            !row.notes.contains("MISMATCH"),
+            "{}: {}",
+            row.engine,
+            row.notes
+        );
+    }
+    // An output that is not the call's is refused, by every arm.
+    let mut other = both.outputs[0].1.clone();
+    other[0] += Complex::new(1.0, 0.0);
+    call.recorded = Some(other);
+    let refused = with_exec(|exec| measure(&call, &options(ENGINES, 0), exec));
+    for row in &refused.rows {
+        assert!(
+            row.notes.contains("MISMATCH(recorded)"),
+            "{}: {}",
+            row.engine,
+            row.notes
+        );
+    }
+}
+
+#[test]
+fn every_arm_keeps_its_output_and_names_the_buffer_it_wrote() {
+    // With the outputs kept: one per arm in execution order, the last of them
+    // the caller's buffer itself (moved, not copied), and `written` naming,
+    // for every arm, the address of the buffer it wrote: the one buffer the
+    // arms share.  Into a view the caller keeps: nothing is kept, the
+    // addresses are, and the view holds the last arm's output.
+    let call = seeded();
+    let both = with_exec(|exec| measure(&call, &options(ENGINES, 0), exec));
+    let names: Vec<&str> = both
+        .outputs
+        .iter()
+        .map(|(engine, _)| engine.as_str())
+        .collect();
+    assert_eq!(names, ENGINES);
+    for (engine, output) in &both.outputs {
+        assert_eq!(output.len(), call.sized.elems_c(), "{engine}");
+    }
+    let written: Vec<&str> = both
+        .written
+        .iter()
+        .map(|(engine, _)| engine.as_str())
+        .collect();
+    assert_eq!(written, ENGINES);
+    let last = &both.outputs[ENGINES.len() - 1].1;
+    for (engine, at) in &both.written {
+        assert_eq!(*at, last.as_ptr() as usize, "{engine}: the shared buffer");
+    }
+
+    let mut d = vec![Complex::new(0.0, 0.0); call.sized.elems_c()];
+    let given = with_exec(|exec| {
+        crate::engines::run::run_operands_into(
+            &call.sized,
+            &options(ENGINES, 0),
+            exec,
+            &call.inputs(),
+            None,
+            &mut d,
+        )
+    });
+    assert!(given.outputs.is_empty());
+    let ran: Vec<&str> = given.rows.iter().map(|row| row.engine.as_str()).collect();
+    assert_eq!(ran, ENGINES);
+    assert_eq!(given.written.len(), ENGINES.len());
+    assert!(given
+        .written
+        .iter()
+        .all(|(_, at)| *at == d.as_ptr() as usize));
+    assert_eq!(d, *last, "the view holds the last arm's output");
+}
+
+/// A scaled plan is the row's own plan at the scaled extents; the L2
+/// transform `with_extents` gives it for an ordinary row and a realized one,
+/// up (`2.0`) as well as down (`0.5`), and refuses extents whose derived
+/// numbers cannot fit 64 bits, naming the row.  The refusals stay on the
+/// reference row: under a 2 GiB cap at `--l2 0.5`, `AboveCap` names the
+/// reference bytes and cap though the scaled plan itself fits, a plan-only
+/// row is never planned, and the registry keeps the reference shapes
+/// whatever `--l2` scales.
+#[test]
+fn the_l2_transform_refusals_and_reference_row_blockers() {
+    let manifest = SeedManifest::corpus();
+    let index_of = |name: &str| {
+        manifest
+            .rows
+            .iter()
+            .position(|row| row.name() == name)
+            .expect("a row of the manifest")
+    };
+    for name in [
+        "pbc_r_ri_gdf_hf_corpus/exchange.matrix",
+        "pbc_rccsd_corpus/tau.t1_outer",
+    ] {
+        let index = index_of(name);
+        let row = &manifest.rows[index];
+        let l2 = call::L2 {
+            factor: 2.0,
+            reverse_b: true,
+        };
+        let want = row
+            .at(|d| manifest.systems[&row.system].get(d).map(|&n| l2.of(n)))
+            .expect("the scaled plan");
+        assert_eq!(
+            manifest
+                .plan(index)
+                .expect("the reference plan")
+                .with_extents(|extent| l2.of(extent))
+                .expect("the transformed plan"),
+            want,
+            "{name}"
+        );
+    }
+    let error = manifest
+        .plan(index_of("pbc_r_ri_gdf_hf_corpus/coulomb.matrix"))
+        .expect("the reference plan")
+        .with_extents(|_| u64::MAX)
+        .expect_err("the derived numbers do not fit 64 bits");
+    assert_eq!(error.len(), 1, "{error:?}");
+    assert!(
+        error[0].contains("pbc_r_ri_gdf_hf_corpus/coulomb.matrix") && error[0].contains("64 bits"),
+        "{error:?}"
+    );
+    // Every row is selected (`--rows all`); the two are asserted by name.
+    let opts = crate::l1::standard_options(
+        &["--l2", "0.5", "--max-gib", "2", "--tiers", "1,2"].map(String::from),
+        1,
+    );
+    let capped_index = index_of("pbc_rccsd_corpus/t1.svovv");
+    let plan_only_index = index_of("pbc_rccsd_corpus/t2.vvvv");
+    let reference = manifest.plan(capped_index).expect("the reference plan");
+    for registry in [true, false] {
+        with_exec(|exec| {
+            let selection = super::Selection::new(manifest, &opts, exec, registry);
+            let selected = |name: &str| {
+                selection
+                    .calls
+                    .iter()
+                    .find(|call| call.row.name() == name)
+                    .expect("a selected row of the case")
+            };
+            let capped = selected("pbc_rccsd_corpus/t1.svovv");
+            let scaled = capped.plan.as_ref().expect("the scaled plan");
+            assert!(
+                scaled.numbers.footprint as f64 / (1u64 << 30) as f64 <= opts.max_gib,
+                "the scaled plan fits under the cap"
+            );
+            assert!(
+                capped.row.numbers.footprint as f64 / (1u64 << 30) as f64 > opts.max_gib,
+                "the reference footprint is above the cap"
+            );
+            match &capped.blocker {
+                Some(super::Blocker::AboveCap { bytes, cap_gib }) => {
+                    assert_eq!(*bytes, capped.row.numbers.footprint, "the reference bytes");
+                    assert_eq!(*cap_gib, 2.0, "the cap");
+                }
+                _ => panic!("t1.svovv: not AboveCap naming the reference bytes"),
+            }
+            let plan_only = selected("pbc_rccsd_corpus/t2.vvvv");
+            assert!(plan_only.plan.is_none(), "plan-only is never planned");
+            assert!(matches!(
+                plan_only.blocker,
+                Some(super::Blocker::PlanOnly { .. })
+            ));
+            let l2 = capped.l2().expect("an L2 call");
+            assert_eq!((l2.factor, l2.reverse_b), (0.5, true), "reverse B selected");
+            // The registry keeps the reference shapes whatever `--l2`
+            // scales: the capped row's is its reference plan, not the
+            // L2-scaled one, and the plan-only row stays unplanned.
+            if registry {
+                let (shape_plan, shape_blocker) = &selection.shapes()[capped_index];
+                assert_eq!(shape_plan.as_ref(), Some(&reference), "the reference plan");
+                assert_ne!(shape_plan.as_ref(), Some(scaled), "not the scaled plan");
+                assert!(matches!(
+                    shape_blocker,
+                    Some(super::Blocker::AboveCap { .. })
+                ));
+                let (plan_only_plan, _) = &selection.shapes()[plan_only_index];
+                assert!(plan_only_plan.is_none(), "plan-only is never planned");
+            }
+        });
+    }
+}
+
+/// `bse.coulomb` seeded at unit extents -- the A-conjugate alias row the
+/// review found.  The row's own views are A conj, B direct; `conj_a`/
+/// `conj_b` override the call's views when given, for the materialized
+/// cases.
+fn bse_coulomb_call(conj_a: Option<bool>, conj_b: Option<bool>) -> call::Call<Complex<f64>> {
+    let manifest = SeedManifest::corpus();
+    let index = manifest
+        .rows
+        .iter()
+        .position(|row| row.name() == "pbc_r_ri_bse_corpus/bse.coulomb")
+        .expect("a row of the manifest");
+    let row = &manifest.rows[index];
+    let plan = manifest
+        .plan(index)
+        .expect("the row plans")
+        .with_extents(|_| 1)
+        .expect("unit extents");
+    with_exec(|exec| {
+        call::seeded(
+            manifest,
+            manifest.base_seed_default,
+            call::CallSpec {
+                row,
+                plan: &plan,
+                metadata: &[],
+                name: "bse.coulomb@unit-extents",
+            },
+            exec,
+            None,
+        )
+    })
+    .map(|mut call| {
+        if let Some(conj_a) = conj_a {
+            call.conj_a = conj_a;
+        }
+        if let Some(conj_b) = conj_b {
+            call.conj_b = conj_b;
+        }
+        call
+    })
+    .expect("the call is made")
+}
+
+/// The engines must find conj(A)*B on the A-conjugate alias row, computed
+/// here from the raw operands independently of every engine, and the plain
+/// A*B must differ so the check is sensitive to the view being dropped.
+#[test]
+fn an_a_conjugate_alias_row_runs_conj_a_times_b() {
+    let row = SeedManifest::corpus()
+        .rows
+        .iter()
+        .find(|row| row.name() == "pbc_r_ri_bse_corpus/bse.coulomb")
+        .expect("a row of the manifest");
+    let a_operand = row.operands[0].as_ref().expect("an A operand");
+    let b_operand = row.operands[1].as_ref().expect("a B operand");
+    assert_eq!(a_operand.tensor, b_operand.tensor, "A and B are one array");
+    assert_eq!(a_operand.view, Some(View::Conj), "A carries the conj view");
+    assert_eq!(b_operand.view, None, "B reads the array directly");
+    let call = bse_coulomb_call(None, None);
+    assert!(call.alias(), "A and B are one buffer");
+    assert!(call.conj_a, "A's conj view becomes the call's flag");
+    assert!(!call.conj_b, "B has no view");
+    let (a0, b0) = (call.arrays[call.a][0], call.arrays[call.b][0]);
+    let conj_a_times_b = a0.conj() * b0;
+    let plain_a_times_b = a0 * b0;
+    assert_ne!(
+        conj_a_times_b, plain_a_times_b,
+        "the call's data must distinguish the conjugate view"
+    );
+    let measured = with_exec(|exec| measure(&call, &options(ENGINES, 0), exec));
+    assert_eq!(kept(&measured), ENGINES);
+    for (engine, output) in &measured.outputs {
+        assert_eq!(output.len(), 1, "{engine}");
+        let apart = distance(output, &[conj_a_times_b], call.allowance.as_deref());
+        assert_eq!(
+            agreement(apart),
+            Agreement::Tight,
+            "{engine}: found {:?}, not conj(A)*B = {conj_a_times_b} ({} from it)",
+            output.first(),
+            apart.apart()
+        );
+    }
+}
+
+/// Materializing a conjugate must not cross the shared array: on the alias
+/// pair the conjugated role takes a copy of its own and the other role's
+/// direct values stay the array's, both conjugated writes the conjugate
+/// over the one buffer once, and the established B-conjugate case is what
+/// it was.
+#[test]
+fn materialized_conjugates_do_not_cross_the_shared_array() {
+    let shared_of = |call: &call::Call<Complex<f64>>| call.arrays[call.a].clone();
+    let conjugate_of = |value: &Complex<f64>| Complex::new(value.re, -value.im);
+
+    // A conjugated on the shared buffer: A's conjugate is a copy of its
+    // own, and B keeps the direct values of the array.
+    let call = bse_coulomb_call(Some(true), Some(false));
+    let shared = shared_of(&call);
+    let materialized = call.materialized();
+    assert_ne!(
+        materialized.a, materialized.b,
+        "A's conjugate takes an array of its own"
+    );
+    assert_eq!(materialized.b, call.b, "B keeps the shared array");
+    assert_eq!(
+        materialized.arrays[materialized.b], shared,
+        "B's direct values are untouched"
+    );
+    assert_eq!(
+        materialized.arrays[materialized.a][0],
+        conjugate_of(&shared[0]),
+        "A's copy is the conjugate"
+    );
+    assert!(
+        !materialized.conj_a && !materialized.conj_b,
+        "no view is left"
+    );
+
+    // The mirror, B conjugated on the same alias (the established case):
+    // A keeps the tensor, B takes the conjugated copy, A's values stay.
+    let mirrored = bse_coulomb_call(Some(false), Some(true));
+    let shared = shared_of(&mirrored);
+    let materialized = mirrored.materialized();
+    assert_eq!(materialized.a, mirrored.a, "A keeps the tensor");
+    assert_ne!(materialized.b, materialized.a, "B takes a copy of its own");
+    assert_eq!(
+        materialized.arrays[materialized.a], shared,
+        "A's direct values are untouched"
+    );
+    assert_eq!(
+        materialized.arrays[materialized.b][0],
+        conjugate_of(&shared[0]),
+        "B's copy is the conjugate"
+    );
+
+    // Both conjugated on the one buffer: the conjugate is written over it
+    // once, and both roles read it directly.
+    let both = bse_coulomb_call(Some(true), Some(true));
+    let shared = shared_of(&both);
+    let materialized = both.materialized();
+    assert_eq!(materialized.a, both.a, "one buffer, no copy for A");
+    assert_eq!(materialized.b, both.b, "one buffer, no copy for B");
+    assert_eq!(
+        materialized.arrays[materialized.a][0],
+        conjugate_of(&shared[0]),
+        "the conjugate, written once"
+    );
+    assert!(!materialized.conj_a && !materialized.conj_b);
+}
+
+/// An engine that cannot run is not a silent skip: the failures are named
+/// per engine, no arm's row exists, and the caller can count them -- a call
+/// whose engines all failed is a failure, never an empty success.
+#[test]
+fn engines_that_cannot_run_are_recorded_as_failures() {
+    let call = bse_coulomb_call(None, None);
+    // The seam: an output view of another size is refused before any arm
+    // runs, so every selected engine fails.
+    let sized = call.sized.clone();
+    let mut d = vec![Complex::new(0.0, 0.0); sized.elems_c() + 1];
+    let measured = with_exec(|exec| {
+        crate::engines::run::run_operands_into(
+            &sized,
+            &options(ENGINES, 0),
+            exec,
+            &call.inputs(),
+            None,
+            &mut d,
+        )
+    });
+    assert!(measured.rows.is_empty(), "no arm ran");
+    assert_eq!(
+        measured.failed.len(),
+        ENGINES.len(),
+        "every selected engine failed: {:?}",
+        measured.failed
+    );
+    for (engine, reason) in &measured.failed {
+        assert!(ENGINES.contains(&engine.as_str()), "{engine}");
+        assert_eq!(reason, "output view of another size", "{engine}");
+    }
+}
+
+/// The census cells of a blocked row carry the blocker's own words, as the
+/// run command's skips do.
+#[test]
+fn a_blocked_row_s_census_cells_carry_the_blocker_s_note() {
+    let manifest = SeedManifest::corpus();
+    let opts = crate::l1::standard_options(
+        &[
+            "--max-gib".to_string(),
+            "2".to_string(),
+            "--family".to_string(),
+            "pbc_rccsd_corpus/t1.svovv".to_string(),
+            "--tiers".to_string(),
+            "1,2".to_string(),
+            "--threads".to_string(),
+            "1".to_string(),
+        ],
+        1,
+    );
+    with_exec(|exec| {
+        let mut selection = super::Selection::new(manifest, &opts, exec, false);
+        let blocked = selection
+            .calls
+            .iter()
+            .find(|call| call.row.name() == "pbc_rccsd_corpus/t1.svovv")
+            .expect("the capped row is selected")
+            .clone();
+        let note = blocked
+            .blocker
+            .as_ref()
+            .expect("the row is blocked")
+            .detail();
+        selection.skip(&blocked, &opts, &note);
+        for dtype in &opts.bench.dtypes {
+            for engine in opts.bench.exec_order() {
+                assert_eq!(
+                    selection.census.note_of(blocked.row.name(), dtype, &engine),
+                    Some(("skipped", note.as_str())),
+                    "{dtype}/{engine}: the blocker's note"
+                );
+            }
+        }
+    });
+}

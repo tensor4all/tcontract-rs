@@ -35,6 +35,11 @@ This file only records what is specific to `tcontract-rs`:
   cargo build --profile ci -p tcontract-capi && cargo test --profile ci --workspace
   ```
 
+  The `cargo test` run includes ZQCBench's Rule 2A conformance tests, which read
+  `corpus/seed_generator/call_realizations.json` from the corpus repository at
+  its pinned commit: set `ZQCBENCH_CALL_REALIZATIONS` to a checkout's copy (CI
+  does); without it they fail, naming the commit and how to get it.
+
   The `cargo build` is the step people forget: `crates/tcontract-capi/tests/c_abi.rs` links the built shared library,
   and `cargo test` alone builds only the rlib, so three of its tests fail with `libtcontract_capi ... not built`.
 
