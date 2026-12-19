@@ -62,18 +62,27 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
             measure_row::<Complex<f64>>(manifest, &selected, &metadata, &name, opts, exec)
         };
         match measured {
-            Ok(measured) => {
-                for row_result in &measured {
+            Ok((rows, failed)) => {
+                for row_result in &rows {
                     selection
                         .census
                         .mark_ok(row.name(), &row_result.dtype, &row_result.engine);
                 }
-                selection.skip_other_dtypes(&selected, opts, dtype);
-                mismatches += measured
-                    .iter()
-                    .filter(|row| row.notes.contains("MISMATCH"))
-                    .count();
-                results.rows.extend(measured);
+                // An engine that did not run: its cells are skipped with its
+                // own reason, and the run is not a success.
+                for (engine, reason) in &failed {
+                    println!("FAILED: {name}: {engine}: {reason}");
+                    mismatches += 1;
+                    for asked in &opts.bench.dtypes {
+                        selection
+                            .census
+                            .mark_skipped(row.name(), asked, engine, reason);
+                    }
+                }
+                if !rows.is_empty() {
+                    selection.skip_other_dtypes(&selected, opts, dtype);
+                }
+                results.rows.extend(rows);
             }
             Err(why) => {
                 not_run += 1;
@@ -105,6 +114,10 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
     }
 }
 
+/// One call's timing rows, and the `(engine, why)` of every engine that
+/// did not run beside them.
+type RowsAndFailures = (Vec<crate::report::Row>, Vec<(String, String)>);
+
 #[allow(clippy::too_many_arguments)]
 fn measure_row<T>(
     manifest: &SeedManifest,
@@ -113,7 +126,7 @@ fn measure_row<T>(
     name: &str,
     opts: &SeedOptions,
     exec: &mut Exec<'_>,
-) -> Result<Vec<crate::report::Row>, String>
+) -> Result<RowsAndFailures, String>
 where
     T: BenchElem + SeedElem,
 {
@@ -126,16 +139,19 @@ where
         l2,
     )?;
     let call = made.with_rounding_bound(exec)?;
+    // The timing rows and the failures are all this run keeps: no output is
+    // held, so the arms keep no output buffers of their own either.
     let measured = crate::engines::run::run_operands(
         &call.sized,
         &opts.bench,
         exec,
         &call.inputs(),
         None,
-        true,
+        false,
     );
     let gemm = call.sized.gemm();
     let mut rows = measured.rows;
+    let failed = measured.failed;
     for row_result in &mut rows {
         row_result.base_case = name.to_string();
         row_result.m = gemm.m;
@@ -155,5 +171,5 @@ where
             row_result.notes
         );
     }
-    Ok(rows)
+    Ok((rows, failed))
 }

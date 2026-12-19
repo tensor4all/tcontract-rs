@@ -169,7 +169,17 @@ impl GoldenCase {
                 self.name, self.extents
             )));
         }
-        let elements = self.elements();
+        let elements = self
+            .extents
+            .iter()
+            .try_fold(1u64, |total, &extent| total.checked_mul(extent))
+            .and_then(|total| usize::try_from(total).ok())
+            .ok_or_else(|| {
+                SeedError::Golden(format!(
+                    "case {}: extents {:?} overflow the element count",
+                    self.name, self.extents
+                ))
+            })?;
         let permutation = self.layout.as_deref().is_none_or(|layout| {
             let mut sorted = layout.to_vec();
             sorted.sort_unstable();
@@ -185,7 +195,12 @@ impl GoldenCase {
         if self.chunk == 0 {
             return Err(SeedError::Golden(format!("case {}: chunk is 0", self.name)));
         }
-        let bytes = elements * dtype.size();
+        let bytes = elements.checked_mul(dtype.size()).ok_or_else(|| {
+            SeedError::Golden(format!(
+                "case {}: the fixture's bytes overflow the element count",
+                self.name
+            ))
+        })?;
         if self.values_hex.len() != 2 * bytes
             || !self.values_hex.bytes().all(|b| b.is_ascii_hexdigit())
         {

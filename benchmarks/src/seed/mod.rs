@@ -13,7 +13,7 @@
 //! Port provenance.  [`philox`], [`exp2`], [`scope`] and [`generator`] are
 //! a close translation of `corpus/seed_generator/{rng,scope,generator}.py`
 //! of <https://github.com/chenningyuan/tcontract-qcbench> at commit
-//! `1b629338cff4605285800198a741fe6bcccf42cf` (Ning-Yuan Chen), and are
+//! `3ef447c1591ba60eec887eed10c4929e03554a04` (Ning-Yuan Chen), and are
 //! therefore a derived work of that package.  The source repository
 //! is MIT-licensed (copyright Ning-Yuan Chen); `docs/provenance.md` records
 //! this.  [`golden`] and [`contract`] read the files vendored verbatim under

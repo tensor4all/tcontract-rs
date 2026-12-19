@@ -255,3 +255,27 @@ fn a_fixture_that_is_not_the_fixture_is_refused() {
         assert!(error.contains("not a fixture of schema"), "{error}");
     }
 }
+
+/// A fixture whose extents overflow the element count is refused instead of
+/// wrapping, and a case that holds no elements is refused as malformed.
+#[test]
+fn a_fixture_with_overflowing_or_empty_extents_is_refused() {
+    let case = |extents: &[u64]| GoldenCase {
+        name: "boundary".to_string(),
+        table: "t".to_string(),
+        tensor_id: "t".to_string(),
+        extents: extents.to_vec(),
+        layout: None,
+        dtype: "complex128".to_string(),
+        chunk: 1,
+        values_hex: String::new(),
+    };
+    let error = case(&[u64::MAX, 2])
+        .check()
+        .expect_err("the extents overflow the element count");
+    assert!(error.to_string().contains("overflow"), "{error}");
+    let error = case(&[2, 0])
+        .check()
+        .expect_err("a zero extent holds no elements");
+    assert!(error.to_string().contains("hold no elements"), "{error}");
+}

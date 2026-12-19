@@ -329,6 +329,23 @@ impl Census {
         }
     }
 
+    /// The `(status, note)` a declared cell carries, for a caller that
+    /// asserts on the reasons: `None` for a cell the census does not
+    /// declare.  Only the zqcbench tests read it, so it exists under
+    /// `cfg(test)` alone and stays out of every production bin.
+    //
+    // INVARIANT: only the zqcbench tests call it; the qcbench and tcbench
+    // test builds compile this module with `cfg(test)` too and never call
+    // it, so the method is dead there by construction.
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub fn note_of(&self, family: &str, dtype: &str, row: &str) -> Option<(&str, &str)> {
+        self.rows
+            .iter()
+            .find(|c| c.family == family && c.dtype == dtype && c.row == row)
+            .map(|c| (c.status, c.note.as_str()))
+    }
+
     pub fn write_csv(&self, path: &str) -> std::io::Result<()> {
         let mut s = String::from("regime,family,dtype,order,m,n,k,batch,row,threads,status,note\n");
         for c in &self.rows {

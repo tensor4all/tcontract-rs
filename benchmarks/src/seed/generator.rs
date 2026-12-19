@@ -508,23 +508,45 @@ impl Odometer {
 ///
 /// [`SeedError::Generate`] when `layout` is not a permutation of the axes.
 pub fn logical_offsets(extents: &[u64], layout: &[usize]) -> Result<LogicalOffsets, SeedError> {
-    if extents.is_empty() || layout.len() != extents.len() || !is_permutation(layout) {
+    // The empty tuple is refused, as `TensorRequest::check` refuses it.
+    if extents.is_empty() {
+        return Err(SeedError::Generate(
+            "extents are empty; pass a non-empty tuple of non-negative extents in canonical \
+             axis order"
+                .to_string(),
+        ));
+    }
+    if layout.len() != extents.len() || !is_permutation(layout) {
         return Err(SeedError::Generate(format!(
             "canonical_layout {layout:?} is not a permutation of the {} logical axes",
             extents.len()
         )));
     }
-    let total = extents.iter().product::<u64>() as usize;
+    // A zero extent makes the tensor empty, as `TensorRequest::total` counts
+    // it: no offsets, and no walk (a zero axis cannot be stepped).
+    let total = if extents.contains(&0) {
+        0
+    } else {
+        let total = extents
+            .iter()
+            .try_fold(1u64, |total, &extent| total.checked_mul(extent))
+            .ok_or_else(|| {
+                SeedError::Generate(format!("extents {extents:?} overflow the element count"))
+            })?;
+        usize::try_from(total).map_err(|_| {
+            SeedError::Generate(format!("extents {extents:?} do not fit the address space"))
+        })?
+    };
     let (shape, strides) = stored_shape(extents, layout);
     Ok(LogicalOffsets {
-        walker: Odometer::at(&shape, &strides, 0),
+        walker: (total != 0).then(|| Odometer::at(&shape, &strides, 0)),
         remaining: total,
     })
 }
 
 /// Iterator of [`logical_offsets`].
 pub struct LogicalOffsets {
-    walker: Odometer,
+    walker: Option<Odometer>,
     remaining: usize,
 }
 
@@ -532,12 +554,14 @@ impl Iterator for LogicalOffsets {
     type Item = usize;
 
     fn next(&mut self) -> Option<usize> {
+        let walker = self.walker.as_mut()?;
         if self.remaining == 0 {
+            // Walked out: the walker stays, but nothing is left to visit.
             return None;
         }
         self.remaining -= 1;
-        let offset = self.walker.offset;
-        self.walker.step();
+        let offset = walker.offset;
+        walker.step();
         Some(offset)
     }
 }
@@ -805,6 +829,12 @@ impl<T> Operands<T> {
     /// The distinct arrays, in order of first use.
     pub fn arrays(&self) -> &[Vec<T>] {
         &self.arrays
+    }
+
+    /// The generated arrays, moved: what a caller that takes the operands
+    /// apart needs, without a deep clone of every generated slab.
+    pub fn into_arrays(self) -> Vec<Vec<T>> {
+        self.arrays
     }
 
     /// The operands over arrays made elsewhere, in order of first use;

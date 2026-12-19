@@ -221,3 +221,26 @@ fn the_stored_tables_are_the_meshes() {
     }
     eprintln!("{compared} stored entries compared with the meshes' tables");
 }
+
+/// The group law holds without overflow even on a mesh the full width of
+/// `usize`, and a k-point outside the mesh panics instead of wrapping into
+/// another mesh point in a release build.
+#[test]
+fn the_group_law_holds_on_a_full_width_mesh() {
+    let mesh = Mesh::new(&[usize::MAX, 1, 1]).expect("nk fits usize");
+    assert_eq!(mesh.kpoint_of(5, 3, 7), 9);
+    assert_eq!(mesh.kpoint_of(0, 0, 0), 0);
+    // (MAX-1) - 1 + (MAX-2) = MAX-4 modulo MAX: the u128 reduction cannot
+    // overflow where `ax + nx - bx + cx` did.
+    assert_eq!(
+        mesh.kpoint_of(usize::MAX - 1, 1, usize::MAX - 2),
+        usize::MAX - 4
+    );
+}
+
+#[test]
+#[should_panic(expected = "is not a point of the mesh")]
+fn coords_of_a_k_point_outside_the_mesh_panics() {
+    let mesh = Mesh::new(&[3, 3, 3]).expect("a mesh");
+    let _ = mesh.coords(mesh.nk());
+}

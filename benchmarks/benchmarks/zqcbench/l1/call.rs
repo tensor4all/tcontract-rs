@@ -112,6 +112,9 @@ pub struct Call<T> {
     /// engines one buffer twice.
     pub a: usize,
     pub b: usize,
+    /// Whether A is read conjugated: the row's view, taken by the engines
+    /// on the array itself.
+    pub conj_a: bool,
     /// Whether B is read conjugated: the row's view, taken by the engines
     /// on the array itself.
     pub conj_b: bool,
@@ -148,6 +151,7 @@ impl<T> Call<T> {
         Inputs {
             a: &self.arrays[self.a],
             b: &self.arrays[self.b],
+            conj_a: self.conj_a,
             conj_b: self.conj_b,
             recorded: self.recorded.as_deref(),
             allowance: self.allowance.as_deref(),
@@ -159,9 +163,16 @@ impl<T> Call<T> {
         self.a == self.b
     }
 
-    /// The same call with B's conjugate written out: a conjugated copy of
-    /// its array and no view left to an engine.  The conjugate view is
-    /// checked against this.
+    /// The same call with every conjugate view written out: each
+    /// conjugated role then reads an array of its own whose bytes are the
+    /// conjugate, and no view is left to an engine.  The conjugate views
+    /// are checked against this.
+    ///
+    /// A buffer that one role reads conjugated and another reads directly
+    /// (an alias row whose operands name one array with one view) gives the
+    /// conjugated role a copy of its own, so the direct role's values stay;
+    /// a buffer every reader reads conjugated has the conjugate written
+    /// over it once.
     pub fn materialized(&self) -> Call<T>
     where
         T: SeedElem,
@@ -173,20 +184,43 @@ impl<T> Call<T> {
             arrays: self.arrays.clone(),
             a: self.a,
             b: self.b,
+            conj_a: false,
             conj_b: false,
             recorded: self.recorded.clone(),
             bytes: self.bytes,
             allowance: self.allowance.clone(),
             generation: self.generation,
         };
-        if self.alias() {
-            // A must keep the tensor: B takes a copy of its own.
-            out.arrays.push(self.arrays[self.b].clone());
-            out.b = out.arrays.len() - 1;
-        }
-        for value in &mut out.arrays[out.b] {
-            let (re, im) = value.as_parts();
-            *value = T::parts(re, -im);
+        for index in 0..out.arrays.len() {
+            let conj_a_here = self.conj_a && self.a == index;
+            let conj_b_here = self.conj_b && self.b == index;
+            if !conj_a_here && !conj_b_here {
+                continue;
+            }
+            let conjugated = |values: &mut [T]| {
+                for value in values {
+                    let (re, im) = value.as_parts();
+                    *value = T::parts(re, -im);
+                }
+            };
+            if self.alias() && conj_a_here != conj_b_here {
+                // The shared buffer: the other role reads it directly, so
+                // the conjugated role takes a copy of its own and the
+                // direct values stay.
+                out.arrays.push(out.arrays[index].clone());
+                let copy = out.arrays.len() - 1;
+                if conj_a_here {
+                    out.a = copy;
+                } else {
+                    out.b = copy;
+                }
+                conjugated(&mut out.arrays[copy]);
+            } else {
+                // The buffer is read conjugated by every role that reads it
+                // (one role, or both of an alias pair): write the conjugate
+                // over it once.
+                conjugated(&mut out.arrays[index]);
+            }
         }
         out
     }
@@ -290,11 +324,8 @@ pub fn seeded<T: SeedElem>(
             }
             let operands = realize::operands::<T>(realized, metadata, manifest, base_seed, exec)
                 .map_err(|error| format!("{name}: {error}"))?;
-            (
-                operands.arrays().to_vec(),
-                [operands.array_index(0), operands.array_index(1)],
-                None,
-            )
+            let at = [operands.array_index(0), operands.array_index(1)];
+            (operands.into_arrays(), at, None)
         }
         _ => seeded_whole::<T>(manifest, base_seed, &name, plan, exec, l2)?,
     };
@@ -315,7 +346,8 @@ pub fn seeded<T: SeedElem>(
         arrays,
         a: at[0],
         b: at[1],
-        conj_b: conj_b(row),
+        conj_a: conj(Role::A, row),
+        conj_b: conj(Role::B, row),
         recorded: None,
         bytes,
         allowance: None,
@@ -351,6 +383,7 @@ pub(super) fn given<T>(
         arrays,
         a: 0,
         b: 1,
+        conj_a: false,
         conj_b: false,
         recorded: output,
         bytes,
@@ -398,11 +431,8 @@ fn seeded_whole<T: SeedElem>(
     }
     let operands = generate_operands(&requests, base_seed, exec, DEFAULT_CHUNK_ELEMS)
         .map_err(|error| error.to_string())?;
-    Ok((
-        operands.arrays().to_vec(),
-        [operands.array_index(0), operands.array_index(1)],
-        b_order,
-    ))
+    let at = [operands.array_index(0), operands.array_index(1)];
+    Ok((operands.into_arrays(), at, b_order))
 }
 
 /// The k-points of a call's metadata from `--call name=k, ...`: a name the
@@ -557,9 +587,9 @@ fn check_lengths<T>(
     Ok(())
 }
 
-/// Whether B is read conjugated: the row's `view: "conj"`.
-fn conj_b(row: &Row) -> bool {
-    row.operands[Role::B.index()]
+/// Whether a role is read conjugated: its operand's `view: "conj"`.
+fn conj(role: Role, row: &Row) -> bool {
+    row.operands[role.index()]
         .as_ref()
         .is_some_and(|operand| operand.view == Some(View::Conj))
 }

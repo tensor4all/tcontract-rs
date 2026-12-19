@@ -40,15 +40,23 @@ keeps (an anchor bundle outside git), and the evidence behind the corpus's rows
 — scope provenance, recording status, canonical calls, selection numbers —
 stays there too: this harness reads the runtime manifest, the golden fixture,
 the record the manifest's `momentum.record` binds, and the generator contract,
-and nothing else of the corpus. `momentum.record` names that record's file,
+and nothing else of the corpus. The runtime manifest is compiled in as
+generated Rust (`benchmarks/src/seed/static_corpus.rs`); the corpus
+repository's JSON manifest is a development source the harness neither vendors
+nor parses. A run's inputs are that compiled-in corpus, the base seed
+(`--base-seed`, or the manifest's default — every report names which one is
+effective), and, for the realized rows, the `--call` k-points.
+`momentum.record` names that record's file,
 schema and SHA-256; `seed-accept` compares the binding with the README's pin, and
 the tests read the record from a corpus checkout.
 
 All rows construct the same `Sized` problem and use the same engine runner, so
 `plan` and `tblis` see identical labels, extents and strides. Same-tensor aliases
-reuse one array, conjugate views preserve the declared operation, and outputs are
-compared across engines, against the written-out conjugate and, for a reversed
-store, against the row-major one. Cancellation cases may use the contraction's
+reuse one array. Each operand's declared conjugate view — A's or B's, per the
+row's operands — is read through the engines on that operand's array (for
+`bse.coulomb`, whose A and B share one array with only A conjugated, that is
+conj(A)·B), and outputs are compared across engines, against the written-out
+conjugate and, for a reversed store, against the row-major one. Cancellation cases may use the contraction's
 documented rounding allowance rather than a plain relative-error threshold.
 
 Tier 2 is never shrunk, allocated or renamed to fit a host. Those seven rows are

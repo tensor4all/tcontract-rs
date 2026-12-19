@@ -150,6 +150,7 @@ pub fn run_case<T>(
     let inputs = Inputs {
         a: &a,
         b: &b,
+        conj_a: false,
         conj_b: false,
         recorded: None,
         allowance: None,
@@ -401,12 +402,15 @@ where
             d.len(),
             s.elems_c()
         );
-        if let Some(c) = census.as_deref_mut() {
-            for name in &opts.exec_order() {
-                c.mark_skipped(&s.case_id(), T::NAME, name, "output view of another size");
+        let mut measured = Measured::<T>::default();
+        for name in &opts.exec_order() {
+            let why = "output view of another size".to_string();
+            measured.failed.push((name.clone(), why.clone()));
+            if let Some(c) = census.as_deref_mut() {
+                c.mark_skipped(&s.case_id(), T::NAME, name, &why);
             }
         }
-        return Measured::default();
+        return measured;
     }
     // No output is kept, so nothing is left to hand back.
     run_engines(s, opts, exec, inputs, census, d, false).0
@@ -477,21 +481,32 @@ where
     T: BenchElem,
 {
     let order = opts.exec_order();
+    let op_a = if inputs.conj_a {
+        Op::Conjugate
+    } else {
+        Op::Identity
+    };
     let op_b = if inputs.conj_b {
         Op::Conjugate
     } else {
         Op::Identity
     };
-    let problem = match problem_with::<T>(s, Op::Identity, op_b) {
+    let problem = match problem_with::<T>(s, op_a, op_b) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("{} [{}]: description failed: {e}", s.case_id(), T::NAME);
-            if let Some(c) = census.as_deref_mut() {
-                for name in &order {
-                    c.mark_skipped(&s.case_id(), T::NAME, name, "description failed");
+            let mut measured = Measured::<T>::default();
+            for name in &order {
+                if !opts.engine(name) {
+                    continue;
+                }
+                let why = format!("description failed: {e}");
+                measured.failed.push((name.clone(), why.clone()));
+                if let Some(c) = census.as_deref_mut() {
+                    c.mark_skipped(&s.case_id(), T::NAME, name, &why);
                 }
             }
-            return (Measured::default(), None);
+            return (measured, None);
         }
     };
     let knobs = crate::knobs::get();
@@ -514,6 +529,7 @@ where
         outputs,
         agreement,
         written,
+        failed,
     } = &mut measured;
     // The first arm measured becomes the reference the rest are compared
     // against: a copy of its output here, or, for a caller that keeps the
@@ -656,8 +672,10 @@ where
                 // no equivalent to hoist.
                 let (p, prepare) = timed_prepare(3, || plan_for(&config));
                 let Some(p) = p else {
+                    let why = "planning failed".to_string();
+                    failed.push((name.clone(), why.clone()));
                     if let Some(c) = census.as_deref_mut() {
-                        c.mark_skipped(&s.case_id(), T::NAME, name, "planning failed");
+                        c.mark_skipped(&s.case_id(), T::NAME, name, &why);
                     }
                     continue;
                 };
@@ -766,10 +784,11 @@ where
                 // The labels in the order the strides give the axes: the
                 // storage order of each operand, as `Sized` was built with it.
                 let ((mut oa, mut ob, mut oc), prepare) = timed_prepare(3, || {
+                    let a = tb::Operand::new(s.la.extents(), s.la.strides(), &s.labels_a);
                     let b = tb::Operand::new(s.lb.extents(), s.lb.strides(), &s.labels_b);
                     (
-                        tb::Operand::new(s.la.extents(), s.la.strides(), &s.labels_a),
                         // The conjugate is TBLIS's own view of the buffer.
+                        if inputs.conj_a { a.conjugate() } else { a },
                         if inputs.conj_b { b.conjugate() } else { b },
                         tb::Operand::new(s.lc.extents(), s.lc.strides(), &s.labels_c),
                     )

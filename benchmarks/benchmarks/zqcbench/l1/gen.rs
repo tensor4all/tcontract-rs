@@ -186,7 +186,13 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
             .to_string(),
         ];
         let cells: Vec<String> = row.iter().map(crate::report::csv_field).collect();
-        write(path, &format!("{head}\n{}\n", cells.join(",")));
+        if let Err(error) = write(path, &format!("{head}\n{}\n", cells.join(","))) {
+            eprintln!(
+                "zqcbench: seed-gen: cannot write {}: {error}",
+                path.display()
+            );
+            return ExitCode::from(FAILED);
+        }
     }
     ExitCode::SUCCESS
 }
@@ -217,9 +223,26 @@ fn make<T: SeedElem>(
     })
 }
 
-fn write(path: &Path, text: &str) {
-    match std::fs::write(path, text) {
-        Ok(()) => println!("\nwrote {}", path.display()),
-        Err(error) => eprintln!("zqcbench: cannot write {}: {error}", path.display()),
+fn write(path: &Path, text: &str) -> std::io::Result<()> {
+    std::fs::write(path, text)?;
+    println!("\nwrote {}", path.display());
+    Ok(())
+}
+
+/// The CSV write refuses an unwritable path (here: a regular file where a
+/// directory is needed), and the command reports FAILED for it -- no
+/// privilege required to test.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unwritable_csv_path_is_an_error() {
+        let blocker = std::env::temp_dir().join(format!("seedgen-csv-{}", std::process::id()));
+        std::fs::write(&blocker, "a regular file, not a directory").expect("write the blocker");
+        let error = write(&blocker.join("out.csv"), "tensor,dtype\n")
+            .expect_err("the parent is a regular file");
+        std::fs::remove_file(&blocker).expect("remove the blocker");
+        assert!(error.to_string().contains("Not a directory"), "{error}");
     }
 }

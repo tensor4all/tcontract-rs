@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use num_complex::Complex;
-use tcontract_bench::seed::manifest::{Realization, SeedManifest};
+use tcontract_bench::seed::manifest::{Realization, SeedManifest, View};
 use tcontract_exec::Exec;
 
 use super::super::call::{self, Source};
@@ -494,4 +494,231 @@ fn the_l2_transform_refusals_and_reference_row_blockers() {
             }
         });
     }
+}
+
+/// `bse.coulomb` seeded at unit extents -- the A-conjugate alias row the
+/// review found.  The row's own views are A conj, B direct; `conj_a`/
+/// `conj_b` override the call's views when given, for the materialized
+/// cases.
+fn bse_coulomb_call(conj_a: Option<bool>, conj_b: Option<bool>) -> call::Call<Complex<f64>> {
+    let manifest = SeedManifest::corpus();
+    let index = manifest
+        .rows
+        .iter()
+        .position(|row| row.name() == "pbc_r_ri_bse_corpus/bse.coulomb")
+        .expect("a row of the manifest");
+    let row = &manifest.rows[index];
+    let plan = manifest
+        .plan(index)
+        .expect("the row plans")
+        .with_extents(|_| 1)
+        .expect("unit extents");
+    with_exec(|exec| {
+        call::seeded(
+            manifest,
+            manifest.base_seed_default,
+            call::CallSpec {
+                row,
+                plan: &plan,
+                metadata: &[],
+                name: "bse.coulomb@unit-extents",
+            },
+            exec,
+            None,
+        )
+    })
+    .map(|mut call| {
+        if let Some(conj_a) = conj_a {
+            call.conj_a = conj_a;
+        }
+        if let Some(conj_b) = conj_b {
+            call.conj_b = conj_b;
+        }
+        call
+    })
+    .expect("the call is made")
+}
+
+/// The engines must find conj(A)*B on the A-conjugate alias row, computed
+/// here from the raw operands independently of every engine, and the plain
+/// A*B must differ so the check is sensitive to the view being dropped.
+#[test]
+fn an_a_conjugate_alias_row_runs_conj_a_times_b() {
+    let row = SeedManifest::corpus()
+        .rows
+        .iter()
+        .find(|row| row.name() == "pbc_r_ri_bse_corpus/bse.coulomb")
+        .expect("a row of the manifest");
+    let a_operand = row.operands[0].as_ref().expect("an A operand");
+    let b_operand = row.operands[1].as_ref().expect("a B operand");
+    assert_eq!(a_operand.tensor, b_operand.tensor, "A and B are one array");
+    assert_eq!(a_operand.view, Some(View::Conj), "A carries the conj view");
+    assert_eq!(b_operand.view, None, "B reads the array directly");
+    let call = bse_coulomb_call(None, None);
+    assert!(call.alias(), "A and B are one buffer");
+    assert!(call.conj_a, "A's conj view becomes the call's flag");
+    assert!(!call.conj_b, "B has no view");
+    let (a0, b0) = (call.arrays[call.a][0], call.arrays[call.b][0]);
+    let conj_a_times_b = a0.conj() * b0;
+    let plain_a_times_b = a0 * b0;
+    assert_ne!(
+        conj_a_times_b, plain_a_times_b,
+        "the call's data must distinguish the conjugate view"
+    );
+    let measured = with_exec(|exec| measure(&call, &options(ENGINES, 0), exec));
+    assert_eq!(kept(&measured), ENGINES);
+    for (engine, output) in &measured.outputs {
+        assert_eq!(output.len(), 1, "{engine}");
+        let apart = distance(output, &[conj_a_times_b], call.allowance.as_deref());
+        assert_eq!(
+            agreement(apart),
+            Agreement::Tight,
+            "{engine}: found {:?}, not conj(A)*B = {conj_a_times_b} ({} from it)",
+            output.first(),
+            apart.apart()
+        );
+    }
+}
+
+/// Materializing a conjugate must not cross the shared array: on the alias
+/// pair the conjugated role takes a copy of its own and the other role's
+/// direct values stay the array's, both conjugated writes the conjugate
+/// over the one buffer once, and the established B-conjugate case is what
+/// it was.
+#[test]
+fn materialized_conjugates_do_not_cross_the_shared_array() {
+    let shared_of = |call: &call::Call<Complex<f64>>| call.arrays[call.a].clone();
+    let conjugate_of = |value: &Complex<f64>| Complex::new(value.re, -value.im);
+
+    // A conjugated on the shared buffer: A's conjugate is a copy of its
+    // own, and B keeps the direct values of the array.
+    let call = bse_coulomb_call(Some(true), Some(false));
+    let shared = shared_of(&call);
+    let materialized = call.materialized();
+    assert_ne!(
+        materialized.a, materialized.b,
+        "A's conjugate takes an array of its own"
+    );
+    assert_eq!(materialized.b, call.b, "B keeps the shared array");
+    assert_eq!(
+        materialized.arrays[materialized.b], shared,
+        "B's direct values are untouched"
+    );
+    assert_eq!(
+        materialized.arrays[materialized.a][0],
+        conjugate_of(&shared[0]),
+        "A's copy is the conjugate"
+    );
+    assert!(
+        !materialized.conj_a && !materialized.conj_b,
+        "no view is left"
+    );
+
+    // The mirror, B conjugated on the same alias (the established case):
+    // A keeps the tensor, B takes the conjugated copy, A's values stay.
+    let mirrored = bse_coulomb_call(Some(false), Some(true));
+    let shared = shared_of(&mirrored);
+    let materialized = mirrored.materialized();
+    assert_eq!(materialized.a, mirrored.a, "A keeps the tensor");
+    assert_ne!(materialized.b, materialized.a, "B takes a copy of its own");
+    assert_eq!(
+        materialized.arrays[materialized.a], shared,
+        "A's direct values are untouched"
+    );
+    assert_eq!(
+        materialized.arrays[materialized.b][0],
+        conjugate_of(&shared[0]),
+        "B's copy is the conjugate"
+    );
+
+    // Both conjugated on the one buffer: the conjugate is written over it
+    // once, and both roles read it directly.
+    let both = bse_coulomb_call(Some(true), Some(true));
+    let shared = shared_of(&both);
+    let materialized = both.materialized();
+    assert_eq!(materialized.a, both.a, "one buffer, no copy for A");
+    assert_eq!(materialized.b, both.b, "one buffer, no copy for B");
+    assert_eq!(
+        materialized.arrays[materialized.a][0],
+        conjugate_of(&shared[0]),
+        "the conjugate, written once"
+    );
+    assert!(!materialized.conj_a && !materialized.conj_b);
+}
+
+/// An engine that cannot run is not a silent skip: the failures are named
+/// per engine, no arm's row exists, and the caller can count them -- a call
+/// whose engines all failed is a failure, never an empty success.
+#[test]
+fn engines_that_cannot_run_are_recorded_as_failures() {
+    let call = bse_coulomb_call(None, None);
+    // The seam: an output view of another size is refused before any arm
+    // runs, so every selected engine fails.
+    let sized = call.sized.clone();
+    let mut d = vec![Complex::new(0.0, 0.0); sized.elems_c() + 1];
+    let measured = with_exec(|exec| {
+        crate::engines::run::run_operands_into(
+            &sized,
+            &options(ENGINES, 0),
+            exec,
+            &call.inputs(),
+            None,
+            &mut d,
+        )
+    });
+    assert!(measured.rows.is_empty(), "no arm ran");
+    assert_eq!(
+        measured.failed.len(),
+        ENGINES.len(),
+        "every selected engine failed: {:?}",
+        measured.failed
+    );
+    for (engine, reason) in &measured.failed {
+        assert!(ENGINES.contains(&engine.as_str()), "{engine}");
+        assert_eq!(reason, "output view of another size", "{engine}");
+    }
+}
+
+/// The census cells of a blocked row carry the blocker's own words, as the
+/// run command's skips do.
+#[test]
+fn a_blocked_row_s_census_cells_carry_the_blocker_s_note() {
+    let manifest = SeedManifest::corpus();
+    let opts = crate::l1::standard_options(
+        &[
+            "--max-gib".to_string(),
+            "2".to_string(),
+            "--family".to_string(),
+            "pbc_rccsd_corpus/t1.svovv".to_string(),
+            "--tiers".to_string(),
+            "1,2".to_string(),
+            "--threads".to_string(),
+            "1".to_string(),
+        ],
+        1,
+    );
+    with_exec(|exec| {
+        let mut selection = super::Selection::new(manifest, &opts, exec, false);
+        let blocked = selection
+            .calls
+            .iter()
+            .find(|call| call.row.name() == "pbc_rccsd_corpus/t1.svovv")
+            .expect("the capped row is selected")
+            .clone();
+        let note = blocked
+            .blocker
+            .as_ref()
+            .expect("the row is blocked")
+            .detail();
+        selection.skip(&blocked, &opts, &note);
+        for dtype in &opts.bench.dtypes {
+            for engine in opts.bench.exec_order() {
+                assert_eq!(
+                    selection.census.note_of(blocked.row.name(), dtype, &engine),
+                    Some(("skipped", note.as_str())),
+                    "{dtype}/{engine}: the blocker's note"
+                );
+            }
+        }
+    });
 }

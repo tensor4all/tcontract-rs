@@ -399,10 +399,12 @@ pub struct OperandRef {
     pub view: Option<View>,
 }
 
-/// A view the harness takes of an operand that is one array with another.
+/// A view the harness takes of an operand's stored bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
-    /// The conjugate: the operand is the same array as another, conjugated.
+    /// The conjugate: the operand's bytes are read conjugated.  An operand
+    /// with this view may share its array with another operand (then only
+    /// one of them carries the view), or be an array of its own.
     Conj,
 }
 
@@ -865,6 +867,20 @@ pub struct Numbers {
 /// The bytes of one element of the suite's canonical storage, complex128.
 pub const BYTES_PER_ELEMENT: u64 = 16;
 
+/// The source manifest's SHA-256 the compiled-in corpus was generated from:
+/// what `CORPUS_SOURCE_SHA256` (the static corpus's own pin) names, held
+/// here as the runtime owner of the expected values.
+pub const SOURCE_MANIFEST_SHA256: &str =
+    "f8d3538622a9fdb21a5e921b91061a57b71057dfee955de7b7acb271312e5d34";
+/// The scope-floats digest the corpus was accepted with: the package's own
+/// doubles, hashed through the tensors' scope tables.
+pub const SCOPE_FLOATS_SHA256: &str =
+    "c8019862fb592eea7255b6a936cadc1994046efe75d35b535ecfbc78358d86bc";
+/// The row-integers digest the corpus was accepted with: every derived
+/// integer, rows in order.
+pub const ROW_INTEGERS_SHA256: &str =
+    "1878270a6618c97fd83a623fe796ffdb0d5fc9d7c4ed3fdede7634e7159a1513";
+
 impl Numbers {
     /// The numbers of an equation at the extents `labels` gives its labels:
     /// operand bytes (a scalar output is one element), the footprint, the
@@ -1052,11 +1068,44 @@ impl SeedManifest {
                 1,
             ),
         ];
-        let problems: Vec<String> = counts
+        let mut problems: Vec<String> = counts
             .iter()
             .filter(|(_, got, want)| got != want)
             .map(|(what, got, want)| format!("{what}: {got}, not {want}"))
             .collect();
+        // The corpus identity and the derived digests, held to their pins:
+        // a corpus accepted elsewhere, or one that derives different
+        // numbers, is refused, not printed.
+        let commit = crate::seed::vendored::source_commit();
+        let scope_floats = self.scope_floats_sha256();
+        let row_integers = self.row_integers_sha256();
+        let digests = [
+            (
+                "the corpus source commit",
+                statics::CORPUS_SOURCE_COMMIT,
+                commit.as_deref().unwrap_or("unreadable"),
+            ),
+            (
+                "the source manifest sha256",
+                statics::CORPUS_SOURCE_SHA256,
+                SOURCE_MANIFEST_SHA256,
+            ),
+            (
+                "the scope floats sha256",
+                SCOPE_FLOATS_SHA256,
+                scope_floats.as_str(),
+            ),
+            (
+                "the row integers sha256",
+                ROW_INTEGERS_SHA256,
+                row_integers.as_str(),
+            ),
+        ];
+        for (what, want, got) in digests {
+            if got != want {
+                problems.push(format!("{what}: {got}, not {want}"));
+            }
+        }
         match problems.is_empty() {
             true => Ok(()),
             false => Err(problems.join("; ")),

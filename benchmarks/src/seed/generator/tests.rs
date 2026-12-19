@@ -736,3 +736,40 @@ fn every_small_tensor_is_the_package_s() {
         });
     }
 }
+
+/// Zero extents make an empty walk (no offsets, no division by a zero
+/// axis), an overflow is refused with the generator's own error, the empty
+/// tuple is refused like `TensorRequest` refuses it, and the normal
+/// column-major order is unchanged.
+#[test]
+fn logical_offsets_handles_zero_extents_and_overflow() {
+    let empty: Vec<usize> = logical_offsets(&[4, 0, 3], &[0, 1, 2])
+        .expect("an empty tensor")
+        .collect();
+    assert!(empty.is_empty(), "a zero extent holds no elements");
+
+    let error = match logical_offsets(&[u64::MAX, 2], &[0, 1]) {
+        Err(error) => error,
+        Ok(_) => panic!("the extents overflow the element count"),
+    };
+    assert!(error.to_string().contains("overflow"), "{error}");
+
+    let error = match logical_offsets(&[], &[]) {
+        Err(error) => error,
+        Ok(_) => panic!("the empty tuple is refused"),
+    };
+    assert!(error.to_string().contains("empty"), "{error}");
+
+    let row_major: Vec<usize> = logical_offsets(&[2, 3], &[0, 1])
+        .expect("row-major storage")
+        .collect();
+    assert_eq!(row_major, [0, 1, 2, 3, 4, 5], "the storage order itself");
+    let column_major: Vec<usize> = logical_offsets(&[2, 3], &[1, 0])
+        .expect("column-major storage")
+        .collect();
+    assert_eq!(
+        column_major,
+        [0, 2, 4, 1, 3, 5],
+        "the offsets in canonical order"
+    );
+}

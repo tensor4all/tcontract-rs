@@ -230,6 +230,11 @@ pub struct Measured<T> {
     /// into)`, in execution order: where the output of each row was written,
     /// whether or not that output is among `outputs`.
     pub written: Vec<(String, usize)>,
+    /// `(engine, why)` for every selected engine that did not run: planning
+    /// or description refused, or the output view was refused.  A consumer
+    /// that compares arms must count these, or a call whose engines all
+    /// failed would pass as an empty success.
+    pub failed: Vec<(String, String)>,
 }
 
 impl<T> Default for Measured<T> {
@@ -239,6 +244,7 @@ impl<T> Default for Measured<T> {
             outputs: Vec::new(),
             agreement: Vec::new(),
             written: Vec::new(),
+            failed: Vec::new(),
         }
     }
 }
@@ -248,6 +254,8 @@ impl<T> Default for Measured<T> {
 pub struct Inputs<'a, T> {
     pub a: &'a [T],
     pub b: &'a [T],
+    /// Whether A is read conjugated.
+    pub conj_a: bool,
     /// Whether B is read conjugated.  In an alias row A and B are then one
     /// buffer, the same array and its conjugate view.
     pub conj_b: bool,

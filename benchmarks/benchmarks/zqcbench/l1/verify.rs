@@ -121,10 +121,11 @@ pub fn accept(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) 
     // module of the lib, tests only).
     println!(
         "accepted: momentum.record binds {} ({}): the corpus's pinned digest, \
-         {} realized and {} stated rows as the static corpus's, reference mesh {:?}, \
-         kconserv {}",
+         held at sha256 {}, {} realized and {} stated rows as the static corpus's, \
+         reference mesh {:?}, kconserv {}",
         binding.file,
         binding.schema,
+        binding.sha256,
         manifest.rows.iter().filter(|row| row.is_realized()).count(),
         manifest
             .rows
@@ -557,6 +558,7 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
         // Gamma point for a name it does not.
         let (metadata, name) = selected.call(opts);
         let mut engines_ok = Vec::new();
+        let mut engines_failed: Vec<(String, String)> = Vec::new();
         {
             println!("\n== {name}: ");
             if let Some(blocker) = &selected.blocker {
@@ -566,6 +568,9 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
                     blocker.detail()
                 );
                 outcome.not_run(&name, &why);
+                // The declared cells: skipped with the blocker's own words,
+                // as the run command does.
+                selection.skip(&selected, opts, &blocker.detail());
                 continue;
             }
             // The row's storage type, decided with its plan in
@@ -580,6 +585,7 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
                     exec,
                     &mut outcome,
                     &mut engines_ok,
+                    &mut engines_failed,
                 );
             } else {
                 run_call::<Complex<f64>>(
@@ -591,6 +597,7 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
                     exec,
                     &mut outcome,
                     &mut engines_ok,
+                    &mut engines_failed,
                 );
             }
         }
@@ -598,12 +605,22 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
             for engine in &engines_ok {
                 selection.census.mark_ok(row.name(), dtype, engine);
             }
+            // An engine that did not run: its cells are skipped with its own
+            // reason, so a failed planning arm is never a generic skip.
+            for (engine, reason) in &engines_failed {
+                for asked in &opts.bench.dtypes {
+                    selection
+                        .census
+                        .mark_skipped(row.name(), asked, engine, reason);
+                }
+            }
             if !engines_ok.is_empty() {
                 selection.skip_other_dtypes(&selected, opts, dtype);
             }
             if engines_ok.is_empty() {
                 // The blocker was continued past above; only a call whose
-                // operands were never made lands here.
+                // operands were never made lands here.  One whose engines
+                // all failed was counted above, so it cannot exit 0.
                 selection.skip(&selected, opts, "no call went through the engines");
             }
         }
@@ -830,6 +847,7 @@ fn run_call<T>(
     exec: &mut Exec<'_>,
     outcome: &mut Outcome,
     engines_ok: &mut Vec<String>,
+    engines_failed: &mut Vec<(String, String)>,
 ) where
     T: BenchElem + SeedElem,
 {
@@ -924,12 +942,17 @@ fn run_call<T>(
             elements as f64 / secs / 1e6
         );
     }
-    let view = if call.conj_b {
+    let view_a = if call.conj_a {
         Op::Conjugate
     } else {
         Op::Identity
     };
-    if let Err(error) = problem_with::<T>(&call.sized, Op::Identity, view) {
+    let view_b = if call.conj_b {
+        Op::Conjugate
+    } else {
+        Op::Identity
+    };
+    if let Err(error) = problem_with::<T>(&call.sized, view_a, view_b) {
         outcome
             .disagreements
             .push(format!("{name}: the engines cannot take the call: {error}"));
@@ -944,6 +967,13 @@ fn run_call<T>(
         let materialized = call.materialized();
         let measured = measure(&materialized, bench, exec);
         outcome.arms += measured.rows.len();
+        for (engine, reason) in &measured.failed {
+            outcome
+                .disagreements
+                .push(format!("{name}: {engine} did not run: {reason}"));
+            outcome.mismatches += 1;
+            engines_failed.push((engine.clone(), reason.clone()));
+        }
         written_out = Some(measured);
         if let Err(reason) = conjugate_view_plans::<T>(&call.sized) {
             outcome.no_conj_view.push(format!(
@@ -954,6 +984,13 @@ fn run_call<T>(
     let measured = measure(&call, bench, exec);
     outcome.calls += 1;
     outcome.arms += measured.rows.len();
+    for (engine, reason) in &measured.failed {
+        outcome
+            .disagreements
+            .push(format!("{name}: {engine} did not run: {reason}"));
+        outcome.mismatches += 1;
+        engines_failed.push((engine.clone(), reason.clone()));
+    }
     let peak = peak_rss_bytes().unwrap_or(0);
     outcome.peak = outcome.peak.max(peak);
     println!(

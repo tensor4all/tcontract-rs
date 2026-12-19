@@ -112,10 +112,12 @@ impl Mesh {
     ///
     /// # Panics
     ///
-    /// When `k` is not a point of the mesh: a k-point outside it was refused
-    /// where it was read, so one that is not came from outside the mesh.
+    /// When `k` is not a point of the mesh, in every profile: a k-point
+    /// outside it was refused where it was read, so one that is not came
+    /// from outside the mesh, and a modular reduction of it would silently
+    /// produce another mesh point in a release build.
     pub fn coords(&self, k: usize) -> (usize, usize, usize) {
-        debug_assert!(k < self.nk, "{k} is not a point of the mesh");
+        assert!(k < self.nk, "{k} is not a point of the mesh");
         // `ny * nz` fits: `nx * ny * nz` does, and `nx` is at least 1.
         (
             k / (self.ny * self.nz),
@@ -132,16 +134,23 @@ impl Mesh {
     }
 
     /// `kconserv[a, b, c]`: the k-point of `k_a - k_b + k_c`.
+    ///
+    /// The per-axis sum is reduced modulo the extent in `u128`: even a mesh
+    /// of [`usize::MAX`] along an axis cannot overflow it, so the group law
+    /// holds for every valid mesh without a wrapped coordinate.
     pub fn kpoint_of(&self, a: usize, b: usize, c: usize) -> usize {
         let (ax, ay, az) = self.coords(a);
         let (bx, by, bz) = self.coords(b);
         let (cx, cy, cz) = self.coords(c);
-        // Coordinates are below the extents, so adding the extent keeps the
-        // difference non-negative; `index` takes each modulo the axis.
+        let axis = |x: usize, y: usize, z: usize, extent: usize| -> usize {
+            // `x - y + z` modulo `extent`: the coordinates are below the
+            // extent, so `extent - y` keeps the difference non-negative.
+            ((x as u128 + z as u128 + (extent - y) as u128) % extent as u128) as usize
+        };
         self.index(
-            ax + self.nx - bx + cx,
-            ay + self.ny - by + cy,
-            az + self.nz - bz + cz,
+            axis(ax, bx, cx, self.nx),
+            axis(ay, by, cy, self.ny),
+            axis(az, bz, cz, self.nz),
         )
     }
 

@@ -238,6 +238,7 @@ fn the_rounding_allowance_is_the_textbook_bound_over_the_moduli() {
         arrays: vec![vec![1.0, 1.0, 1.0, -1.0], vec![1.0, 1.0]],
         a: 0,
         b: 1,
+        conj_a: false,
         conj_b: false,
         recorded: None,
         bytes: 6 * 8,

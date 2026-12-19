@@ -927,6 +927,7 @@ mod tests {
             let inputs = Inputs {
                 a: &a,
                 b: &b,
+                conj_a: false,
                 conj_b: false,
                 recorded: None,
                 allowance: None,

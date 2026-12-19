@@ -122,14 +122,8 @@ fn the_static_corpus_is_the_accepted_one() {
 
     // The pins: the scope floats are the package's own doubles (the digest
     // the package's tests hold), and every derived integer, rows in order.
-    assert_eq!(
-        manifest.scope_floats_sha256(),
-        "c8019862fb592eea7255b6a936cadc1994046efe75d35b535ecfbc78358d86bc"
-    );
-    assert_eq!(
-        manifest.row_integers_sha256(),
-        "1878270a6618c97fd83a623fe796ffdb0d5fc9d7c4ed3fdede7634e7159a1513"
-    );
+    assert_eq!(manifest.scope_floats_sha256(), super::SCOPE_FLOATS_SHA256);
+    assert_eq!(manifest.row_integers_sha256(), super::ROW_INTEGERS_SHA256);
     assert_eq!(manifest.tensors.len(), 121);
 }
 
@@ -141,7 +135,7 @@ fn the_derived_numbers_are_the_accepted_ones() {
     let manifest = SeedManifest::corpus();
     assert_eq!(
         manifest.row_integers_sha256(),
-        "1878270a6618c97fd83a623fe796ffdb0d5fc9d7c4ed3fdede7634e7159a1513",
+        super::ROW_INTEGERS_SHA256,
         "every derived integer, rows in order"
     );
     for row in &manifest.rows {
@@ -536,10 +530,39 @@ fn the_corpus_source_is_the_pinned_commit_and_manifest() {
         statics::CORPUS_SOURCE_COMMIT,
         vendored::source_commit().expect("the README names its commit")
     );
-    assert_eq!(
-        statics::CORPUS_SOURCE_SHA256,
-        "f8d3538622a9fdb21a5e921b91061a57b71057dfee955de7b7acb271312e5d34"
-    );
+    assert_eq!(statics::CORPUS_SOURCE_SHA256, super::SOURCE_MANIFEST_SHA256);
+}
+
+/// `check_accepted` holds the corpus to its identity and its digests: a
+/// changed scope table or a different derived number is refused, naming
+/// what moved.
+#[test]
+fn check_accepted_refuses_a_changed_scope_or_row_digest() {
+    let altered_scope = corpus_with(|manifest| {
+        manifest
+            .tensors
+            .get_mut("ghf:aux_density")
+            .expect("a tensor")
+            .table
+            .zero_frac += 0.5;
+    });
+    let error = altered_scope
+        .check_accepted()
+        .expect_err("one altered scope value");
+    assert!(error.contains("the scope floats sha256"), "{error}");
+
+    let altered_row = corpus_with(|manifest| {
+        manifest.rows[0].numbers.footprint += 1;
+    });
+    let error = altered_row
+        .check_accepted()
+        .expect_err("one altered derived number");
+    assert!(error.contains("the row integers sha256"), "{error}");
+
+    // The accepted corpus itself: identity and digests all held.
+    SeedManifest::corpus()
+        .check_accepted()
+        .expect("the compiled-in corpus is the accepted one");
 }
 
 /// The scope tables are shared by exact bits: the registry holds 97 distinct

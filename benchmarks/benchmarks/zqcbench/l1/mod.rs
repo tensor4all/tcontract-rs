@@ -296,6 +296,15 @@ impl SeedOptions {
         self.base_seed.unwrap_or(manifest.base_seed_default)
     }
 
+    /// What the reports say of the base seed: the effective value, and
+    /// whether it was given or is the manifest's default.
+    pub fn base_seed_report(&self, manifest: &SeedManifest) -> String {
+        match self.base_seed {
+            Some(seed) => format!("{seed:#x} (--base-seed)"),
+            None => format!("{:#x} (the manifest's default)", manifest.base_seed_default),
+        }
+    }
+
     /// The engines asked for one execution each, untimed in effect: what a
     /// correctness pass runs.
     pub fn correctness(&self) -> Options {
@@ -381,7 +390,9 @@ pub(crate) fn argument_error(cmd: &str, args: &[String], threads: usize) -> Opti
     let selected = manifest
         .rows
         .iter()
-        .filter(|row| opts.bench.case_selected(row.name(), row.name()))
+        .filter(|row| {
+            opts.tiers.contains(&row.tier) && opts.bench.case_selected(row.name(), row.name())
+        })
         .count();
     (asked && selected == 0).then(|| {
         "zqcbench: --family/--case selects no declared case; name a case this corpus declares"
@@ -476,10 +487,7 @@ pub fn usage() -> String {
 /// then the revisions and the data paths.
 pub fn print_environment(opts: &SeedOptions, manifest: &SeedManifest) {
     crate::report::print_environment();
-    println!(
-        "base seed   : {:#x} (the manifest's default)",
-        manifest.base_seed_default
-    );
+    println!("base seed   : {}", opts.base_seed_report(manifest));
     println!(
         "cpu         : {}",
         cpu_model().unwrap_or_else(|| "not recorded".to_string())
@@ -561,4 +569,59 @@ pub fn size(bytes: u64) -> String {
         .into_iter()
         .find_map(|(power, name)| (bytes >= KIB.powi(power)).then(|| unit(power, name)))
         .unwrap_or_else(|| format!("{} B", bytes as u64))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The reports name the effective base seed, and say whether it was
+    /// given or is the manifest's default.
+    #[test]
+    fn the_base_seed_report_names_the_effective_seed_and_its_source() {
+        let manifest = SeedManifest::corpus();
+        let default = standard_options(&[], 1);
+        assert!(default.base_seed.is_none(), "no --base-seed given");
+        let report = default.base_seed_report(manifest);
+        assert!(report.contains("the manifest's default"), "{report}");
+        assert_eq!(
+            default.base_seed(manifest),
+            manifest.base_seed_default,
+            "the effective seed is the manifest's default"
+        );
+        let explicit = standard_options(&["--base-seed".to_string(), "7".to_string()], 1);
+        assert_eq!(explicit.base_seed, Some(7));
+        let report = explicit.base_seed_report(manifest);
+        assert!(report.contains("--base-seed"), "{report}");
+        assert!(report.contains("0x7"), "{report}");
+    }
+
+    /// A family that only declares tier-2 rows is refused under tiers 1,
+    /// and matches under the tier it declares.
+    #[test]
+    fn a_tier_two_only_selection_follows_the_tiers() {
+        let args = |tiers: &str| -> Vec<String> {
+            [
+                "--family".to_string(),
+                "pbc_rccsd_corpus/t2.vvvv".to_string(),
+                "--tiers".to_string(),
+                tiers.to_string(),
+            ]
+            .to_vec()
+        };
+        assert!(
+            argument_error("verify", &args("1"), 1).is_some(),
+            "tier 2 only, tiers 1: selects nothing, and is refused"
+        );
+        assert_eq!(
+            argument_error("verify", &args("2"), 1),
+            None,
+            "tier 2 only, tiers 2: the family matches"
+        );
+        assert_eq!(
+            argument_error("verify", &args("1,2"), 1),
+            None,
+            "tier 2 only, tiers 1,2: the family matches"
+        );
+    }
 }

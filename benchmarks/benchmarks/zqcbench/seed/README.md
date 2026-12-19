@@ -56,10 +56,17 @@ The tests read `call_realizations.json` from a checkout of the pinned
 commit through `ZQCBENCH_CALL_REALIZATIONS`, holding it to the manifest's
 `momentum.record` binding (digest and schema), the reference mesh and its
 kconserv digest, the realized and plan-only row sets, and the captured-calls
-fixture (`tcontract-testkit::zqcbench`, the reader's single owner,
-re-exported by the tests' shims in `benchmarks/src/seed/record.rs` and
-`benchmarks/benchmarks/zqcbench/record.rs`); missing fails with remedy. Normal
-commands never read it.
+fixture (`tcontract-testkit::zqcbench`, the reader's single owner; the
+lib's `benchmarks/src/seed/record.rs` is the one adapter that builds the
+reader's binding context and re-exports it); missing fails with remedy. Normal
+commands never read it.  The acceptance itself is enforced, not printed:
+`zqcbench seed-accept` (through `SeedManifest::check_accepted`) refuses a
+corpus whose source commit is not the vendored README's, whose source-manifest
+digest is not the compiled-in pin, or whose derived scope-float and
+row-integer digests differ -- beside the accepted counts, the generator
+contract, the golden fixture's byte-for-byte reproduction, the kconserv
+digest and the record binding checked above.  The record fixture's bytes
+stay outside the binary: only the tests read them.
 
 ```sh
 git clone https://github.com/chenningyuan/tcontract-qcbench
