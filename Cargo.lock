@@ -881,7 +881,7 @@ version = "0.1.0"
 
 [[package]]
 name = "t4a-desc"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "t4a-gemm"
