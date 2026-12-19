@@ -31,7 +31,6 @@ use tcontract_bench::seed::contract;
 use tcontract_bench::seed::generator::SeedElem;
 use tcontract_bench::seed::golden::Golden;
 use tcontract_bench::seed::manifest::{Realization, Row, SeedManifest, SitePlan};
-use tcontract_bench::seed::vendored;
 use tcontract_exec::Exec;
 
 use super::call::{self, call_name, conjugate_view_plans, Call, CallSpec, Source, L2};
@@ -114,48 +113,31 @@ pub fn accept(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) 
 
     println!("\n== the record of the realizations, against the binding of the manifest");
     let binding = &manifest.momentum.record;
-    // The binding is held to the corpus record's pin: the fixture bytes
-    // themselves are a test fixture the normal binary neither embeds nor
-    // reads (the `record` module of the lib, tests only).
-    let pinned = vendored::pins()
-        .into_iter()
-        .find(|(file, _)| *file == binding.file)
-        .map(|(_, digest)| digest);
-    match pinned {
-        Some(digest) if digest == binding.sha256 => println!(
-            "accepted: momentum.record binds {} ({}): the corpus's pinned digest, \
-             {} realized and {} stated rows as the static corpus's, reference mesh {:?}, \
-             kconserv {}",
-            binding.file,
-            binding.schema,
-            manifest.rows.iter().filter(|row| row.is_realized()).count(),
-            manifest
-                .rows
-                .iter()
-                .filter(|row| row.is_plan_only())
-                .count(),
-            manifest.momentum.mesh.as_slice(),
-            manifest
-                .momentum
-                .mesh
-                .digest()
-                .unwrap_or_else(|error| format!("refused: {error}"))
-        ),
-        Some(digest) => {
-            println!(
-                "FAILED: momentum.record binds {} at {}, but the vendored README pins {}",
-                binding.file, binding.sha256, digest
-            );
-            status = ExitCode::from(FAILED);
-        }
-        None => {
-            println!(
-                "FAILED: the vendored README pins no {} for momentum.record to name",
-                binding.file
-            );
-            status = ExitCode::from(FAILED);
-        }
-    }
+    // The binding is held to the corpus record's pin already: `Golden::vendored`
+    // ran `vendored::check_pins`, which fails unless the vendored README pins
+    // the record file at the digest the compiled-in corpus binds, so what is
+    // left here is the accepted report.  The fixture bytes themselves are a
+    // test fixture the normal binary neither embeds nor reads (the `record`
+    // module of the lib, tests only).
+    println!(
+        "accepted: momentum.record binds {} ({}): the corpus's pinned digest, \
+         {} realized and {} stated rows as the static corpus's, reference mesh {:?}, \
+         kconserv {}",
+        binding.file,
+        binding.schema,
+        manifest.rows.iter().filter(|row| row.is_realized()).count(),
+        manifest
+            .rows
+            .iter()
+            .filter(|row| row.is_plan_only())
+            .count(),
+        manifest.momentum.mesh.as_slice(),
+        manifest
+            .momentum
+            .mesh
+            .digest()
+            .unwrap_or_else(|error| format!("refused: {error}"))
+    );
     status
 }
 
@@ -586,11 +568,9 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
                 outcome.not_run(&name, &why);
                 continue;
             }
-            let plan = selected
-                .plan
-                .as_ref()
-                .expect("a row without a blocker has its plan");
-            if call::all_real(manifest, plan) {
+            // The row's storage type, decided with its plan in
+            // `Selection::new`, dispatches the call's element type.
+            if selected.dtype == Some("f64") {
                 run_call::<f64>(
                     manifest,
                     &selected,
@@ -622,12 +602,9 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
                 selection.skip_other_dtypes(&selected, opts, dtype);
             }
             if engines_ok.is_empty() {
-                let note = selected
-                    .blocker
-                    .as_ref()
-                    .map(|blocker| blocker.detail())
-                    .unwrap_or_else(|| "no call went through the engines".to_string());
-                selection.skip(&selected, opts, &note);
+                // The blocker was continued past above; only a call whose
+                // operands were never made lands here.
+                selection.skip(&selected, opts, "no call went through the engines");
             }
         }
     }

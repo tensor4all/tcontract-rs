@@ -408,19 +408,29 @@ pub fn standard_options(args: &[String], threads: usize) -> SeedOptions {
     opts
 }
 
-/// Runs a `seed-*` command.
+/// Runs one ZQCBench command: `run`, `verify`, `seed-accept` or `seed-gen`.
+/// Each arm builds only what it reads: the standard commands and
+/// `seed-accept` the manifest's rows, `seed-gen` the tensor registry alone.
 pub fn run(cmd: &str, args: &[String], threads: usize, exec: &mut Exec<'_>) -> ExitCode {
-    let opts = if matches!(cmd, "run" | "verify") {
-        standard_options(args, threads)
-    } else {
-        SeedOptions::parse(args, threads)
-    };
-    let manifest = SeedManifest::corpus();
     match cmd {
-        "verify" => verify::run(&opts, manifest, exec),
-        "run" => run::run(&opts, manifest, exec),
-        "seed-accept" => verify::accept(&opts, manifest, exec),
-        _ => gen::run(&opts, SeedManifest::tensor_registry(), exec),
+        "verify" | "run" => {
+            let opts = standard_options(args, threads);
+            let manifest = SeedManifest::corpus();
+            if cmd == "verify" {
+                verify::run(&opts, manifest, exec)
+            } else {
+                run::run(&opts, manifest, exec)
+            }
+        }
+        "seed-accept" => {
+            let opts = SeedOptions::parse(args, threads);
+            verify::accept(&opts, SeedManifest::corpus(), exec)
+        }
+        "seed-gen" => {
+            let opts = SeedOptions::parse(args, threads);
+            gen::run(&opts, SeedManifest::tensor_registry(), exec)
+        }
+        _ => unreachable!("main dispatches only run, verify, seed-accept and seed-gen"),
     }
 }
 

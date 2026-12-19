@@ -175,11 +175,11 @@ fn the_engines_find_the_route_s_output_on_the_route_s_operands() {
     // that its equation is the contraction the route made.  The fixture is
     // the one place the harness hands an engine arrays it did not generate.
     let manifest = SeedManifest::corpus();
-    // The record is read by the lib's reader, compiled into these tests too
-    // (`crate::record`): held to the corpus's binding, and whole, before any
-    // of its systems or calls is looked at.
-    let fixture = crate::record::fixture::external();
-    let system_fixture = |name: &str| -> &'static crate::record::fixture::System {
+    // The record is read by the lib's reader
+    // (`tcontract_bench::seed::record`): held to the corpus's binding, and
+    // whole, before any of its systems or calls is looked at.
+    let fixture = tcontract_bench::seed::record::external();
+    let system_fixture = |name: &str| -> &'static tcontract_bench::seed::record::System {
         fixture
             .record
             .system(name)
@@ -384,102 +384,114 @@ fn every_arm_keeps_its_output_and_names_the_buffer_it_wrote() {
     assert_eq!(d, *last, "the view holds the last arm's output");
 }
 
-/// The L2 transform of a reference plan -- `SitePlan::with_extents` -- is
-/// the row's own plan at the scaled extents, for an ordinary row and a
-/// realized one, and it refuses extents whose derived numbers cannot fit
-/// 64 bits, naming the row: the transform's refusal is the plan's own.
+/// A scaled plan is the row's own plan at the scaled extents; the L2
+/// transform `with_extents` gives it for an ordinary row and a realized one,
+/// up (`2.0`) as well as down (`0.5`), and refuses extents whose derived
+/// numbers cannot fit 64 bits, naming the row.  The refusals stay on the
+/// reference row: under a 2 GiB cap at `--l2 0.5`, `AboveCap` names the
+/// reference bytes and cap though the scaled plan itself fits, a plan-only
+/// row is never planned, and the registry keeps the reference shapes
+/// whatever `--l2` scales.
 #[test]
-fn the_l2_transform_is_the_scaled_plan_and_refuses_overflow() {
+fn the_l2_transform_refusals_and_reference_row_blockers() {
     let manifest = SeedManifest::corpus();
-    let l2 = call::L2 {
-        factor: 2.0,
-        reverse_b: true,
+    let index_of = |name: &str| {
+        manifest
+            .rows
+            .iter()
+            .position(|row| row.name() == name)
+            .expect("a row of the manifest")
     };
     for name in [
         "pbc_r_ri_gdf_hf_corpus/exchange.matrix",
         "pbc_rccsd_corpus/tau.t1_outer",
     ] {
-        let index = manifest
-            .rows
-            .iter()
-            .position(|row| row.name() == name)
-            .expect("a row of the manifest");
+        let index = index_of(name);
         let row = &manifest.rows[index];
-        let system = &manifest.systems[&row.system];
+        let l2 = call::L2 {
+            factor: 2.0,
+            reverse_b: true,
+        };
         let want = row
-            .at(|domain| system.get(domain).map(|&extent| l2.of(extent)))
+            .at(|d| manifest.systems[&row.system].get(d).map(|&n| l2.of(n)))
             .expect("the scaled plan");
-        let transformed = manifest
-            .plan(index)
-            .expect("the reference plan")
-            .with_extents(|extent| l2.of(extent))
-            .expect("the transformed plan");
-        assert_eq!(transformed, want, "{name}");
+        assert_eq!(
+            manifest
+                .plan(index)
+                .expect("the reference plan")
+                .with_extents(|extent| l2.of(extent))
+                .expect("the transformed plan"),
+            want,
+            "{name}"
+        );
     }
-    let index = manifest
-        .rows
-        .iter()
-        .position(|row| row.name() == "pbc_r_ri_gdf_hf_corpus/coulomb.matrix")
-        .expect("a row of the manifest");
     let error = manifest
-        .plan(index)
+        .plan(index_of("pbc_r_ri_gdf_hf_corpus/coulomb.matrix"))
         .expect("the reference plan")
         .with_extents(|_| u64::MAX)
         .expect_err("the derived numbers do not fit 64 bits");
     assert_eq!(error.len(), 1, "{error:?}");
     assert!(
-        error[0].contains("pbc_r_ri_gdf_hf_corpus/coulomb.matrix"),
+        error[0].contains("pbc_r_ri_gdf_hf_corpus/coulomb.matrix") && error[0].contains("64 bits"),
         "{error:?}"
     );
-    assert!(error[0].contains("64 bits"), "{error:?}");
-}
-
-/// The refusals stay on the reference row: with `--l2 0.5` and a 2 GiB
-/// cap, a row whose reference footprint is above the cap keeps its
-/// `AboveCap` blocker naming the reference bytes even though a scaled plan
-/// would fit, and a plan-only row is never planned.
-#[test]
-fn the_l2_cap_and_plan_only_blockers_name_the_reference_row() {
-    let manifest = SeedManifest::corpus();
+    // Every row is selected (`--rows all`); the two are asserted by name.
     let opts = crate::l1::standard_options(
-        &[
-            "--l2",
-            "0.5",
-            "--max-gib",
-            "2",
-            "--tiers",
-            "1,2",
-            "--family",
-            "pbc_rccsd_corpus/t1.svovv,pbc_rccsd_corpus/t2.vvvv",
-            "--threads",
-            "1",
-        ]
-        .map(String::from),
+        &["--l2", "0.5", "--max-gib", "2", "--tiers", "1,2"].map(String::from),
         1,
     );
-    with_exec(|exec| {
-        let selection = super::Selection::new(manifest, &opts, exec, false);
-        let capped = selection
-            .calls
-            .iter()
-            .find(|call| call.row.name() == "pbc_rccsd_corpus/t1.svovv")
-            .expect("the capped row is selected");
-        match &capped.blocker {
-            Some(super::Blocker::AboveCap { bytes, cap_gib }) => {
-                assert_eq!(*bytes, capped.row.numbers.footprint, "the reference bytes");
-                assert_eq!(*cap_gib, 2.0, "the cap");
+    let capped_index = index_of("pbc_rccsd_corpus/t1.svovv");
+    let plan_only_index = index_of("pbc_rccsd_corpus/t2.vvvv");
+    let reference = manifest.plan(capped_index).expect("the reference plan");
+    for registry in [true, false] {
+        with_exec(|exec| {
+            let selection = super::Selection::new(manifest, &opts, exec, registry);
+            let selected = |name: &str| {
+                selection
+                    .calls
+                    .iter()
+                    .find(|call| call.row.name() == name)
+                    .expect("a selected row of the case")
+            };
+            let capped = selected("pbc_rccsd_corpus/t1.svovv");
+            let scaled = capped.plan.as_ref().expect("the scaled plan");
+            assert!(
+                scaled.numbers.footprint as f64 / (1u64 << 30) as f64 <= opts.max_gib,
+                "the scaled plan fits under the cap"
+            );
+            assert!(
+                capped.row.numbers.footprint as f64 / (1u64 << 30) as f64 > opts.max_gib,
+                "the reference footprint is above the cap"
+            );
+            match &capped.blocker {
+                Some(super::Blocker::AboveCap { bytes, cap_gib }) => {
+                    assert_eq!(*bytes, capped.row.numbers.footprint, "the reference bytes");
+                    assert_eq!(*cap_gib, 2.0, "the cap");
+                }
+                _ => panic!("t1.svovv: not AboveCap naming the reference bytes"),
             }
-            _ => panic!("t1.svovv: the blocker is not AboveCap naming the reference bytes"),
-        }
-        let plan_only = selection
-            .calls
-            .iter()
-            .find(|call| call.row.name() == "pbc_rccsd_corpus/t2.vvvv")
-            .expect("the plan-only row is selected");
-        assert!(plan_only.plan.is_none(), "plan-only is never planned");
-        assert!(matches!(
-            plan_only.blocker,
-            Some(super::Blocker::PlanOnly { .. })
-        ));
-    });
+            let plan_only = selected("pbc_rccsd_corpus/t2.vvvv");
+            assert!(plan_only.plan.is_none(), "plan-only is never planned");
+            assert!(matches!(
+                plan_only.blocker,
+                Some(super::Blocker::PlanOnly { .. })
+            ));
+            let l2 = capped.l2().expect("an L2 call");
+            assert_eq!((l2.factor, l2.reverse_b), (0.5, true), "reverse B selected");
+            // The registry keeps the reference shapes whatever `--l2`
+            // scales: the capped row's is its reference plan, not the
+            // L2-scaled one, and the plan-only row stays unplanned.
+            if registry {
+                let (shape_plan, shape_blocker) = &selection.shapes()[capped_index];
+                assert_eq!(shape_plan.as_ref(), Some(&reference), "the reference plan");
+                assert_ne!(shape_plan.as_ref(), Some(scaled), "not the scaled plan");
+                assert!(matches!(
+                    shape_blocker,
+                    Some(super::Blocker::AboveCap { .. })
+                ));
+                let (plan_only_plan, _) = &selection.shapes()[plan_only_index];
+                assert!(plan_only_plan.is_none(), "plan-only is never planned");
+            }
+        });
+    }
 }

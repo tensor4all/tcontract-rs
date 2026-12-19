@@ -10,7 +10,7 @@
 //! them and, for every captured call, its metadata and the SHA-256 of the
 //! route's two operands; of some calls it holds the operands and the output
 //! as well.  No k-point table is stored: each system names its mesh, and the
-//! caller's kconserv callback derives the table from it.
+//! caller derives the k-point table from it.
 //!
 //! The fixture is what the port of a realization is read against.  The
 //! routes are not here, so a realization is checked by building each
@@ -31,13 +31,14 @@
 //! The reader is single-owned here, in the testkit, and knows nothing of the
 //! bench's own types: the caller supplies an explicit [`RecordContext`] (the
 //! binding's file/schema/SHA-256, the corpus commit, the reference mesh with
-//! its k-point count and Gamma point, and the realized/plan-only row sets)
-//! and two callbacks, a SHA-256 and a kconserv-digest function.  The bench's
-//! `SeedManifest` builds the context from its compiled-in corpus; the tests'
-//! thin shims re-export this module's types and pass the callbacks through.
-//! The k-point table itself is derived by the caller's kconserv callback
-//! (the bench derives it from the mesh, last axis fastest); no k-point table
-//! is stored here.
+//! its k-point count and Gamma point, the digest of the k-point table that
+//! mesh gives as the caller's own k-point module derives it, and the
+//! realized/plan-only row sets) and one callback, a SHA-256 of bytes.  The
+//! bench's `SeedManifest` builds the context from its compiled-in corpus --
+//! deriving the mesh's kconserv digest with its own k-point module, last
+//! axis fastest -- and the tests' thin shims re-export this module's types
+//! and pass the callback through.  No k-point table is stored here: only its
+//! digest crosses the boundary.
 //!
 //! [`Record::parse`] reads a record and refuses one that did not pass.
 //! [`Fixture::open`] reads the record the binding names, checking it whole.
@@ -194,60 +195,9 @@ impl Record {
 }
 
 impl System {
-    /// The mesh the system ran on, checked: three positive extents of
-    /// `nk` k-points.  The caller's k-point module derives the table from
-    /// [`MeshSpec::extents`] (last axis fastest) and digest-checks it.
-    ///
-    /// # Errors
-    ///
-    /// A message naming the system, when the mesh is not three positive
-    /// extents, or does not have `nk` k-points.
-    pub fn mesh(&self) -> Result<MeshSpec, String> {
-        MeshSpec::of(&self.name, &self.mesh, self.nk)
-    }
-
     /// The calls of the row `corpus/case`, in their order.
     pub fn calls_of<'a>(&'a self, row: &'a str) -> impl Iterator<Item = &'a Call> + 'a {
         self.calls.iter().filter(move |call| call.row == row)
-    }
-}
-
-/// A mesh the reader has checked: three positive extents and the k-point
-/// count they name.  The caller's k-point module derives the table from
-/// [`MeshSpec::extents`] (last axis fastest).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MeshSpec {
-    pub extents: Vec<usize>,
-    pub nk: usize,
-}
-
-impl MeshSpec {
-    /// The mesh of the system `name`, checked.
-    ///
-    /// # Errors
-    ///
-    /// A message naming the system when the mesh is not three positive
-    /// extents, its k-point product does not fit a `usize`, or it does not
-    /// have `nk` k-points.
-    pub fn of(name: &str, mesh: &[usize], nk: usize) -> Result<MeshSpec, String> {
-        if mesh.len() != 3 || mesh.contains(&0) {
-            return Err(format!(
-                "{name}: mesh {mesh:?} is not three positive extents"
-            ));
-        }
-        let product = mesh
-            .iter()
-            .try_fold(1usize, |product, &extent| product.checked_mul(extent))
-            .ok_or_else(|| format!("{name}: mesh {mesh:?} has too many k-points"))?;
-        if product != nk {
-            return Err(format!(
-                "{name}: mesh {mesh:?} has {product} k-points, not {nk}"
-            ));
-        }
-        Ok(MeshSpec {
-            extents: mesh.to_vec(),
-            nk,
-        })
     }
 }
 
@@ -279,6 +229,10 @@ pub struct RecordContext {
     pub reference_mesh: Vec<usize>,
     pub reference_nk: usize,
     pub reference_gamma_index: usize,
+    /// The digest of the k-point conservation table the reference mesh
+    /// gives, as the caller's own k-point module derives it, or why it
+    /// cannot: the record must pin the same digest.
+    pub reference_kconserv_sha256: Result<String, String>,
     /// `corpus/case` of every row the manifest realizes, and of every row it
     /// only states.
     pub realized_rows: Vec<String>,
@@ -288,16 +242,11 @@ pub struct RecordContext {
 /// A SHA-256 of bytes, as lowercase hex: the bench's own implementation.
 pub type Sha256Hex = fn(&[u8]) -> String;
 
-/// The digest of the k-point conservation table a mesh gives, or why the mesh
-/// cannot be enumerated: the bench derives it from the mesh, last axis
-/// fastest.
-pub type KconservDigest = fn(&[usize]) -> Result<String, String>;
-
 impl Fixture {
     /// The record at `path`, held to `context` (the bench's binding of its
-    /// compiled-in corpus): its digest, schema, passed flag, reference mesh,
-    /// kconserv digest, realized and stated row sets and call table, and its
-    /// fixture whole.
+    /// compiled-in corpus): its digest, schema, passed flag, reference mesh
+    /// and the kconserv digest the context derives from it, realized and
+    /// stated row sets and call table, and its fixture whole.
     ///
     /// # Errors
     ///
@@ -307,14 +256,13 @@ impl Fixture {
         path: Option<&Path>,
         context: &RecordContext,
         sha256_hex: Sha256Hex,
-        kconserv_digest: KconservDigest,
     ) -> Result<Fixture, String> {
         let Some(path) = path else {
             return Err(remedy(format!("{FIXTURE_ENV} is not set"), context));
         };
         let text = std::fs::read_to_string(path)
             .map_err(|error| remedy(format!("{}: {error}", path.display()), context))?;
-        let record = check_record(context, &text, sha256_hex, kconserv_digest)
+        let record = check_record(context, &text, sha256_hex)
             .map_err(|problem| remedy(format!("{}: {problem}", path.display()), context))?;
         // A whole-record failure says how to get the record, like every other
         // refusal of it.
@@ -328,10 +276,10 @@ impl Fixture {
 /// rows it names: it is the bytes of the digest the binding names, of the
 /// schema the binding names; [`Record::parse`] reads it only if it passed;
 /// its reference mesh is the context's, with the context's k-point count and
-/// Gamma point, and its pinned kconserv digest is what the context's mesh
-/// gives (through the caller's callback); and it realizes and states exactly
-/// the context's rows, every realized row of the two CCSD corpora counted by
-/// the record's own call table.  The record, on success.
+/// Gamma point, and its pinned kconserv digest is the one the context
+/// derives from that mesh; and it realizes and states exactly the context's
+/// rows, every realized row of the two CCSD corpora counted by the record's
+/// own call table.  The record, on success.
 ///
 /// # Errors
 ///
@@ -340,7 +288,6 @@ pub fn check_record(
     context: &RecordContext,
     text: &str,
     sha256_hex: Sha256Hex,
-    kconserv_digest: KconservDigest,
 ) -> Result<Record, String> {
     let prefix = |problem: String| format!("momentum.record {}: {problem}", context.file);
     if context.file != RECORD_FILE {
@@ -357,11 +304,11 @@ pub fn check_record(
         )));
     }
     let record = Record::parse(text).map_err(prefix)?;
-    // The table the mesh gives, hashed: the record pins it, the context's
-    // caller derives it.  A mesh whose table cannot be enumerated checks
-    // nothing.
-    let kconserv = match kconserv_digest(&context.reference_mesh) {
-        Ok(kconserv) => kconserv,
+    // The table the mesh gives, hashed: the record pins it, the context
+    // carries the caller's own derivation of it.  A caller whose mesh cannot
+    // be enumerated supplies `Err`, and this checks nothing.
+    let kconserv = match &context.reference_kconserv_sha256 {
+        Ok(kconserv) => kconserv.as_str(),
         Err(error) => return Err(prefix(format!("the manifest's mesh {error}"))),
     };
     let problems: Vec<String> = [
@@ -507,28 +454,15 @@ fn remedy(problem: impl std::fmt::Display, context: &RecordContext) -> String {
 ///
 /// When the fixture is not available: the conformance tests cannot run, and
 /// this says how to get it.  Nothing is skipped.
-pub fn external_with(
-    context: &RecordContext,
-    sha256_hex: Sha256Hex,
-    kconserv_digest: KconservDigest,
-) -> &'static Fixture {
+pub fn external_with(context: &RecordContext, sha256_hex: Sha256Hex) -> &'static Fixture {
     static FIXTURE: OnceLock<Fixture> = OnceLock::new();
     FIXTURE.get_or_init(|| {
         let path = std::env::var_os(FIXTURE_ENV)
             .filter(|path| !path.is_empty())
             .map(PathBuf::from);
-        Fixture::open(path.as_deref(), context, sha256_hex, kconserv_digest)
+        Fixture::open(path.as_deref(), context, sha256_hex)
             .unwrap_or_else(|problem| panic!("{problem}"))
     })
-}
-
-/// The record's bytes, as the corpus wrote them.
-pub fn record_text_with(
-    context: &RecordContext,
-    sha256_hex: Sha256Hex,
-    kconserv_digest: KconservDigest,
-) -> &'static str {
-    &external_with(context, sha256_hex, kconserv_digest).text
 }
 
 #[cfg(test)]

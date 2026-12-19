@@ -12,8 +12,6 @@ mod l1;
 #[allow(dead_code)]
 #[path = "../tcbench/layout.rs"]
 mod layout;
-#[cfg(test)]
-mod record;
 #[path = "../tcbench/report.rs"]
 mod report;
 #[cfg(feature = "tblis")]
@@ -45,7 +43,6 @@ fn main() -> ExitCode {
         eprintln!("zqcbench: {e}");
         return ExitCode::from(2);
     }
-    let seed = cmd.starts_with("seed-");
 
     if let Some(msg) = l1::argument_error(cmd, &args[2.min(args.len())..], 1) {
         eprintln!("{msg}");
@@ -62,7 +59,7 @@ fn main() -> ExitCode {
             .with_exec(|exec, _| l1::run(cmd, &args[2.min(args.len())..], threads.requested, exec)),
         "run" => threads
             .with_exec(|exec, _| l1::run(cmd, &args[2.min(args.len())..], threads.requested, exec)),
-        _ if seed => threads
+        "seed-accept" | "seed-gen" => threads
             .with_exec(|exec, _| l1::run(cmd, &args[2.min(args.len())..], threads.requested, exec)),
         "info" => {
             threads.with_exec(|exec, _| {
