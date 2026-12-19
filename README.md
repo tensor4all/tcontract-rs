@@ -23,7 +23,7 @@ AI-assisted contributions are welcome; see [AGENTS.md](AGENTS.md) and
 | Crate | Owns |
 | --- | --- |
 | `t4a-cost` | The neutral cost-model types, with no dependency at all: the host CPU class of offline-fitted rows (`CpuClass`), a provider's item time at a width (`ItemTime`) and the generic fitted row behind it (`ItemFit`). No scheduler, pool or scratch type. |
-| `t4a-desc` | Device-neutral kernel descriptors, with no dependency at all: the grouped-GEMM job list in NVIDIA's grouped-GEMM model (`gemm::GemmJob` with per-job `m, n, k, lda, ldb, ldc` and element offsets; ops N/T/C per call), validated once into a `gemm::GemmBatch` with its groups and strided runs (#209). Shared by CPU routes and GPU backends; no buffer, executor or scalar value. |
+| `t4a-desc` | Device-neutral kernel descriptors, with no dependency at all: the grouped-GEMM job list in NVIDIA's grouped-GEMM model (`gemm::GemmJob` with per-job `m, n, k, lda, ldb, ldc` and element offsets; ops N/T/C per call), validated once into a `gemm::GemmBatch` with its groups and strided runs (#209), and the validated block-sparse tensor descriptor in cuTENSOR's model (`block_sparse::BlockSparseDesc`, tensor4all/cpueinsum-rs#81). Shared by CPU routes and GPU backends; no buffer, executor or scalar value. |
 | `tcontract-exec` | Execution resources over `threadteam`: the per-call `Exec` bundle (placement token, optional workspace, batch policy), the `Pool` wrapper (a `threadteam::Pool` plus reusable scratch), width chosen from work. Starts no task. |
 | `tcontract-kernel` | The kernel layer: packed formats, kernel-family descriptors and their registry, resolution with frozen blocking, packing and write-back, cache blocking, and every microkernel family (scalar, AVX2, AVX-512 and NEON register-tile kernels, portable reference kernels, native complex kernels). |
 | `tcontract` | Binary contraction over one validated `Problem` (from `DotGeneral` or from labels): `Plan<T>`, `PlanConfig`, the packed, faer and elementwise strategies chosen by the planner, `contract_batched`, `FusedGemmPlan` (a `t4a-desc` grouped GEMM run as one packed traversal, #208), the labels-based unary update (`unary`), shared errors, and the backend trait. |
@@ -56,7 +56,7 @@ flowchart TB
     GK["<b>tcontract-kernel</b><br/>families, registry, packing, microkernels"]
     EX["<b>tcontract-exec</b><br/>execution context"]
     COST["<b>t4a-cost</b><br/>CPU class, ItemTime, the item fit"]
-    DESC["<b>t4a-desc</b><br/>grouped-GEMM job descriptor"]
+    DESC["<b>t4a-desc</b><br/>grouped-GEMM and block-sparse descriptors"]
     FA["faer"]
     ST["strided-rs (external)"]
     TK["tcontract-testkit"]
