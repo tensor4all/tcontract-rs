@@ -43,8 +43,8 @@ tcontract = { version = "0.22.0", path = "crates/tcontract" }
 
 approx = "0.5"
 criterion = "0.5"
-# One faer identity across the stack: tenferro and tlinalg use the same colmat
-# range. How faer schedules a width is decided in colmat (tensor4all/faer#59).
+# tcontract moves to colmat 0.37 first; tenferro and tlinalg will follow.
+# How faer schedules a width is decided in colmat (tensor4all/faer#59).
 faer = { package = "colmat", version = "0.37.0", default-features = false, features = ["std", "rayon", "threadteam"] }
 num-complex = "0.4"
 num-traits = "0.2"

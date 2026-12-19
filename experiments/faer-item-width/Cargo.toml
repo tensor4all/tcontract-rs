@@ -12,7 +12,7 @@ num-complex = "0.4"
 strided-view = "0.8.1"
 tcontract = { path = "../../crates/tcontract" }
 tcontract-exec = { path = "../../crates/tcontract-exec" }
-threadteam = "0.6"
+threadteam = "0.7"
 
 # Same release profile as the root workspace, so the probe measures the
 # shipped codegen.
