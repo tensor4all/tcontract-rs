@@ -145,10 +145,15 @@ fn measure_row<T>(
 where
     T: BenchElem + SeedElem,
 {
-    let diagnostic = selected
-        .control
-        .as_ref()
-        .map(|control| (control, &selected.layout));
+    let diagnostic = selected.control.as_ref().map(|control| {
+        (
+            control,
+            selected
+                .layout
+                .as_ref()
+                .expect("a runnable control has a resolved layout"),
+        )
+    });
     let made: call::Call<T> = call::seeded(
         manifest,
         selected.base_seed,
@@ -163,7 +168,10 @@ where
                 .plan
                 .as_ref()
                 .expect("a runnable control has a plan"),
-            &selected.layout,
+            selected
+                .layout
+                .as_ref()
+                .expect("a runnable control has a resolved layout"),
             call.conj_a,
             call.conj_b,
         )?;
