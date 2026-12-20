@@ -4,7 +4,6 @@
 //! points and their applicability auditable without adding a manifest parser or
 //! expanding the default campaign.
 
-use tcontract_bench::seed::generator::DType;
 use tcontract_bench::seed::manifest::SeedManifest;
 use tcontract_bench::seed::solver::{self, ExtentTarget, NauxPolicy};
 
@@ -158,7 +157,7 @@ pub const CONDITIONS: &[Condition] = &[
         layout_orders: &[],
         dtype: DTypeApplicability::Intrinsic,
         threads: THREAD_LADDER,
-        candidate_probes: &["pbc_r_ri_gdf_hf_corpus/exchange.matrix"],
+        candidate_probes: &["pbc_r_ri_bse_corpus/response.static"],
         rationale: "The reference v/o is 54/4; candidate points bracket it with naux fixed.",
     },
     Condition {
@@ -256,14 +255,12 @@ pub fn validate(manifest: &SeedManifest) -> Result<(), ConditionError> {
                         }
                     }
                 }
-                Applicability::ExactlyReal => {
-                    if !call::all_real(manifest, &plan) {
-                        return Err(ConditionError {
-                            control: condition.control.name(),
-                            probe,
-                            reason: "the dtype pair requires exactly-real float64 inputs".to_string(),
-                        });
-                    }
+                Applicability::ExactlyReal if !call::all_real(manifest, &plan) => {
+                    return Err(ConditionError {
+                        control: condition.control.name(),
+                        probe,
+                        reason: "the dtype pair requires exactly-real float64 inputs".to_string(),
+                    });
                 }
                 _ => {}
             }

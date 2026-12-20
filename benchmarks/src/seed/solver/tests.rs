@@ -1,7 +1,5 @@
 use super::{solve, Difference, DomainPolicy, ExtentTarget, NauxPolicy, SolveError};
-use crate::seed::manifest::{
-    Equation, Numbers, PlannedOperand, Role, SitePlan, View,
-};
+use crate::seed::manifest::{Equation, Numbers, PlannedOperand, Role, SitePlan, View};
 
 const POLICY: DomainPolicy = DomainPolicy {
     occupied: "o",
@@ -29,12 +27,7 @@ fn plan_of(
     let labels = [Role::C, Role::A, Role::B]
         .into_iter()
         .flat_map(|role| equation.text(role).chars())
-        .filter_map(|label| {
-            extents
-                .iter()
-                .find(|&&(found, _)| found == label)
-                .copied()
-        })
+        .filter_map(|label| extents.iter().find(|&&(found, _)| found == label).copied())
         .fold(Vec::new(), |mut labels, (label, extent)| {
             if !labels.iter().any(|&(seen, _)| seen == label) {
                 labels.push((label, extent));
@@ -75,13 +68,8 @@ fn dense_domains() -> Vec<(char, &'static str)> {
 fn legacy_scale_is_a_label_preserving_plan_transform() {
     let mut plan = dense_plan();
     plan.operands[1] = operand("a", Some(View::Conj), &[8, 3]);
-    let solved = solve(
-        &plan,
-        &dense_domains(),
-        &POLICY,
-        ExtentTarget::Scale(0.5),
-    )
-    .expect("legacy scale");
+    let solved =
+        solve(&plan, &dense_domains(), &POLICY, ExtentTarget::Scale(0.5)).expect("legacy scale");
     assert_eq!(solved.plan.labels, [('i', 1), ('a', 4), ('P', 2)]);
     assert_eq!(solved.plan.operands[0].as_ref().unwrap().extents, [1, 2]);
     assert_eq!(solved.plan.operands[1].as_ref().unwrap().extents, [4, 2]);
@@ -91,7 +79,10 @@ fn legacy_scale_is_a_label_preserving_plan_transform() {
         Some(View::Conj)
     );
     assert_eq!(solved.plan.equation, plan.equation);
-    assert_eq!(solved.requested_extents, [('i', 1.0), ('a', 4.0), ('P', 1.5)]);
+    assert_eq!(
+        solved.requested_extents,
+        [('i', 1.0), ('a', 4.0), ('P', 1.5)]
+    );
     assert!(matches!(solved.difference, Difference::Scale));
 }
 
@@ -100,11 +91,7 @@ fn work_and_footprint_share_a_transform_but_not_a_target() {
     let plan = plan_of(
         "ij,j->i",
         &[('i', 2), ('j', 3)],
-        [
-            operand("a", None, &[2, 3]),
-            operand("b", None, &[3]),
-            None,
-        ],
+        [operand("a", None, &[2, 3]), operand("b", None, &[3]), None],
     );
     let domains = domains(&[('i', "o"), ('j', "v")]);
     let work = solve(&plan, &domains, &POLICY, ExtentTarget::Work(24)).expect("work");
@@ -131,11 +118,7 @@ fn approximate_work_records_the_signed_difference() {
     let plan = plan_of(
         "ij,j->i",
         &[('i', 2), ('j', 3)],
-        [
-            operand("a", None, &[2, 3]),
-            operand("b", None, &[3]),
-            None,
-        ],
+        [operand("a", None, &[2, 3]), operand("b", None, &[3]), None],
     );
     let solved = solve(
         &plan,
@@ -212,11 +195,7 @@ fn aspect_requires_explicit_occupied_and_virtual_roles() {
     let plan = plan_of(
         "PQ,Q->P",
         &[('P', 4), ('Q', 3)],
-        [
-            operand("a", None, &[4, 3]),
-            operand("b", None, &[3]),
-            None,
-        ],
+        [operand("a", None, &[4, 3]), operand("b", None, &[3]), None],
     );
     let error = solve(
         &plan,
@@ -254,13 +233,8 @@ fn an_unknown_uniform_domain_is_not_guessed() {
 fn route_specific_operand_order_is_not_reinterpreted() {
     let mut plan = dense_plan();
     plan.operands[0] = operand("a", None, &[3, 2]);
-    let error = solve(
-        &plan,
-        &dense_domains(),
-        &POLICY,
-        ExtentTarget::Work(96),
-    )
-    .expect_err("the plan does not carry the realized read labels");
+    let error = solve(&plan, &dense_domains(), &POLICY, ExtentTarget::Work(96))
+        .expect_err("the plan does not carry the realized read labels");
     assert!(matches!(error, SolveError::NotApplicable { .. }));
 }
 

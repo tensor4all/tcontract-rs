@@ -10,9 +10,9 @@ use tcontract_bench::seed::manifest::{
 use tcontract_exec::Exec;
 
 use super::{sized, Call, Source, ROUNDING_FACTOR};
-use crate::control::{base_order, Control, LayoutRequest};
-use crate::layout::LayoutOrder;
 use crate::engines::problem_with;
+use crate::l1::control::{base_order, Control, LayoutRequest};
+use crate::layout::LayoutOrder;
 
 /// Runs `f` with an `Exec` of one thread.
 fn with_exec<R>(f: impl FnOnce(&mut Exec<'_>) -> R) -> R {
@@ -127,8 +127,9 @@ fn an_output_that_names_no_tensor_has_the_extents_of_its_labels() {
     assert_eq!(plan.extents(Role::C), [50, 302]);
     let sized = sized_of(&plan, None);
     assert_eq!(sized.elems_c(), 50 * 302);
-    assert_eq!(sized.lc.extents(), [50, 302]);
-    assert_eq!(sized.idx_c.len(), 2);
+    assert_eq!(sized.lc.extents(), [302, 50]);
+    assert_eq!(sized.lc.strides(), [1, 302]);
+    assert_eq!(sized.idx_c, [b'a' as i64, b'i' as i64]);
     problem_with::<Complex<f64>>(&sized, Op::Identity, Op::Identity)
         .expect("the engines take the call");
 
@@ -202,7 +203,9 @@ fn a_scalar_output_is_one_element_and_every_label_is_contracted() {
 fn a_reversed_b_has_its_first_axis_contiguous_and_leaves_a_alone() {
     let plan = alias_plan();
     let case = super::plan_case(&plan);
-    let order = LayoutRequest::ReverseB.resolve(&case).expect("legacy reverse B");
+    let order = LayoutRequest::ReverseB
+        .resolve(&case)
+        .expect("legacy reverse B");
     assert_eq!(order.b, vec![0, 1, 2, 3]);
     let plain = sized_of(&plan, None);
     let reversed = sized_of(&plan, Some(&order));
@@ -341,7 +344,6 @@ fn sized_sides_are_the_derive_roles() {
     assert_eq!(sized.mnk(), (gemm.m, gemm.n, gemm.k));
 }
 
-
 #[test]
 fn c_output_layout_uses_the_same_permutation_path() {
     let (plan, _) = manifest_plan("cd_x2camf_eom_ccsd_corpus/sigma1.wovvo");
@@ -396,41 +398,35 @@ fn alias_layout_never_turns_one_tensor_into_two_random_fills() {
     assert!(shared.conj_b, "the row's conjugate view survives layout");
 
     let split = aliased_at_unit_extents(LayoutRequest::ReverseB);
-    assert!(!split.alias(), "different layouts need different stored views");
+    assert!(
+        !split.alias(),
+        "different layouts need different stored views"
+    );
     assert!(split.conj_b);
     let a = &split.arrays[split.a];
     let b = &split.arrays[split.b];
     let extents = [1, 1, 1, 1];
-    let b_logical = tcontract_bench::seed::generator::logical_order(
-        b,
-        &extents,
-        Some(&[3, 2, 1, 0]),
-    )
-    .expect("the column-major stored view");
+    let b_logical =
+        tcontract_bench::seed::generator::logical_order(b, &extents, Some(&[3, 2, 1, 0]))
+            .expect("the column-major stored view");
     assert!(a.iter().copied().eq(b_logical));
 }
-
 
 #[test]
 fn planner_route_change_is_computed_at_fixed_extents() {
     let plan = plan_of(
         "route",
         Equation::split("ij,j->i").expect("a matrix-vector equation"),
-        [
-            operand("a", None, &[2, 3]),
-            operand("b", None, &[3]),
-            None,
-        ],
+        [operand("a", None, &[2, 3]), operand("b", None, &[3]), None],
     );
     let case = super::plan_case(&plan);
     let order = LayoutRequest::Reverse.resolve(&case).unwrap();
-    let route = super::route_evidence::<f64>(&plan, &order, false, false)
-        .expect("both fixed-extent plans");
+    let route =
+        super::route_evidence::<f64>(&plan, &order, false, false).expect("both fixed-extent plans");
     assert_eq!(route.changed, route.base != route.selected);
     assert!(!route.base.is_empty());
     assert!(!route.selected.is_empty());
 }
-
 
 fn real_unit_call<T: SeedElem>(dtype: DType) -> Call<T> {
     let manifest = SeedManifest::corpus();
@@ -478,7 +474,10 @@ fn promoted_c64_preserves_the_real_seed_values() {
         .into_iter()
         .zip([&complex.arrays[complex.a], &complex.arrays[complex.b]])
     {
-        assert!(real.iter().copied().eq(complex.iter().map(|value| value.re)));
+        assert!(real
+            .iter()
+            .copied()
+            .eq(complex.iter().map(|value| value.re)));
         assert!(complex.iter().all(|value| value.im == 0.0));
     }
 }

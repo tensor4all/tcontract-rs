@@ -411,14 +411,11 @@ pub fn variants(case: &impl CaseAxes, mode: Permute) -> Vec<LayoutOrder> {
     match mode {
         Permute::None => {}
         Permute::Reverse => push_unique(&mut out, case, &base, reverse_order(case)),
-        Permute::Grouped => {
-            for order in grouped_orders(case) {
-                push_unique(&mut out, case, &base, order);
-            }
-        }
-        Permute::Canonical => {
-            if let Some(order) = canonical_order(case) {
-                push_unique(&mut out, case, &base, order);
+        Permute::Grouped | Permute::Canonical => {
+            if let Some(orders) = role_variants(case, mode) {
+                for order in orders {
+                    push_unique(&mut out, case, &base, order);
+                }
             }
         }
         Permute::Interleaved => {

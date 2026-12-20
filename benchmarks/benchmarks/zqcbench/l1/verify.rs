@@ -40,9 +40,9 @@ use tcontract_exec::Exec;
 use super::call::{self, call_name, conjugate_view_plans, Call, CallSpec, Source};
 use super::control::{base_order, Control, ControlKind, ZQC_POLICY};
 use super::{peak_rss_bytes, print_environment, size, SeedOptions, FAILED, INCOMPLETE};
-use crate::layout::LayoutOrder;
 use crate::engines::run::run_operands;
 use crate::engines::{distance, problem_with, BenchElem, Distance, Measured};
+use crate::layout::LayoutOrder;
 use crate::report::{Census, Table};
 use crate::Options as BenchOptions;
 
@@ -448,7 +448,11 @@ impl<'a> Selected<'a> {
     /// The byte counts in the selected storage type, with checked conversions.
     pub(super) fn storage_numbers(&self) -> Option<Result<Numbers, solver::SolveError>> {
         let plan = self.plan.as_ref()?;
-        let element = if self.dtype == Some("f64") { 8u64 } else { 16u64 };
+        let element = if self.dtype == Some("f64") {
+            8u64
+        } else {
+            16u64
+        };
         let convert = |bytes: u64| {
             (bytes / BYTES_PER_ELEMENT)
                 .checked_mul(element)
@@ -470,12 +474,12 @@ impl<'a> Selected<'a> {
                     case: self.row.name,
                     what: "storage footprint".to_string(),
                 })?;
-            let peak = footprint
-                .checked_add(operand_bytes[2])
-                .ok_or_else(|| solver::SolveError::Overflow {
+            let peak = footprint.checked_add(operand_bytes[2]).ok_or_else(|| {
+                solver::SolveError::Overflow {
                     case: self.row.name,
                     what: "storage peak".to_string(),
-                })?;
+                }
+            })?;
             Ok(Numbers {
                 operand_bytes,
                 footprint,
@@ -539,7 +543,11 @@ impl<'a> Selected<'a> {
             format!("reference_blocker_detail={reference_blocker_detail}"),
             format!(
                 "cap_policy={}",
-                if control.is_legacy() { "reference" } else { "realized" }
+                if control.is_legacy() {
+                    "reference"
+                } else {
+                    "realized"
+                }
             ),
             format!("max_gib={}", opts.max_gib),
             format!("layout={}", self.layout.tag(&call::row_case(self.row))),
@@ -574,7 +582,10 @@ impl<'a> Selected<'a> {
         }
         if let Some(solution) = &self.solution {
             fields.push(format!("requested_extents={}", solution.extent_evidence()));
-            fields.push(format!("target_difference={}", solution.difference_evidence()));
+            fields.push(format!(
+                "target_difference={}",
+                solution.difference_evidence()
+            ));
             if let ExtentTarget::Aspect { naux, .. } = solution.target {
                 fields.push(format!("naux_policy={}", naux.name()));
             }
@@ -740,7 +751,11 @@ impl<'a> Selection<'a> {
     /// Marks every declared cell of `call`'s row of a dtype other than
     /// `own` skipped: the row runs in one storage type only.
     pub fn skip_other_dtypes(&mut self, call: &Selected<'_>, opts: &SeedOptions, own: &str) {
-        let reason = if call.control.as_ref().is_some_and(|control| control.kind == ControlKind::DType) {
+        let reason = if call
+            .control
+            .as_ref()
+            .is_some_and(|control| control.kind == ControlKind::DType)
+        {
             format!("not the dtype control's target ({own})")
         } else {
             format!("not the row's storage type ({own})")
@@ -773,7 +788,8 @@ impl<'a> Selection<'a> {
         let id = call.id();
         for engine in engines_ok {
             if call.control.is_some() {
-                self.census.mark_ok_with_note(&id, dtype, engine, &call.evidence(opts));
+                self.census
+                    .mark_ok_with_note(&id, dtype, engine, &call.evidence(opts));
             } else {
                 self.census.mark_ok(&id, dtype, engine);
             }
@@ -812,9 +828,9 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
     for index in 0..selection.calls.len() {
         let selected = selection.calls[index].clone();
         debug_assert_eq!(manifest.rows[selected.index].name(), selected.row.name());
-        let dtype_requested = selected.dtype.is_some_and(|dtype| {
-            opts.bench.dtypes.iter().any(|requested| requested == dtype)
-        });
+        let dtype_requested = selected
+            .dtype
+            .is_some_and(|dtype| opts.bench.dtypes.iter().any(|requested| requested == dtype));
         if selected.control.is_none() && selected.dtype.is_some() && !dtype_requested {
             let dtype = selected.dtype.unwrap_or("unavailable");
             selection.skip(
@@ -838,6 +854,9 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
                     blocker.detail()
                 );
                 outcome.not_run(&name, &why);
+                if selected.control.is_some() {
+                    println!("   {}", selected.evidence(opts));
+                }
                 // The declared cells: skipped with the blocker's own words,
                 // as the run command does.
                 selection.skip(&selected, opts, &blocker.detail());
@@ -1122,7 +1141,7 @@ fn canonical_output<'a, T: Copy>(
 fn layout_distance<T: BenchElem>(
     selected_values: &[T],
     base_values: &[T],
-    allowance: Option<&[T]>,
+    allowance: Option<&[f64]>,
     plan: &SitePlan,
     selected_order: &LayoutOrder,
     base_order: &LayoutOrder,
@@ -1132,11 +1151,7 @@ fn layout_distance<T: BenchElem>(
     let allowance = allowance
         .map(|values| canonical_output(values, plan, selected_order))
         .transpose()?;
-    Ok(distance(
-        &selected,
-        &base,
-        allowance.as_deref(),
-    ))
+    Ok(distance(&selected, &base, allowance.as_deref()))
 }
 
 /// Run a call on the operands the seed generator makes for it, and compare
@@ -1176,7 +1191,10 @@ fn run_call<T>(
     let call: Call<T> = call;
     if selected.control.is_some() {
         let route = call::route_evidence::<T>(
-            selected.plan.as_ref().expect("a runnable control has a plan"),
+            selected
+                .plan
+                .as_ref()
+                .expect("a runnable control has a plan"),
             &selected.layout,
             call.conj_a,
             call.conj_b,

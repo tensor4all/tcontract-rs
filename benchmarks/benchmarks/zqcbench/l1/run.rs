@@ -42,6 +42,9 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
         if let Some(blocker) = &selected.blocker {
             not_run += 1;
             println!("NOT RUN: {}: {}", name, blocker.detail());
+            if selected.control.is_some() {
+                println!("L2: {name}: {}", selected.evidence(opts));
+            }
             selection.skip(&selected, opts, &blocker.detail());
             continue;
         }
@@ -156,7 +159,10 @@ where
     let call = made.with_rounding_bound(exec)?;
     let route_notes = if selected.control.is_some() {
         let route = call::route_evidence::<T>(
-            selected.plan.as_ref().expect("a runnable control has a plan"),
+            selected
+                .plan
+                .as_ref()
+                .expect("a runnable control has a plan"),
             &selected.layout,
             call.conj_a,
             call.conj_b,

@@ -7,7 +7,11 @@ use tcontract_bench::seed::solver::NauxPolicy;
 fn the_candidate_table_is_small_versioned_and_mechanically_applicable() {
     assert_eq!(CONDITION_SCHEMA, "zqcbench-l2-conditions/1");
     validate(SeedManifest::corpus()).expect("candidate fixtures realize their declarations");
-    assert_eq!(CONDITIONS.len(), 6, "five controls plus the alias layout fixture");
+    assert_eq!(
+        CONDITIONS.len(),
+        6,
+        "five controls plus the alias layout fixture"
+    );
     for control in [
         ControlKind::Work,
         ControlKind::Footprint,
@@ -15,11 +19,19 @@ fn the_candidate_table_is_small_versioned_and_mechanically_applicable() {
         ControlKind::Layout,
         ControlKind::DType,
     ] {
-        assert!(CONDITIONS.iter().any(|condition| condition.control == control));
+        assert!(CONDITIONS
+            .iter()
+            .any(|condition| condition.control == control));
     }
-    assert!(CONDITIONS.iter().all(|condition| condition.threads == [1, 4, 8]));
-    assert!(CONDITIONS.iter().all(|condition| !condition.candidate_probes.is_empty()));
-    assert!(CONDITIONS.iter().all(|condition| !condition.rationale.is_empty()));
+    assert!(CONDITIONS
+        .iter()
+        .all(|condition| condition.threads == [1, 4, 8]));
+    assert!(CONDITIONS
+        .iter()
+        .all(|condition| !condition.candidate_probes.is_empty()));
+    assert!(CONDITIONS
+        .iter()
+        .all(|condition| !condition.rationale.is_empty()));
 }
 
 #[test]

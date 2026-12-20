@@ -24,6 +24,7 @@
 //! with any extents.
 
 pub mod call;
+#[cfg(test)]
 pub mod conditions;
 pub mod control;
 pub mod gen;
@@ -215,9 +216,10 @@ impl SeedOptions {
                         die("--l2 and --control are mutually exclusive and may be named only once");
                     }
                     let value = next(i);
-                    o.control = Some(Control::parse(&value).unwrap_or_else(|error| {
-                        die(&format!("--control {value:?}: {error}"))
-                    }));
+                    o.control = Some(
+                        Control::parse(&value)
+                            .unwrap_or_else(|error| die(&format!("--control {value:?}: {error}"))),
+                    );
                     i += 1;
                 }
                 "--base" if standard => {
@@ -225,9 +227,10 @@ impl SeedOptions {
                         die("--base may be named only once");
                     }
                     let value = next(i);
-                    pending_base = Some(Control::parse_base(&value).unwrap_or_else(|error| {
-                        die(&format!("--base {value:?}: {error}"))
-                    }));
+                    pending_base = Some(
+                        Control::parse_base(&value)
+                            .unwrap_or_else(|error| die(&format!("--base {value:?}: {error}"))),
+                    );
                     i += 1;
                 }
                 "--csv" => {

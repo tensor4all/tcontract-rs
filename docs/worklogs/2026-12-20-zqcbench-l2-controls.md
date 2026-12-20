@@ -50,21 +50,32 @@ published cell.
 `zqcbench-l2-conditions/1` is a typed candidate fixture, not a final scientific
 probe set. It proposes minimum/moderate work and footprint points for
 `pbc_r_ri_gdf_hf_corpus/coulomb.matrix`, aspect ratios 1, 13.5 and 27 for
-`pbc_r_ri_gdf_hf_corpus/exchange.matrix` (reference 54/4, `naux=fixed`), generic
-and explicit layouts for those rows, the f64/promoted-c64 pair for
-`complex_ri_ghf_gks_corpus/coulomb.metric`, and a candidate thread ladder 1/4/8.
+`pbc_r_ri_bse_corpus/response.static` (reference 54/4, `naux=fixed`), generic
+layouts for `coulomb.matrix` and an explicit alias layout for `exchange.matrix`,
+the f64/promoted-c64 pair for `complex_ri_ghf_gks_corpus/coulomb.metric`, and a
+candidate thread ladder 1/4/8.
 These choices exercise mechanisms and representative structure only. No measured
 superiority, final plan 3.2 membership or scientific verdict is claimed.
 
-## Verification status and remaining constraint
+## Verification and remaining constraint
 
-The required local scratch gate named by this worktree's `AGENTS.md` is absent on
-this machine (including its documented `/home/smalloperator/...` path), and no
-copy was found in the existing checkouts or git history. No direct-cargo or
-alternative parallel gate was substituted. Consequently the new tests and runtime
-controls have not been compiled or executed here, no red/green observation is
-claimed, and no benchmark was run. Static scope, compatibility and error-path
-review is not a substitute for the required quick/affected/final gate.
+The standard local Rust checks passed on the AMD EPYC 9575F host with the existing
+TBLIS v2.0-beta2 prefix: formatting, test compilation, clippy with and without
+TBLIS, 91 seed tests, 57 zqcbench tests without TBLIS and 58 with it, 216 tests in
+the complete bench package, and the focused testkit test. The one workspace run
+completed 108 targets with 1172 passed, zero failed and one pre-existing ignored
+test. A final blocker-output-only correction was then covered by both affected
+zqcbench suites and direct error-path smoke runs.
+
+Both plan and TBLIS passed the reference L1 and representative work, footprint,
+aspect, tier-2 and layout verification smokes. Seed acceptance reproduced all 13
+golden cases byte for byte at one and four threads. The Rule 2A tests used the
+record from the statically pinned corpus commit, with SHA-256 `48f52392…`, held in
+a separate temporary fixture directory. No existing corpus checkout was changed.
+
+NumPy is unavailable, so regeneration and external-oracle comparison of the
+reference-vector file were not verified here. The golden fixture remains accepted.
+No performance benchmark was run and no timing or scientific conclusion is made.
 
 No campaign repository, campaign pin, historical worklog, historical result,
 Topic 3 document or scientific corpus checkout was modified.

@@ -82,14 +82,11 @@ impl LayoutRequest {
     pub fn parse(text: &str) -> Result<Self, ControlError> {
         let text = text.trim();
         if let Some(index) = text.strip_prefix("grouped:") {
-            return index
-                .parse()
-                .map(LayoutRequest::Grouped)
-                .map_err(|_| {
-                    ControlError::Invalid(format!(
-                        "layout {text:?}: grouped index is not a non-negative integer"
-                    ))
-                });
+            return index.parse().map(LayoutRequest::Grouped).map_err(|_| {
+                ControlError::Invalid(format!(
+                    "layout {text:?}: grouped index is not a non-negative integer"
+                ))
+            });
         }
         let request = match text {
             "base" | "row-major" => LayoutRequest::Base,
@@ -101,9 +98,7 @@ impl LayoutRequest {
                 let mut labels = [None, None, None];
                 for part in text.split(';') {
                     let (role, value) = part.trim().split_once('=').ok_or_else(|| {
-                        ControlError::Invalid(format!(
-                            "layout {text:?}: expected a=…;b=…;c=…"
-                        ))
+                        ControlError::Invalid(format!("layout {text:?}: expected a=…;b=…;c=…"))
                     })?;
                     let index = match role {
                         "a" => 0,
@@ -265,9 +260,9 @@ impl Control {
             ))
         })?;
         let number = || {
-            value.parse::<f64>().map_err(|_| {
-                ControlError::Invalid(format!("control {text:?}: expected a number"))
-            })
+            value
+                .parse::<f64>()
+                .map_err(|_| ControlError::Invalid(format!("control {text:?}: expected a number")))
         };
         let whole = || {
             value.parse::<u64>().map_err(|_| {
@@ -373,7 +368,9 @@ impl Control {
         match self.kind {
             ControlKind::Layout => self.layout.name(),
             ControlKind::DType => self.dtype_name().unwrap_or("").to_string(),
-            _ => self.extent.map_or_else(|| "".to_string(), ExtentTarget::value),
+            _ => self
+                .extent
+                .map_or_else(|| "".to_string(), ExtentTarget::value),
         }
     }
 

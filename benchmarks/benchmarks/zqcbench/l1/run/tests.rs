@@ -85,7 +85,14 @@ fn standard_run_times_one_canonical_call_per_row() {
     assert_eq!(status, ExitCode::SUCCESS);
 
     let text = std::fs::read_to_string(&csv).expect("the standard run CSV");
-    assert!(text.starts_with("case,group,dtype,engine,"));
+    let header = text.lines().next().expect("the campaign CSV header");
+    assert_eq!(
+        header.split(',').count(),
+        33,
+        "the 33-column consumer contract"
+    );
+    assert!(header.starts_with("case,group,dtype,engine,threads,m,n,k,macs,seconds,"));
+    assert!(header.ends_with("case_m,case_n,case_k,layout,base_case"));
     let lines: Vec<_> = text.lines().skip(1).collect();
     let engines = crate::ENGINE_ORDER.len();
     assert_eq!(

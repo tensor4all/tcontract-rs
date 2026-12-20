@@ -311,8 +311,11 @@ pub fn seeded<T: SeedElem>(
         _ => seeded_whole::<T>(manifest, base_seed, &name, plan, exec, order)?,
     };
     let elements = arrays.iter().try_fold(0u64, |total, array| {
-        let len = u64::try_from(array.len()).map_err(|_| format!("{name}: array length overflows u64"))?;
-        total.checked_add(len).ok_or_else(|| format!("{name}: generated element count overflows u64"))
+        let len = u64::try_from(array.len())
+            .map_err(|_| format!("{name}: array length overflows u64"))?;
+        total
+            .checked_add(len)
+            .ok_or_else(|| format!("{name}: generated element count overflows u64"))
     })?;
     let generation = (start.elapsed().as_secs_f64(), elements);
     let [a, b, c] = [Role::A, Role::B, Role::C].map(|role| plan.extents(role));
@@ -495,6 +498,8 @@ pub(super) fn row_case(row: &Row) -> Case {
     case_of(row.name, row.equation)
 }
 
+type PermutedRole = (Vec<i64>, Vec<i64>, Vec<char>);
+
 /// The `Sized` of a call. Canonical extents are C, A, B in equation order;
 /// `LayoutOrder` then permutes each role's labels, extents and strides together.
 fn sized(
@@ -513,7 +518,10 @@ fn sized(
         }
     };
     if !order.is_valid(&case) {
-        return Err(format!("{}: layout is not a per-operand permutation", plan.name));
+        return Err(format!(
+            "{}: layout is not a per-operand permutation",
+            plan.name
+        ));
     }
 
     // Global labels stay in the plan's order for MAC/GEMM derivation.
@@ -534,9 +542,7 @@ fn sized(
             }
         }
     }
-    let permuted = |role: Role,
-                    canonical: &[u64]|
-     -> Result<(Vec<i64>, Vec<i64>, Vec<char>), String> {
+    let permuted = |role: Role, canonical: &[u64]| -> Result<PermutedRole, String> {
         let positions = match role {
             Role::A => &order.a,
             Role::B => &order.b,
@@ -546,14 +552,16 @@ fn sized(
         let mut indices = Vec::with_capacity(positions.len());
         let mut text = Vec::with_capacity(positions.len());
         for &axis in positions {
-            let label = plan
-                .equation
-                .text(role)
-                .chars()
-                .nth(axis)
-                .ok_or_else(|| format!("{}: layout axis is outside {}", plan.name, role.name()))?;
+            let label =
+                plan.equation.text(role).chars().nth(axis).ok_or_else(|| {
+                    format!("{}: layout axis is outside {}", plan.name, role.name())
+                })?;
             let extent = canonical.get(axis).ok_or_else(|| {
-                format!("{}: layout axis has no extent for {}", plan.name, role.name())
+                format!(
+                    "{}: layout axis has no extent for {}",
+                    plan.name,
+                    role.name()
+                )
             })?;
             shape.push(i64::try_from(*extent).map_err(|_| {
                 format!("{}: extent {extent} of {label} does not fit i64", plan.name)
@@ -608,8 +616,11 @@ pub(super) fn declared_control(
 ) -> crate::corpus::Declared {
     let case = row_case(row);
     let tag = order.tag(&case);
-    let mut declared = crate::corpus::Declared::new(case, order.clone())
-        .identified(format!("{}@{}", row.name(), control.id()));
+    let mut declared = crate::corpus::Declared::new(case, order.clone()).identified(format!(
+        "{}@{}",
+        row.name(),
+        control.id()
+    ));
     declared.layout = Some(tag);
     declared
 }

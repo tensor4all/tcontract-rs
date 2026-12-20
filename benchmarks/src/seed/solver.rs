@@ -161,15 +161,9 @@ pub enum SolveError {
         reason: String,
     },
     #[error("{case}: {what} overflows its checked integer representation")]
-    Overflow {
-        case: &'static str,
-        what: String,
-    },
+    Overflow { case: &'static str, what: String },
     #[error("{case}: transformed plan is invalid: {reason}")]
-    Plan {
-        case: &'static str,
-        reason: String,
-    },
+    Plan { case: &'static str, reason: String },
 }
 
 /// Solve `target` by transforming `reference` once.
@@ -200,9 +194,13 @@ pub fn solve(
             }
             scale_solution(reference, factor, target)
         }
-        ExtentTarget::Work(target) => {
-            uniform_solution(reference, domains, policy, target, ExtentTarget::Work(target))
-        }
+        ExtentTarget::Work(target) => uniform_solution(
+            reference,
+            domains,
+            policy,
+            target,
+            ExtentTarget::Work(target),
+        ),
         ExtentTarget::Footprint(target) => uniform_solution(
             reference,
             domains,
@@ -254,11 +252,7 @@ fn scale_solution(
     })
 }
 
-fn rounded_extent(
-    case: &'static str,
-    label: char,
-    requested: f64,
-) -> Result<u64, SolveError> {
+fn rounded_extent(case: &'static str, label: char, requested: f64) -> Result<u64, SolveError> {
     if !requested.is_finite() {
         return Err(SolveError::Overflow {
             case,
@@ -280,10 +274,7 @@ fn rounded_extent(
     Ok(extent)
 }
 
-fn transform_plan(
-    reference: &SitePlan,
-    realized: &[(char, u64)],
-) -> Result<SitePlan, SolveError> {
+fn transform_plan(reference: &SitePlan, realized: &[(char, u64)]) -> Result<SitePlan, SolveError> {
     if realized.len() != reference.labels.len()
         || realized
             .iter()
@@ -306,7 +297,7 @@ fn transform_plan(
                 reason: format!("label {label} has no extent"),
             })
     };
-    let operands = std::array::from_fn(|index| {
+    let operands: [Result<Option<PlannedOperand>, SolveError>; 3] = std::array::from_fn(|index| {
         reference.operands[index]
             .as_ref()
             .map(|operand| -> Result<PlannedOperand, SolveError> {
@@ -342,19 +333,17 @@ fn transform_plan(
             })
             .transpose()
     });
-    let operands = operands
-        .into_iter()
-        .collect::<Result<Vec<_>, _>>()?;
-    let operands: [Option<PlannedOperand>; 3] = operands.try_into().map_err(|_| {
-        SolveError::Plan {
+    let operands = operands.into_iter().collect::<Result<Vec<_>, _>>()?;
+    let operands: [Option<PlannedOperand>; 3] =
+        operands.try_into().map_err(|_| SolveError::Plan {
             case: reference.name,
             reason: "a binary contraction does not have three roles".to_string(),
-        }
-    })?;
-    let numbers = Numbers::of(&reference.equation, realized).map_err(|reason| SolveError::Plan {
-        case: reference.name,
-        reason,
-    })?;
+        })?;
+    let numbers =
+        Numbers::of(&reference.equation, realized).map_err(|reason| SolveError::Plan {
+            case: reference.name,
+            reason,
+        })?;
     Ok(SitePlan {
         name: reference.name,
         equation: reference.equation,
@@ -557,9 +546,9 @@ fn consider(
     candidate_distance == 0
 }
 
-fn domain_of<'a>(
+fn domain_of(
     reference: &SitePlan,
-    domains: &'a [(char, &'static str)],
+    domains: &[(char, &'static str)],
     label: char,
 ) -> Result<&'static str, SolveError> {
     domains
@@ -619,8 +608,8 @@ fn aspect_solution(
     }
     let work = reference.numbers.macs;
     let power = occupied_power + virtual_power;
-    let occupied_ideal = (work as f64 / (other as f64 * ratio.powf(virtual_power as f64)))
-        .powf(1.0 / power as f64);
+    let occupied_ideal =
+        (work as f64 / (other as f64 * ratio.powf(virtual_power as f64))).powf(1.0 / power as f64);
     let virtual_ideal = ratio * occupied_ideal;
     if !occupied_ideal.is_finite() || !virtual_ideal.is_finite() {
         return Err(SolveError::Overflow {
@@ -679,35 +668,29 @@ fn aspect_solution(
                     (label, ideal)
                 })
                 .collect();
-            let candidate = match solution(
-                reference,
-                target,
-                realized,
-                requested,
-                |plan| {
-                    let extent_of = |wanted: &'static str| {
-                        plan.labels
-                            .iter()
-                            .find_map(|&(label, extent)| {
-                                domain_of(reference, domains, label)
-                                    .ok()
-                                    .filter(|domain| *domain == wanted)
-                                    .map(|_| extent)
-                            })
-                            .ok_or_else(|| SolveError::MissingRole {
-                                case: reference.name,
-                                occupied: policy.occupied,
-                                virtual_: policy.virtual_,
-                            })
-                    };
-                    let occupied_extent = extent_of(policy.occupied)?;
-                    let virtual_extent = extent_of(policy.virtual_)?;
-                    Ok(Difference::Aspect {
-                        ratio: virtual_extent as f64 / occupied_extent as f64 - ratio,
-                        work: i128::from(plan.numbers.macs) - i128::from(work),
-                    })
-                },
-            ) {
+            let candidate = match solution(reference, target, realized, requested, |plan| {
+                let extent_of = |wanted: &'static str| {
+                    plan.labels
+                        .iter()
+                        .find_map(|&(label, extent)| {
+                            domain_of(reference, domains, label)
+                                .ok()
+                                .filter(|domain| *domain == wanted)
+                                .map(|_| extent)
+                        })
+                        .ok_or(SolveError::MissingRole {
+                            case: reference.name,
+                            occupied: policy.occupied,
+                            virtual_: policy.virtual_,
+                        })
+                };
+                let occupied_extent = extent_of(policy.occupied)?;
+                let virtual_extent = extent_of(policy.virtual_)?;
+                Ok(Difference::Aspect {
+                    ratio: virtual_extent as f64 / occupied_extent as f64 - ratio,
+                    work: i128::from(plan.numbers.macs) - i128::from(work),
+                })
+            }) {
                 Ok(candidate) => candidate,
                 Err(error) => {
                     first_error.get_or_insert(error);
@@ -721,13 +704,15 @@ fn aspect_solution(
                 / work as f64;
             let score = ratio_error.max(work_error);
             let total = ratio_error + work_error;
-            let replace = best.as_ref().is_none_or(|(_, best_score, best_total, best_o, best_v)| {
-                score.total_cmp(best_score).is_lt()
-                    || (score == *best_score
-                        && (total < *best_total
-                            || (total == *best_total
-                                && (occupied, virtual_) < (*best_o, *best_v))))
-            });
+            let replace =
+                best.as_ref()
+                    .is_none_or(|(_, best_score, best_total, best_o, best_v)| {
+                        score.total_cmp(best_score).is_lt()
+                            || (score == *best_score
+                                && (total < *best_total
+                                    || (total == *best_total
+                                        && (occupied, virtual_) < (*best_o, *best_v))))
+                    });
             if replace {
                 best = Some((candidate, score, total, occupied, virtual_));
             }
