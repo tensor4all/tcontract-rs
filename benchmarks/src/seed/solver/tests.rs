@@ -68,8 +68,14 @@ fn dense_domains() -> Vec<(char, &'static str)> {
 fn legacy_scale_is_a_label_preserving_plan_transform() {
     let mut plan = dense_plan();
     plan.operands[1] = operand("a", Some(View::Conj), &[8, 3]);
-    let solved =
-        solve(&plan, &dense_domains(), &POLICY, ExtentTarget::Scale(0.5)).expect("legacy scale");
+    let solved = solve(
+        &plan,
+        &dense_domains(),
+        &POLICY,
+        16,
+        ExtentTarget::Scale(0.5),
+    )
+    .expect("legacy scale");
     assert_eq!(solved.plan.labels, [('i', 1), ('a', 4), ('P', 2)]);
     assert_eq!(solved.plan.operands[0].as_ref().unwrap().extents, [1, 2]);
     assert_eq!(solved.plan.operands[1].as_ref().unwrap().extents, [4, 2]);
@@ -94,7 +100,7 @@ fn work_and_footprint_share_a_transform_but_not_a_target() {
         [operand("a", None, &[2, 3]), operand("b", None, &[3]), None],
     );
     let domains = domains(&[('i', "o"), ('j', "v")]);
-    let work = solve(&plan, &domains, &POLICY, ExtentTarget::Work(24)).expect("work");
+    let work = solve(&plan, &domains, &POLICY, 16, ExtentTarget::Work(24)).expect("work");
     assert_eq!(work.plan.labels, [('i', 4), ('j', 6)]);
     assert_eq!(work.plan.numbers.macs, 24);
     assert_eq!(work.difference, Difference::Work(0));
@@ -103,6 +109,7 @@ fn work_and_footprint_share_a_transform_but_not_a_target() {
         &plan,
         &domains,
         &POLICY,
+        16,
         ExtentTarget::Footprint(work.plan.numbers.footprint),
     )
     .expect("footprint");
@@ -124,6 +131,7 @@ fn approximate_work_records_the_signed_difference() {
         &plan,
         &domains(&[('i', "o"), ('j', "v")]),
         &POLICY,
+        16,
         ExtentTarget::Work(7),
     )
     .expect("an integer approximation");
@@ -154,6 +162,7 @@ fn work_below_the_fixed_extent_minimum_is_unsolvable() {
         &plan,
         &domains(&[('i', "o"), ('x', "component")]),
         &POLICY,
+        16,
         ExtentTarget::Work(1),
     )
     .expect_err("fixed component three cannot shrink to work one");
@@ -173,6 +182,7 @@ fn aspect_hits_equal_work_and_keeps_naux_fixed() {
         &dense_plan(),
         &dense_domains(),
         &POLICY,
+        16,
         ExtentTarget::Aspect {
             ratio: 1.0,
             naux: NauxPolicy::Fixed,
@@ -201,6 +211,7 @@ fn aspect_requires_explicit_occupied_and_virtual_roles() {
         &plan,
         &domains(&[('P', "naux"), ('Q', "naux")]),
         &POLICY,
+        16,
         ExtentTarget::Aspect {
             ratio: 2.0,
             naux: NauxPolicy::Fixed,
@@ -216,6 +227,7 @@ fn an_unknown_uniform_domain_is_not_guessed() {
         &dense_plan(),
         &domains(&[('i', "occupied_guess"), ('a', "v"), ('P', "naux")]),
         &POLICY,
+        16,
         ExtentTarget::Work(96),
     )
     .expect_err("the domain is not in the explicit policy");
@@ -233,7 +245,7 @@ fn an_unknown_uniform_domain_is_not_guessed() {
 fn route_specific_operand_order_is_not_reinterpreted() {
     let mut plan = dense_plan();
     plan.operands[0] = operand("a", None, &[3, 2]);
-    let error = solve(&plan, &dense_domains(), &POLICY, ExtentTarget::Work(96))
+    let error = solve(&plan, &dense_domains(), &POLICY, 16, ExtentTarget::Work(96))
         .expect_err("the plan does not carry the realized read labels");
     assert!(matches!(error, SolveError::NotApplicable { .. }));
 }
@@ -244,8 +256,31 @@ fn scale_overflow_is_a_typed_error_not_a_saturating_cast() {
         &dense_plan(),
         &dense_domains(),
         &POLICY,
+        16,
         ExtentTarget::Scale(u64::MAX as f64),
     )
     .expect_err("the extents exceed u64");
     assert!(matches!(error, SolveError::Overflow { .. }));
+}
+
+#[test]
+fn footprint_search_and_difference_use_the_selected_storage_width() {
+    let plan = plan_of(
+        "PQ,Q->P",
+        &[('P', 4), ('Q', 3)],
+        [operand("a", None, &[4, 3]), operand("b", None, &[3]), None],
+    );
+    let solved = solve(
+        &plan,
+        &domains(&[('P', "naux"), ('Q', "naux")]),
+        &POLICY,
+        8,
+        ExtentTarget::Footprint(152),
+    )
+    .expect("the reference point in f64 bytes");
+    assert_eq!(solved.plan.labels, [('P', 4), ('Q', 3)]);
+    assert_eq!(solved.plan.numbers.footprint, 304, "canonical c64 numbers");
+    assert_eq!(solved.storage.footprint, 152, "selected f64 footprint");
+    assert_eq!(solved.difference, Difference::Footprint(0));
+    assert_eq!(solved.intensity(), 12.0 / 152.0);
 }

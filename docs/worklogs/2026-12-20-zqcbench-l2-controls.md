@@ -86,3 +86,30 @@ No performance benchmark was run and no timing or scientific conclusion is made.
 
 No campaign repository, campaign pin, historical worklog, historical result,
 Topic 3 document or scientific corpus checkout was modified.
+
+
+## Adversarial review corrections
+
+The review of `6491925e67ab632754621c7343bfed5daa795c04` identified three real
+defects, each reproduced and corrected:
+
+- Footprint targets used canonical c64 bytes on intrinsic f64 rows. The solver now
+  takes an explicit storage width and carries both canonical and selected-storage
+  `Numbers`; search, target differences, cap and evidence use the same definition.
+  The original one-million-byte probe now realizes 1,002,520 f64 bytes and reports
+  the matching `+2,520` difference.
+- Explicit layouts and fixed bases shared diagnostic IDs. Layout identity now
+  includes the resolved full A/B/C tag and base; dtype identity includes its base.
+  The two reviewed explicit orders produce distinct census families.
+- Explicit orders dropped unknown labels through `filter_map`. Every declared
+  character is now resolved with a typed error; the original unknown-`X` probe
+  exits 3 before running a call.
+
+Each finding has a focused regression test that failed before the fix and passes
+after it. Post-fix verification passed formatting and clippy with and without
+TBLIS, 92 seed tests, 59 zqcbench tests without TBLIS and 60 with it, 218 complete
+bench-package tests, the focused testkit test, and 1175 workspace tests across 108
+targets with zero failures and one pre-existing ignored test. The release seed
+suite passed all 92 tests with the fresh reference vectors and Rule 2A fixture.
+The review's verdict remains a record of its original head; the corrected head
+needs fresh adversarial review.

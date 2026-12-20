@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use num_complex::Complex;
 use tcontract_bench::seed::manifest::{Realization, SeedManifest, View};
-use tcontract_bench::seed::solver::{self, ExtentTarget};
+use tcontract_bench::seed::solver::{self, Difference, ExtentTarget};
 use tcontract_exec::Exec;
 
 use super::super::call::{self, Source};
@@ -274,6 +274,7 @@ fn a_scaled_plan_uses_the_l2_extents_in_verify_and_run() {
         &reference,
         &row.labels,
         &crate::l1::control::ZQC_POLICY,
+        16,
         ExtentTarget::Scale(0.5),
     )
     .expect("scaled plan")
@@ -1151,4 +1152,71 @@ fn successful_and_failed_diagnostic_census_cells_both_carry_evidence() {
         assert!(note.contains("l2_evidence=1"), "{note}");
         assert!(note.contains("reason=synthetic engine failure"), "{note}");
     });
+}
+
+#[test]
+fn footprint_control_targets_the_intrinsic_f64_storage_bytes() {
+    let manifest = SeedManifest::corpus();
+    let opts = crate::l1::standard_options(
+        &[
+            "--control".to_string(),
+            "footprint=1000000".to_string(),
+            "--family".to_string(),
+            "complex_ri_ghf_gks_corpus/coulomb.metric".to_string(),
+        ],
+        1,
+    );
+    with_exec(|exec| {
+        let selection = super::Selection::new(manifest, &opts, exec, false);
+        let selected = &selection.calls[0];
+        let numbers = selected.storage_numbers().unwrap().unwrap();
+        let solution = selected.solution.as_ref().unwrap();
+        let Difference::Footprint(difference) = solution.difference else {
+            panic!("footprint difference")
+        };
+        assert_eq!(
+            difference,
+            i128::from(numbers.footprint) - 1_000_000,
+            "the difference and evidence must use the same f64 footprint"
+        );
+        assert!(
+            numbers.footprint > 900_000 && numbers.footprint < 1_100_000,
+            "the realized f64 footprint must track, not halve, the target: {numbers:?}"
+        );
+    });
+}
+
+fn layout_cell_id(layout: &str, base: Option<&str>) -> String {
+    let manifest = SeedManifest::corpus();
+    let mut args = vec![
+        "--family".to_string(),
+        "pbc_r_ri_gw_corpus/sigma.green".to_string(),
+        "--control".to_string(),
+        layout.to_string(),
+    ];
+    if let Some(base) = base {
+        args.extend(["--base".to_string(), base.to_string()]);
+    }
+    let opts = crate::l1::standard_options(&args, 1);
+    with_exec(|exec| {
+        super::Selection::new(manifest, &opts, exec, false).calls[0]
+            .id()
+            .to_string()
+    })
+}
+
+#[test]
+fn diagnostic_ids_include_the_resolved_layout_and_fixed_base() {
+    let a = layout_cell_id("layout=a=nlm;b=m;c=ln", Some("scale=0.25"));
+    let b = layout_cell_id("layout=a=lnm;b=m;c=nl", Some("scale=0.25"));
+    assert_ne!(a, b, "explicit orders need distinct cell ids");
+    assert!(a.contains("A=nlm;B=m;C=ln"), "{a}");
+    assert!(b.contains("A=lnm;B=m;C=nl"), "{b}");
+    assert!(a.contains("base=scale=0.25"), "{a}");
+
+    let reference = layout_cell_id("layout=reverse", None);
+    let scaled = layout_cell_id("layout=reverse", Some("scale=0.2"));
+    assert_ne!(reference, scaled, "fixed bases need distinct cell ids");
+    assert!(reference.contains("base=reference"), "{reference}");
+    assert!(scaled.contains("base=scale=0.2"), "{scaled}");
 }

@@ -272,13 +272,22 @@ pub fn validate(manifest: &SeedManifest) -> Result<(), ConditionError> {
                         reason: "target point belongs to another control".to_string(),
                     });
                 }
-                solver::solve(&plan, &row.labels, &ZQC_POLICY, target.extent()).map_err(
-                    |error| ConditionError {
-                        control: condition.control.name(),
-                        probe,
-                        reason: error.to_string(),
+                solver::solve(
+                    &plan,
+                    &row.labels,
+                    &ZQC_POLICY,
+                    if call::all_real(manifest, &plan) {
+                        8
+                    } else {
+                        16
                     },
-                )?;
+                    target.extent(),
+                )
+                .map_err(|error| ConditionError {
+                    control: condition.control.name(),
+                    probe,
+                    reason: error.to_string(),
+                })?;
             }
             for layout in condition.layout_orders {
                 layout

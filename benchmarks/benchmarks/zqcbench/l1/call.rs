@@ -300,7 +300,7 @@ pub fn seeded<T: SeedElem>(
             if let Some((control, _)) = diagnostic {
                 return Err(format!(
                     "{name}: a realized Rule 2A call has the route's reference shape; {} is not applicable",
-                    control.id()
+                    control.id(order, &plan_case(plan))
                 ));
             }
             let operands = realize::operands::<T>(realized, metadata, manifest, base_seed, exec)
@@ -616,10 +616,11 @@ pub(super) fn declared_control(
 ) -> crate::corpus::Declared {
     let case = row_case(row);
     let tag = order.tag(&case);
+    let control_id = control.id(order, &case);
     let mut declared = crate::corpus::Declared::new(case, order.clone()).identified(format!(
         "{}@{}",
         row.name(),
-        control.id()
+        control_id
     ));
     declared.layout = Some(tag);
     declared

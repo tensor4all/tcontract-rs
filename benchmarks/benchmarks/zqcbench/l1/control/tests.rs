@@ -77,7 +77,12 @@ fn explicit_per_operand_orders_validate_every_permutation() {
     assert_eq!(order.c, [1, 0]);
     assert_eq!(order.tag(&case), "A=ij;B=kj;C=ki");
 
-    for invalid in ["a=ii;b=jk;c=ik", "a=ix;b=jk;c=ik", "a=i;b=jk;c=ik"] {
+    for invalid in [
+        "a=ii;b=jk;c=ik",
+        "a=ix;b=jk;c=ik",
+        "a=i;b=jk;c=ik",
+        "a=ijX;b=jk;c=ik",
+    ] {
         let error = LayoutRequest::parse(invalid)
             .unwrap()
             .resolve(&case)

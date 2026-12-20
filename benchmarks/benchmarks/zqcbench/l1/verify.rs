@@ -31,9 +31,7 @@ use tcontract::api::Op;
 use tcontract_bench::seed::contract;
 use tcontract_bench::seed::generator::SeedElem;
 use tcontract_bench::seed::golden::Golden;
-use tcontract_bench::seed::manifest::{
-    Numbers, Realization, Row, SeedManifest, SitePlan, BYTES_PER_ELEMENT,
-};
+use tcontract_bench::seed::manifest::{Numbers, Realization, Row, SeedManifest, SitePlan};
 use tcontract_bench::seed::solver::{self, ExtentTarget, Solution};
 use tcontract_exec::Exec;
 
@@ -382,8 +380,27 @@ impl<'a> Selected<'a> {
         let Some(reference) = self.reference_plan.clone() else {
             return;
         };
+        // Storage applicability is decided before solving, so footprint targets,
+        // caps and evidence all use the same selected width.
+        let intrinsic_real = call::all_real(manifest, &reference);
+        let intrinsic = if intrinsic_real { "f64" } else { "c64" };
+        self.dtype = Some(control.dtype_name().unwrap_or(intrinsic));
+        if control.kind == ControlKind::DType && !intrinsic_real {
+            self.control_error(format!(
+                "{}: dtype condition requires exactly-real operands; complex values are never demoted and mixed rows are not promoted",
+                self.row.name()
+            ));
+            return;
+        }
+        let element_bytes = if self.dtype == Some("f64") { 8 } else { 16 };
         if let Some(target) = control.extent_target() {
-            match solver::solve(&reference, &self.row.labels, &ZQC_POLICY, target) {
+            match solver::solve(
+                &reference,
+                &self.row.labels,
+                &ZQC_POLICY,
+                element_bytes,
+                target,
+            ) {
                 Ok(solution) => {
                     self.source = Source::OtherExtents;
                     self.plan = Some(solution.plan.clone());
@@ -408,17 +425,6 @@ impl<'a> Selected<'a> {
                 return;
             }
         }
-        let intrinsic_real = call::all_real(manifest, &plan);
-        let intrinsic = if intrinsic_real { "f64" } else { "c64" };
-        self.dtype = Some(control.dtype_name().unwrap_or(intrinsic));
-        if control.kind == ControlKind::DType && !intrinsic_real {
-            self.control_error(format!(
-                "{}: dtype condition requires exactly-real operands; complex values are never demoted and mixed rows are not promoted",
-                self.row.name()
-            ));
-            return;
-        }
-
         if control.is_legacy() {
             self.blocker = self.reference_blocker.clone();
             return;
@@ -448,47 +454,8 @@ impl<'a> Selected<'a> {
     /// The byte counts in the selected storage type, with checked conversions.
     pub(super) fn storage_numbers(&self) -> Option<Result<Numbers, solver::SolveError>> {
         let plan = self.plan.as_ref()?;
-        let element = if self.dtype == Some("f64") {
-            8u64
-        } else {
-            16u64
-        };
-        let convert = |bytes: u64| {
-            (bytes / BYTES_PER_ELEMENT)
-                .checked_mul(element)
-                .ok_or_else(|| solver::SolveError::Overflow {
-                    case: self.row.name,
-                    what: "storage operand bytes".to_string(),
-                })
-        };
-        let derive = || {
-            let operand_bytes = [
-                convert(plan.numbers.operand_bytes[0])?,
-                convert(plan.numbers.operand_bytes[1])?,
-                convert(plan.numbers.operand_bytes[2])?,
-            ];
-            let footprint = operand_bytes[0]
-                .checked_add(operand_bytes[1])
-                .and_then(|sum| sum.checked_add(operand_bytes[2]))
-                .ok_or_else(|| solver::SolveError::Overflow {
-                    case: self.row.name,
-                    what: "storage footprint".to_string(),
-                })?;
-            let peak = footprint.checked_add(operand_bytes[2]).ok_or_else(|| {
-                solver::SolveError::Overflow {
-                    case: self.row.name,
-                    what: "storage peak".to_string(),
-                }
-            })?;
-            Ok(Numbers {
-                operand_bytes,
-                footprint,
-                peak,
-                gemm: plan.numbers.gemm,
-                macs: plan.numbers.macs,
-            })
-        };
-        Some(derive())
+        let element_bytes = if self.dtype == Some("f64") { 8 } else { 16 };
+        Some(solver::storage_numbers(plan, element_bytes))
     }
 
     /// `(metadata, name)`: [`call::metadata`] (a bad `--call` dies here, exit
@@ -516,7 +483,11 @@ impl<'a> Selected<'a> {
 
     pub(super) fn id(&self) -> String {
         match &self.control {
-            Some(control) => format!("{}@{}", self.row.name(), control.id()),
+            Some(control) => format!(
+                "{}@{}",
+                self.row.name(),
+                control.id(&self.layout, &call::row_case(self.row))
+            ),
             None => self.row.name().to_string(),
         }
     }

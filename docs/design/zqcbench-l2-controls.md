@@ -35,7 +35,9 @@ the same transformation.
   including both sides of integer rounding jumps. A target below the all-one
   scalable extent minimum is infeasible rather than clamped.
 - **Footprint:** use the same uniform transform and search, but target `A+B+C`
-  bytes directly. MAC is an output, not a second constraint. This distinguishes
+  bytes in the explicitly selected storage width. The solver, difference, cap and
+  evidence share that width; canonical corpus `Numbers` remain c64. MAC is an
+  output, not a second constraint. This distinguishes
   the input control from work; it does not claim that one isolated shape makes
   footprint statistically independent of work.
 - **Aspect:** require both configured `o` and `v` roles. Change their extents at
@@ -116,7 +118,8 @@ scientific verdicts belong to plan 3.2 and, once selected scientifically, to a
 reviewed corpus change rather than runtime JSON.
 
 The existing 33-column campaign CSV remains byte-compatible for L1. Diagnostic
-cell identity carries the control and target. The existing `notes`/`note` fields
+cell identity carries the control and target; layout also carries the resolved
+full tag and fixed base, and dtype carries its base. The existing `notes`/`note` fields
 carry versioned `l2_evidence=1` key/value data: control, target, base control,
 requested and realized extents, MAC, operand bytes, footprint, peak, intensity,
 layout, dtype, value source, route and route-change status, reference tier/blocker,

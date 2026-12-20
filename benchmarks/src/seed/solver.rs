@@ -91,12 +91,15 @@ pub struct Solution {
     /// Continuous requested extents in `SitePlan::labels` order. Fixed extents
     /// are represented exactly by their reference value.
     pub requested_extents: Vec<(char, f64)>,
+    /// The same plan's costs in the selected storage width. `plan.numbers`
+    /// remains the canonical corpus c64 contract.
+    pub storage: Numbers,
     pub difference: Difference,
 }
 
 impl Solution {
     pub fn intensity(&self) -> f64 {
-        self.plan.numbers.macs as f64 / self.plan.numbers.footprint as f64
+        self.storage.macs as f64 / self.storage.footprint as f64
     }
 
     /// `label=requested->realized`, in the plan's stable label order.
@@ -166,9 +169,60 @@ pub enum SolveError {
     Plan { case: &'static str, reason: String },
 }
 
+/// Derive the plan's costs in a selected storage width. The canonical corpus
+/// numbers use 16-byte elements; all byte conversion and accumulation is checked.
+///
+/// # Errors
+///
+/// Returns [`SolveError::Overflow`] if an operand, footprint or peak does not fit
+/// `u64`, or [`SolveError::InvalidTarget`] for a zero-width storage type.
+pub fn storage_numbers(plan: &SitePlan, element_bytes: u64) -> Result<Numbers, SolveError> {
+    if element_bytes == 0 {
+        return Err(SolveError::InvalidTarget {
+            control: "storage",
+            reason: "an element has zero bytes".to_string(),
+        });
+    }
+    let convert = |bytes: u64| {
+        (bytes / super::manifest::BYTES_PER_ELEMENT)
+            .checked_mul(element_bytes)
+            .ok_or_else(|| SolveError::Overflow {
+                case: plan.name,
+                what: "storage operand bytes".to_string(),
+            })
+    };
+    let operand_bytes = [
+        convert(plan.numbers.operand_bytes[0])?,
+        convert(plan.numbers.operand_bytes[1])?,
+        convert(plan.numbers.operand_bytes[2])?,
+    ];
+    let footprint = operand_bytes[0]
+        .checked_add(operand_bytes[1])
+        .and_then(|sum| sum.checked_add(operand_bytes[2]))
+        .ok_or_else(|| SolveError::Overflow {
+            case: plan.name,
+            what: "storage footprint".to_string(),
+        })?;
+    let peak = footprint
+        .checked_add(operand_bytes[2])
+        .ok_or_else(|| SolveError::Overflow {
+            case: plan.name,
+            what: "storage peak".to_string(),
+        })?;
+    Ok(Numbers {
+        operand_bytes,
+        footprint,
+        peak,
+        gemm: plan.numbers.gemm,
+        macs: plan.numbers.macs,
+    })
+}
+
 /// Solve `target` by transforming `reference` once.
 ///
-/// `domains` is the row's explicit label-to-domain metadata. Uniform work and
+/// `domains` is the row's explicit label-to-domain metadata. `element_bytes` is
+/// the selected storage width, shared by footprint search, difference and costs;
+/// the plan's canonical `Numbers` remain c64. Uniform work and
 /// footprint accept only domains classified by `policy`; legacy scale transforms
 /// every label for compatibility. Aspect uses only the policy's exact `o`/`v`
 /// names and keeps every other domain fixed.
@@ -182,6 +236,7 @@ pub fn solve(
     reference: &SitePlan,
     domains: &[(char, &'static str)],
     policy: &DomainPolicy,
+    element_bytes: u64,
     target: ExtentTarget,
 ) -> Result<Solution, SolveError> {
     match target {
@@ -192,12 +247,13 @@ pub fn solve(
                     reason: format!("factor {factor} is not positive and finite"),
                 });
             }
-            scale_solution(reference, factor, target)
+            scale_solution(reference, element_bytes, factor, target)
         }
         ExtentTarget::Work(target) => uniform_solution(
             reference,
             domains,
             policy,
+            element_bytes,
             target,
             ExtentTarget::Work(target),
         ),
@@ -205,17 +261,19 @@ pub fn solve(
             reference,
             domains,
             policy,
+            element_bytes,
             target,
             ExtentTarget::Footprint(target),
         ),
         ExtentTarget::Aspect { ratio, .. } => {
-            aspect_solution(reference, domains, policy, ratio, target)
+            aspect_solution(reference, domains, policy, element_bytes, ratio, target)
         }
     }
 }
 
 fn scale_solution(
     reference: &SitePlan,
+    element_bytes: u64,
     factor: f64,
     target: ExtentTarget,
 ) -> Result<Solution, SolveError> {
@@ -244,10 +302,12 @@ fn scale_solution(
             case: reference.name,
             reason: problems.join("; "),
         })?;
+    let storage = storage_numbers(&plan, element_bytes)?;
     Ok(Solution {
         target,
         plan,
         requested_extents: requested,
+        storage,
         difference: Difference::Scale,
     })
 }
@@ -355,37 +415,45 @@ fn transform_plan(reference: &SitePlan, realized: &[(char, u64)]) -> Result<Site
 
 fn solution(
     reference: &SitePlan,
+    element_bytes: u64,
     target: ExtentTarget,
     realized: Vec<(char, u64)>,
     requested_extents: Vec<(char, f64)>,
-    difference: impl FnOnce(&SitePlan) -> Result<Difference, SolveError>,
+    difference: impl FnOnce(&SitePlan, &Numbers) -> Result<Difference, SolveError>,
 ) -> Result<Solution, SolveError> {
     let plan = transform_plan(reference, &realized)?;
-    let difference = difference(&plan)?;
+    let storage = storage_numbers(&plan, element_bytes)?;
+    let difference = difference(&plan, &storage)?;
     Ok(Solution {
         target,
         plan,
         requested_extents,
+        storage,
         difference,
     })
 }
 
-fn metric_difference(target: ExtentTarget, plan: &SitePlan, requested: u64) -> Difference {
+fn metric_difference(
+    target: ExtentTarget,
+    plan: &SitePlan,
+    storage: &Numbers,
+    requested: u64,
+) -> Difference {
     match target {
         ExtentTarget::Work(_) => {
             Difference::Work(i128::from(plan.numbers.macs) - i128::from(requested))
         }
         ExtentTarget::Footprint(_) => {
-            Difference::Footprint(i128::from(plan.numbers.footprint) - i128::from(requested))
+            Difference::Footprint(i128::from(storage.footprint) - i128::from(requested))
         }
         _ => unreachable!("metric differences belong to work or footprint"),
     }
 }
 
-fn metric(target: ExtentTarget, numbers: &Numbers) -> u64 {
+fn metric(target: ExtentTarget, solution: &Solution) -> u64 {
     match target {
-        ExtentTarget::Work(_) => numbers.macs,
-        ExtentTarget::Footprint(_) => numbers.footprint,
+        ExtentTarget::Work(_) => solution.plan.numbers.macs,
+        ExtentTarget::Footprint(_) => solution.storage.footprint,
         _ => unreachable!("uniform search has a work or footprint target"),
     }
 }
@@ -394,6 +462,7 @@ fn uniform_solution(
     reference: &SitePlan,
     domains: &[(char, &'static str)],
     policy: &DomainPolicy,
+    element_bytes: u64,
     requested_target: u64,
     target: ExtentTarget,
 ) -> Result<Solution, SolveError> {
@@ -434,12 +503,17 @@ fn uniform_solution(
             realized.push((label, rounded_extent(reference.name, label, ideal)?));
             requested.push((label, ideal));
         }
-        solution(reference, target, realized, requested, |plan| {
-            Ok(metric_difference(target, plan, requested_target))
-        })
+        solution(
+            reference,
+            element_bytes,
+            target,
+            realized,
+            requested,
+            |plan, storage| Ok(metric_difference(target, plan, storage, requested_target)),
+        )
     };
     let minimum = evaluate(0.0)?;
-    let minimum_metric = metric(target, &minimum.plan.numbers);
+    let minimum_metric = metric(target, &minimum);
     if requested_target < minimum_metric || (scalable == 0 && requested_target != minimum_metric) {
         return Err(SolveError::Unsolvable {
             case: reference.name,
@@ -458,7 +532,11 @@ fn uniform_solution(
     }
 
     let mut best = minimum;
-    let reference_metric = metric(target, &reference.numbers);
+    let reference_metric = match target {
+        ExtentTarget::Work(_) => reference.numbers.macs,
+        ExtentTarget::Footprint(_) => storage_numbers(reference, element_bytes)?.footprint,
+        _ => unreachable!("uniform search has a work or footprint target"),
+    };
     if reference_metric == 0 {
         return Err(SolveError::Unsolvable {
             case: reference.name,
@@ -480,7 +558,7 @@ fn uniform_solution(
     for _ in 0..128 {
         match evaluate(high) {
             Ok(candidate) => {
-                let value = metric(target, &candidate.plan.numbers);
+                let value = metric(target, &candidate);
                 if consider(&mut best, candidate, requested_target, target) {
                     return Ok(best);
                 }
@@ -503,7 +581,7 @@ fn uniform_solution(
         }
         match evaluate(middle) {
             Ok(candidate) => {
-                let value = metric(target, &candidate.plan.numbers);
+                let value = metric(target, &candidate);
                 if consider(&mut best, candidate, requested_target, target) {
                     return Ok(best);
                 }
@@ -531,9 +609,8 @@ fn consider(
     requested: u64,
     target: ExtentTarget,
 ) -> bool {
-    let distance = |solution: &Solution| {
-        (i128::from(metric(target, &solution.plan.numbers)) - i128::from(requested)).abs()
-    };
+    let distance =
+        |solution: &Solution| (i128::from(metric(target, solution)) - i128::from(requested)).abs();
     let candidate_distance = distance(&candidate);
     if candidate_distance < distance(best)
         || (candidate_distance == distance(best) && candidate.plan.labels < best.plan.labels)
@@ -566,6 +643,7 @@ fn aspect_solution(
     reference: &SitePlan,
     domains: &[(char, &'static str)],
     policy: &DomainPolicy,
+    element_bytes: u64,
     ratio: f64,
     target: ExtentTarget,
 ) -> Result<Solution, SolveError> {
@@ -668,29 +746,36 @@ fn aspect_solution(
                     (label, ideal)
                 })
                 .collect();
-            let candidate = match solution(reference, target, realized, requested, |plan| {
-                let extent_of = |wanted: &'static str| {
-                    plan.labels
-                        .iter()
-                        .find_map(|&(label, extent)| {
-                            domain_of(reference, domains, label)
-                                .ok()
-                                .filter(|domain| *domain == wanted)
-                                .map(|_| extent)
-                        })
-                        .ok_or(SolveError::MissingRole {
-                            case: reference.name,
-                            occupied: policy.occupied,
-                            virtual_: policy.virtual_,
-                        })
-                };
-                let occupied_extent = extent_of(policy.occupied)?;
-                let virtual_extent = extent_of(policy.virtual_)?;
-                Ok(Difference::Aspect {
-                    ratio: virtual_extent as f64 / occupied_extent as f64 - ratio,
-                    work: i128::from(plan.numbers.macs) - i128::from(work),
-                })
-            }) {
+            let candidate = match solution(
+                reference,
+                element_bytes,
+                target,
+                realized,
+                requested,
+                |plan, _| {
+                    let extent_of = |wanted: &'static str| {
+                        plan.labels
+                            .iter()
+                            .find_map(|&(label, extent)| {
+                                domain_of(reference, domains, label)
+                                    .ok()
+                                    .filter(|domain| *domain == wanted)
+                                    .map(|_| extent)
+                            })
+                            .ok_or(SolveError::MissingRole {
+                                case: reference.name,
+                                occupied: policy.occupied,
+                                virtual_: policy.virtual_,
+                            })
+                    };
+                    let occupied_extent = extent_of(policy.occupied)?;
+                    let virtual_extent = extent_of(policy.virtual_)?;
+                    Ok(Difference::Aspect {
+                        ratio: virtual_extent as f64 / occupied_extent as f64 - ratio,
+                        work: i128::from(plan.numbers.macs) - i128::from(work),
+                    })
+                },
+            ) {
                 Ok(candidate) => candidate,
                 Err(error) => {
                     first_error.get_or_insert(error);

@@ -180,15 +180,27 @@ impl LayoutRequest {
                 .and_then(|orders| orders.into_iter().next())
                 .ok_or_else(|| taxonomy_not_applicable(case, "canonical"))?,
             LayoutRequest::Explicit { a, b, c } => {
-                let positions = |text: &str, labels: &str| -> Vec<usize> {
-                    text.chars()
-                        .filter_map(|label| labels.chars().position(|seen| seen == label))
-                        .collect()
-                };
+                let positions =
+                    |text: &str, labels: &str, role: &str| -> Result<Vec<usize>, ControlError> {
+                        text.chars()
+                            .map(|label| {
+                                labels
+                                    .chars()
+                                    .position(|seen| seen == label)
+                                    .ok_or_else(|| ControlError::InvalidLayout {
+                                        case: case.name,
+                                        layout: self.name(),
+                                        reason: format!(
+                                        "label {label} is not an axis of {role} operand {labels:?}"
+                                    ),
+                                    })
+                            })
+                            .collect()
+                    };
                 LayoutOrder {
-                    a: positions(a, case.a),
-                    b: positions(b, case.b),
-                    c: positions(c, case.c),
+                    a: positions(a, case.a, "A")?,
+                    b: positions(b, case.b, "B")?,
+                    c: positions(c, case.c, "C")?,
                 }
             }
         };
@@ -374,8 +386,20 @@ impl Control {
         }
     }
 
-    pub fn id(&self) -> String {
-        format!("l2={}:{}", self.kind.name(), self.target())
+    pub fn id(&self, order: &LayoutOrder, case: &Case) -> String {
+        match self.kind {
+            ControlKind::Layout => format!(
+                "l2=layout:{};base={}",
+                order.tag(case),
+                self.base_evidence()
+            ),
+            ControlKind::DType => format!(
+                "l2=dtype:{};base={}",
+                self.dtype_name().unwrap_or(""),
+                self.base_evidence()
+            ),
+            _ => format!("l2={}:{}", self.kind.name(), self.target()),
+        }
     }
 
     pub fn base_evidence(&self) -> String {
