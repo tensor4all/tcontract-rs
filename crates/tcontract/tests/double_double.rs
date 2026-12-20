@@ -131,7 +131,10 @@ fn assert_against_oracle(got: &[Dd], oracle: &[BigFloat], what: &str) {
 }
 
 /// Deterministic double-double values whose low limbs carry bits below f64's
-/// significand (`2^-56` to `2^-70`), including some pure-low values (`hi == 0`).
+/// significand (`2^-56` to `2^-70`). Every fifth entry is built with a zero
+/// high limb; normalization moves that surviving value into the high limb, so
+/// the route sees tiny-magnitude values (`~2^-56` to `2^-64`) an f64-only
+/// path would round to zero.
 fn fill_dd(len: usize, seed: u64) -> Vec<Dd> {
     let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
     (0..len)
@@ -142,13 +145,30 @@ fn fill_dd(len: usize, seed: u64) -> Vec<Dd> {
             let hi = ((s >> 11) % 2001) as f64 / 1000.0 - 1.0;
             let lo = (((s >> 27) % 2001) as f64 / 1000.0 - 1.0) * pow2(-56);
             if i % 5 == 0 {
-                // A value an f64-only path would round to zero or lose entirely.
+                // A tiny-magnitude value; an f64 accumulation loses its
+                // contribution entirely.
                 Dd::new(0.0, lo + pow2(-64))
             } else {
                 Dd::new(hi, lo)
             }
         })
         .collect()
+}
+
+#[test]
+fn constructor_new_renormalizes_either_limb_ordering() {
+    let lo = pow2(-60);
+    // |lo| < |hi|: the low limb survives a sum f64 would round away.
+    assert_eq!(Dd::new(1.0, lo).as_parts(), (1.0, lo));
+    // Reversed inputs: the larger limb may sit in the `lo` argument.
+    assert_eq!(Dd::new(lo, 1.0).as_parts(), (1.0, lo));
+    assert_eq!(Dd::new(1e-30, 1.0).as_parts(), (1.0, 1e-30));
+    // Overlapping limbs normalize without losing the residual.
+    assert_eq!(Dd::new(1.0, 1.0 + pow2(-52)).as_parts(), (2.0, pow2(-52)));
+    assert_eq!(Dd::new(1.0, -1.0).as_parts(), (0.0, 0.0));
+    // A zero high limb normalizes the surviving value into the high limb.
+    assert_eq!(Dd::new(0.0, 1.5).as_parts(), (1.5, 0.0));
+    assert_eq!(Dd::new(0.0, 0.0).as_parts(), (0.0, 0.0));
 }
 
 #[test]
@@ -236,6 +256,35 @@ fn low_limbs_and_cancellation_survive_against_256bit_oracle() {
         d.iter().any(|v| v.lo() != 0.0),
         "expected a nonzero low limb, got {d:?}"
     );
+}
+
+#[test]
+fn default_plan_re_derives_blocking_forced_id_keeps_descriptor_blocking() {
+    // The static descriptor carries MC=64/KC=256/NC=1024. An unforced default
+    // (Auto + Legacy) plan re-derives cache blocking from the 16-byte scalar;
+    // forcing the family id keeps the descriptor blocking.
+    let problem = gemm_problem(7, 5, 300, CSpec::Absent);
+    let report = Plan::<Dd>::new(&problem, &PlanConfig::default())
+        .unwrap()
+        .report()
+        .clone();
+    let packed = report.packed.as_ref().unwrap();
+    assert_eq!(packed.family_id, "ref.f64x2.real.4x4");
+    assert_eq!((packed.mc, packed.kc, packed.nc), (128, 256, 768));
+
+    let report = Plan::<Dd>::new(
+        &problem,
+        &PlanConfig {
+            kernel: KernelChoice::Id("ref.f64x2.real.4x4".into()),
+            ..PlanConfig::default()
+        },
+    )
+    .unwrap()
+    .report()
+    .clone();
+    let packed = report.packed.as_ref().unwrap();
+    assert_eq!(packed.family_id, "ref.f64x2.real.4x4");
+    assert_eq!((packed.mc, packed.kc, packed.nc), (64, 256, 1024));
 }
 
 #[test]

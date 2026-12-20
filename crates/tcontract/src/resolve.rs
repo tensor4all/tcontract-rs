@@ -175,7 +175,8 @@ pub(crate) fn resolve_double_double(
     // unwind: `xprec`'s `+` and `×` are total on finite limbs), with exact
     // `4x4` real footprints and `CpuFeatures::NONE`.
     let mut rg =
-        unsafe { ResolvedGemm::from_static_family(&FAMILY_F64X2, 1) }?.with_tuning(&tuning)?;
+        unsafe { ResolvedGemm::from_static_family::<crate::api::DoubleDouble>(&FAMILY_F64X2, 1) }?
+            .with_tuning(&tuning)?;
     check_family(false, p, cfg, &rg)?;
     if auto && tuning.block_model == BlockModel::Legacy {
         rg = apply_legacy_blocking(rg, &tuning)?;

@@ -466,7 +466,12 @@ impl<R: Real> ResolvedGemm<R> {
     /// sealed dtype registry (used by `tcontract`'s feature-gated double-double
     /// scalar, issue #220).
     ///
+    /// The descriptor's real/complex kind must match the storage element `T`,
+    /// exactly as [`KernelCatalog`](crate::KernelCatalog) enforces at
+    /// registration; the check is not repeated at execution.
+    ///
     /// # Errors
+    /// `DtypeMismatch` when the descriptor's real/complex kind is not `T`'s,
     /// `Incompatible` for an invalid or driver-inexpressible descriptor or a
     /// zero effective width, and `CpuUnsupported` when this CPU lacks the
     /// family's requirements.
@@ -480,14 +485,20 @@ impl<R: Real> ResolvedGemm<R> {
     /// use tcontract_kernel::{portable, ResolvedGemm};
     /// // SAFETY: the project's own portable descriptor meets the obligations.
     /// let rg = unsafe {
-    ///     ResolvedGemm::<f64>::from_static_family(portable::families_f64()[0], 1)
+    ///     ResolvedGemm::<f64>::from_static_family::<f64>(portable::families_f64()[0], 1)
     /// }.unwrap();
     /// assert_eq!(rg.family().id, "ref.f64.real.4x4");
     /// ```
-    pub unsafe fn from_static_family(
+    pub unsafe fn from_static_family<T: crate::Element<Real = R>>(
         family: &'static KernelFamily<R>,
         effective_threads: usize,
     ) -> Result<Self, SelectError> {
+        if family.complex.is_some() != T::IS_COMPLEX {
+            return Err(SelectError::DtypeMismatch {
+                id: family.id.into(),
+                dtype: if T::IS_COMPLEX { "complex" } else { "real" },
+            });
+        }
         family.validate().map_err(|e| SelectError::Incompatible {
             id: family.id.into(),
             reason: e.reason,

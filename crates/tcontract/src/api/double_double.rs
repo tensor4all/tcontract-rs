@@ -14,8 +14,12 @@ use tcontract_kernel::{Element, Real};
 /// [`Plan::<DoubleDouble>`](crate::Plan) built from a
 /// [`Problem`](crate::api::Problem) with
 /// [`DType::F64x2`](crate::api::DType::F64x2) runs on the portable packed CPU
-/// driver (`ref.f64x2.real.4x4`, a `4 x 4` scratch-tile kernel over
-/// `MC = 64`, `KC = 256`, `NC = 1024`). Serial (`Exec::serial`) and pool
+/// driver with one static family, `ref.f64x2.real.4x4`, a `4 x 4`
+/// scratch-tile kernel whose descriptor blocking is `MC = 64`, `KC = 256`,
+/// `NC = 1024`. An unforced default plan (`Auto` family choice with the
+/// default Legacy cache model) re-derives that blocking from the 16-byte
+/// scalar (currently `MC = 128`, `KC = 256`, `NC = 768`); forcing the family
+/// id keeps the descriptor blocking. Serial (`Exec::serial`) and pool
 /// execution share the same ascending-K arithmetic and are bitwise identical
 /// at a fixed blocking.
 ///
@@ -24,11 +28,14 @@ use tcontract_kernel::{Element, Real};
 /// (`alpha == 0` or an empty `K`), and the separate-`C` pre-pass all stay in
 /// double-double arithmetic; nothing converts an intermediate to `f64`.
 ///
-/// Faer, the batched inner product, all-batch (Hadamard) problems, rank-k
-/// updates, custom kernel selectors and the C ABI are refused with a typed
-/// error before any output write. There is no mixed-precision route, no
-/// complex double-double, and no SIMD double-double kernel or performance
-/// claim against `f64`.
+/// Problems that would select the faer fusion or the batched inner product
+/// for `f64` — copy-free fusable GEMMs, `m = n = 1` shapes — fall back to
+/// this packed route instead of failing. All-batch (Hadamard) problems and
+/// rank-k updates are refused with a typed error at plan construction, before
+/// any output write, as are a custom kernel id other than
+/// `ref.f64x2.real.4x4`, a complex method, and the C ABI. There is no
+/// mixed-precision route, no complex double-double, and no SIMD double-double
+/// kernel or performance claim against `f64`.
 ///
 /// # Arithmetic and rounding
 ///
@@ -111,6 +118,10 @@ impl DoubleDouble {
     /// Construct from high and low limbs, renormalized into a valid
     /// non-overlapping double-double pair.
     ///
+    /// Uses a full two-sum ([`xprec::arith::add_dd`]), so either limb
+    /// ordering is preserved: the `lo` argument may be larger in magnitude
+    /// than `hi`, and overlapping limbs collapse into the normalized pair.
+    ///
     /// # Examples
     ///
     /// ```
@@ -118,13 +129,14 @@ impl DoubleDouble {
     /// let lo = 2.0f64.powi(-60);
     /// let x = DoubleDouble::new(1.0, lo);
     /// assert_eq!((x.hi(), x.lo()), (1.0, lo));
-    /// // Overlapping limbs are normalized: 1.0 + (1.0 + 2^-60) = 2.0 + 2^-60.
-    /// let y = DoubleDouble::new(1.0, 1.0 + lo);
-    /// assert_eq!(y.hi(), 2.0);
+    /// // Overlapping limbs are normalized: 1.0 + (1.0 + 2^-52) = 2.0 + 2^-52
+    /// // (2^-52 is one ulp of 1.0, so the sum just rounds in f64).
+    /// let y = DoubleDouble::new(1.0, 1.0 + 2.0f64.powi(-52));
+    /// assert_eq!(y.as_parts(), (2.0, 2.0f64.powi(-52)));
     /// ```
     #[inline(always)]
     pub fn new(hi: f64, lo: f64) -> Self {
-        Self(xprec::arith::addfast_dd(hi, lo))
+        Self(xprec::arith::add_dd(hi, lo))
     }
 
     /// Wrap an [`xprec::Df64`] value without conversion.
