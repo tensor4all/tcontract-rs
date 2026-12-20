@@ -523,6 +523,37 @@ impl<'a> Selection<'a> {
         }
     }
 
+    /// The census of one selected call after its engines ran: `ok` per ran
+    /// engine, every failed engine skipped with its own reason, the other
+    /// dtypes skipped once a dtype ran, and a generic skip only for a call
+    /// whose engines neither ran nor failed (so a specific failure's note
+    /// is never overwritten).
+    pub fn finish_call_census(
+        &mut self,
+        call: &Selected<'_>,
+        opts: &SeedOptions,
+        dtype: Option<&str>,
+        engines_ok: &[String],
+        engines_failed: &[(String, String)],
+    ) {
+        let Some(dtype) = dtype else { return };
+        for engine in engines_ok {
+            self.census.mark_ok(call.row.name(), dtype, engine);
+        }
+        for (engine, reason) in engines_failed {
+            for asked in &opts.bench.dtypes {
+                self.census
+                    .mark_skipped(call.row.name(), asked, engine, reason);
+            }
+        }
+        if !engines_ok.is_empty() {
+            self.skip_other_dtypes(call, opts, dtype);
+        }
+        if engines_ok.is_empty() && engines_failed.is_empty() {
+            self.skip(call, opts, "no call went through the engines");
+        }
+    }
+
     /// Whether `row` was selected: the registry's `sel` column.
     pub fn selected(&self, row: &Row) -> bool {
         self.calls.iter().any(|call| call.row.name() == row.name())
@@ -543,7 +574,6 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
     for index in 0..selection.calls.len() {
         let selected = selection.calls[index].clone();
         debug_assert_eq!(manifest.rows[selected.index].name(), selected.row.name());
-        let row = selected.row;
         if let Some(dtype) = selected.dtype {
             if !opts.bench.dtypes.iter().any(|requested| requested == dtype) {
                 selection.skip(
@@ -601,29 +631,13 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
                 );
             }
         }
-        if let Some(dtype) = selected.dtype {
-            for engine in &engines_ok {
-                selection.census.mark_ok(row.name(), dtype, engine);
-            }
-            // An engine that did not run: its cells are skipped with its own
-            // reason, so a failed planning arm is never a generic skip.
-            for (engine, reason) in &engines_failed {
-                for asked in &opts.bench.dtypes {
-                    selection
-                        .census
-                        .mark_skipped(row.name(), asked, engine, reason);
-                }
-            }
-            if !engines_ok.is_empty() {
-                selection.skip_other_dtypes(&selected, opts, dtype);
-            }
-            if engines_ok.is_empty() {
-                // The blocker was continued past above; only a call whose
-                // operands were never made lands here.  One whose engines
-                // all failed was counted above, so it cannot exit 0.
-                selection.skip(&selected, opts, "no call went through the engines");
-            }
-        }
+        selection.finish_call_census(
+            &selected,
+            opts,
+            selected.dtype,
+            &engines_ok,
+            &engines_failed,
+        );
     }
     outcome.report();
     if outcome.mismatches == 0 {
@@ -960,10 +974,16 @@ fn run_call<T>(
         return;
     }
     let mut written_out: Option<Measured<T>> = None;
-    if call.conj_b {
-        // What the conjugate view is checked against: the conjugate, written
-        // out into an array of B's own.
-        println!("   B is read conjugated: first the conjugate written out, then the view");
+    if call.conj_a || call.conj_b {
+        // What the conjugate views are checked against: each conjugated
+        // role's bytes written out into an array of its own.  Which roles
+        // are conjugated is the row's declaration, and the report names it.
+        let roles = match (call.conj_a, call.conj_b) {
+            (true, true) => "A and B are",
+            (true, false) => "A is",
+            _ => "B is",
+        };
+        println!("   {roles} read conjugated: first the conjugate written out, then the view");
         let materialized = call.materialized();
         let measured = measure(&materialized, bench, exec);
         outcome.arms += measured.rows.len();
@@ -975,9 +995,9 @@ fn run_call<T>(
             engines_failed.push((engine.clone(), reason.clone()));
         }
         written_out = Some(measured);
-        if let Err(reason) = conjugate_view_plans::<T>(&call.sized) {
+        if let Err(reason) = conjugate_view_plans::<T>(&call.sized, call.conj_a, call.conj_b) {
             outcome.no_conj_view.push(format!(
-                "{name}: plan does not take the conjugate view: {reason}"
+                "{name}: plan does not take the conjugate views: {reason}"
             ));
         }
     }

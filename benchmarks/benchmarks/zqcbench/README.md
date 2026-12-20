@@ -23,14 +23,19 @@ alternatives to standard verification or timing.
 
 ## Manifest and data
 
-`seed/zqcbench_seed_manifest.json` (schema 2) is the runtime contract: each row's
-equation, index domains, tier, reference system, concrete operands (which tensor,
-which view) and, for the periodic rows, its realization. A tensor's extents are
-its index domains on its system's extents; a row's GEMM sides and bytes are
-derived from its equation; the k-point conservation table is derived from the
-3x3x3 reference mesh. None of these is stored twice. The seed files are
-pin-checked and refreshed mechanically by `benchmarks/scripts/zqcbench_seed_sync.py`;
-`call_realizations.json` is not vendored (the corpus keeps it; tests read a checkout).
+The runtime manifest is compiled in as generated Rust
+(`benchmarks/src/seed/static_corpus.rs`): each row's equation, index domains,
+tier, reference system, concrete operands (which tensor, which view) and, for
+the periodic rows, its realization. The corpus repository's
+`seed/zqcbench_seed_manifest.json` (schema 2) is the development source that
+generated file was produced from — the harness neither vendors nor parses it.
+A tensor's extents are its index domains on its system's extents; a row's GEMM
+sides and bytes are derived from its equation; the k-point conservation table
+is derived from the 3x3x3 reference mesh. None of these is stored twice. The
+two vendored seed files (`golden_generator.json`, `generator_contract.json`)
+are pin-checked against the corpus checkout and refreshed mechanically by
+`benchmarks/scripts/zqcbench_seed_sync.py`; `call_realizations.json` is not
+vendored (the corpus keeps it; tests read a checkout).
 
 Every row runs on **seeded tensors**: generated at the manifest's reference
 extents by `tcontract_bench::seed` (`benchmarks/src/seed/`) from the row's scope

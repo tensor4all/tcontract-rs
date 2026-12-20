@@ -71,7 +71,13 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
         Ok(total) => total,
         Err(error) => die(&format!("{id}: {error}")),
     };
-    let bytes = total * opts.dtype.size();
+    // The byte count is checked: a huge tensor is refused with its extents
+    // named, never wrapped into a small `bytes` that sneaks past --max-gib.
+    let bytes = checked_bytes(total, opts.dtype).unwrap_or_else(|| {
+        die(&format!(
+            "{id}: the tensor's bytes overflow the address space at extents {extents:?}"
+        ))
+    });
     if bytes as f64 / (1u64 << 30) as f64 > opts.max_gib {
         die(&format!(
             "{id} at {extents:?} is {} in {}; --max-gib is {}",
@@ -223,6 +229,13 @@ fn make<T: SeedElem>(
     })
 }
 
+/// The bytes of `total` elements of `dtype`, or `None` when the product
+/// overflows the address space.
+fn checked_bytes(total: usize, dtype: DType) -> Option<u64> {
+    let bytes = total.checked_mul(dtype.size())?;
+    Some(bytes as u64)
+}
+
 fn write(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::write(path, text)?;
     println!("\nwrote {}", path.display());
@@ -244,5 +257,17 @@ mod tests {
             .expect_err("the parent is a regular file");
         std::fs::remove_file(&blocker).expect("remove the blocker");
         assert!(error.to_string().contains("Not a directory"), "{error}");
+    }
+
+    /// The byte count is checked before the max-gib comparison: an overflow
+    /// is `None` (the command refuses the tensor and names its extents), and
+    /// a large valid tensor still computes its true byte size.
+    #[test]
+    fn checked_bytes_refuses_overflow_and_counts_large_values() {
+        let overflow = checked_bytes(usize::MAX, DType::C128);
+        assert_eq!(overflow, None, "usize::MAX elements cannot fit usize bytes");
+        // One gibibyte of complex128 elements: 2^28 elements x 16 bytes.
+        let large = checked_bytes(1 << 28, DType::C128);
+        assert_eq!(large, Some(1 << 32), "4 GiB, held in u64 without wrapping");
     }
 }

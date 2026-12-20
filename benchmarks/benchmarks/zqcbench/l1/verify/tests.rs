@@ -578,6 +578,32 @@ fn an_a_conjugate_alias_row_runs_conj_a_times_b() {
             apart.apart()
         );
     }
+    // The written-out comparison the verify command makes for a conjugated
+    // row: the view's outputs must equal the conjugate-written-out call's
+    // outputs, engine by engine.  Dropping the A op would leave the view at
+    // plain A*B, which neither the oracle above nor the written-out call
+    // accepts.
+    let materialized = call.materialized();
+    assert_ne!(
+        materialized.a, materialized.b,
+        "A's conjugate is written out into an array of its own"
+    );
+    let measured_written = with_exec(|exec| measure(&materialized, &options(ENGINES, 0), exec));
+    assert_eq!(kept(&measured_written), ENGINES);
+    for (engine, output) in &measured.outputs {
+        let written = measured_written
+            .outputs
+            .iter()
+            .find(|(other, _)| other == engine)
+            .map(|(_, out)| out)
+            .expect("the engine ran on the written-out conjugate");
+        let apart = distance(output, written, call.allowance.as_deref());
+        assert_eq!(
+            agreement(apart),
+            Agreement::Tight,
+            "{engine}: the conjugate view disagrees with the written-out conjugate"
+        );
+    }
 }
 
 /// Materializing a conjugate must not cross the shared array: on the alias
@@ -720,5 +746,67 @@ fn a_blocked_row_s_census_cells_carry_the_blocker_s_note() {
                 );
             }
         }
+    });
+}
+
+/// A failed engine's census note survives the call's finalization, and the
+/// generic note appears only for a call whose engines neither ran nor
+/// failed.
+#[test]
+fn a_failed_engine_s_note_survives_the_census_finalization() {
+    let manifest = SeedManifest::corpus();
+    let opts = crate::l1::standard_options(
+        &[
+            "--max-gib".to_string(),
+            "2".to_string(),
+            "--family".to_string(),
+            "pbc_rccsd_corpus/t1.svovv".to_string(),
+            "--tiers".to_string(),
+            "1,2".to_string(),
+            "--threads".to_string(),
+            "1".to_string(),
+        ],
+        1,
+    );
+    with_exec(|exec| {
+        let mut selection = super::Selection::new(manifest, &opts, exec, false);
+        let blocked = selection
+            .calls
+            .iter()
+            .find(|call| call.row.name() == "pbc_rccsd_corpus/t1.svovv")
+            .expect("the capped row is selected")
+            .clone();
+        let failed = [("plan".to_string(), "planning failed".to_string())];
+        selection.finish_call_census(&blocked, &opts, blocked.dtype, &[], &failed);
+        assert_eq!(
+            selection.census.note_of(blocked.row.name(), "c64", "plan"),
+            Some(("skipped", "planning failed")),
+            "the failed engine's own note"
+        );
+        assert_eq!(
+            selection.census.note_of(blocked.row.name(), "f64", "plan"),
+            Some(("skipped", "planning failed")),
+            "the failed engine's note on the other dtype too"
+        );
+        assert_ne!(
+            selection.census.note_of(blocked.row.name(), "c64", "tblis"),
+            Some(("skipped", "no call went through the engines")),
+            "the generic skip must not overwrite a named failure"
+        );
+
+        // Neither ran nor failed: the generic note is the one that remains.
+        let mut selection = super::Selection::new(manifest, &opts, exec, false);
+        let blocked = selection
+            .calls
+            .iter()
+            .find(|call| call.row.name() == "pbc_rccsd_corpus/t1.svovv")
+            .expect("the capped row is selected")
+            .clone();
+        selection.finish_call_census(&blocked, &opts, blocked.dtype, &[], &[]);
+        assert_eq!(
+            selection.census.note_of(blocked.row.name(), "c64", "plan"),
+            Some(("skipped", "no call went through the engines")),
+            "the generic note for a call nothing reached"
+        );
     });
 }

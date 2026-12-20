@@ -609,9 +609,20 @@ pub fn all_real(manifest: &SeedManifest, plan: &SitePlan) -> bool {
 
 /// Whether this library plans the call with B read conjugated; the reason
 /// when it does not.
-pub(super) fn conjugate_view_plans<T: BenchElem>(sized: &Sized) -> Result<(), String> {
+pub(super) fn conjugate_view_plans<T: BenchElem>(
+    sized: &Sized,
+    conj_a: bool,
+    conj_b: bool,
+) -> Result<(), String> {
+    let op = |conj: bool| {
+        if conj {
+            Op::Conjugate
+        } else {
+            Op::Identity
+        }
+    };
     let problem =
-        problem_with::<T>(sized, Op::Identity, Op::Conjugate).map_err(|error| error.to_string())?;
+        problem_with::<T>(sized, op(conj_a), op(conj_b)).map_err(|error| error.to_string())?;
     Plan::<T>::new(&problem, &crate::knobs::get().config())
         .map(|_| ())
         .map_err(|error| error.to_string())
