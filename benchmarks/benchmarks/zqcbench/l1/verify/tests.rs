@@ -1186,23 +1186,27 @@ fn footprint_control_targets_the_intrinsic_f64_storage_bytes() {
     });
 }
 
-fn layout_cell_id(layout: &str, base: Option<&str>) -> String {
+fn selected_cell(family: &str, control: &str, base: Option<&str>) -> (String, String) {
     let manifest = SeedManifest::corpus();
     let mut args = vec![
         "--family".to_string(),
-        "pbc_r_ri_gw_corpus/sigma.green".to_string(),
+        family.to_string(),
         "--control".to_string(),
-        layout.to_string(),
+        control.to_string(),
     ];
     if let Some(base) = base {
         args.extend(["--base".to_string(), base.to_string()]);
     }
     let opts = crate::l1::standard_options(&args, 1);
     with_exec(|exec| {
-        super::Selection::new(manifest, &opts, exec, false).calls[0]
-            .id()
-            .to_string()
+        let selection = super::Selection::new(manifest, &opts, exec, false);
+        let selected = &selection.calls[0];
+        (selected.id(), selected.evidence(&opts))
     })
+}
+
+fn layout_cell_id(layout: &str, base: Option<&str>) -> String {
+    selected_cell("pbc_r_ri_gw_corpus/sigma.green", layout, base).0
 }
 
 #[test]
@@ -1219,4 +1223,59 @@ fn diagnostic_ids_include_the_resolved_layout_and_fixed_base() {
     assert_ne!(reference, scaled, "fixed bases need distinct cell ids");
     assert!(reference.contains("base=reference"), "{reference}");
     assert!(scaled.contains("base=scale=0.2"), "{scaled}");
+}
+
+#[test]
+fn unresolved_layouts_have_distinct_ids_and_no_false_layout_evidence() {
+    let family = "pbc_r_ri_gw_corpus/sigma.contract";
+    let (base_id, base_evidence) = selected_cell(family, "layout=base", None);
+    let (grouped_id, grouped_evidence) = selected_cell(family, "layout=grouped:0", None);
+    let (canonical_id, canonical_evidence) = selected_cell(family, "layout=canonical", None);
+    assert_ne!(grouped_id, base_id);
+    assert_ne!(canonical_id, base_id);
+    assert_ne!(grouped_id, canonical_id);
+    assert!(grouped_id.contains("unresolved=grouped:0"), "{grouped_id}");
+    assert!(
+        canonical_id.contains("unresolved=canonical"),
+        "{canonical_id}"
+    );
+    for evidence in [grouped_evidence, canonical_evidence] {
+        assert!(evidence.contains("layout=not_applicable"), "{evidence}");
+        assert!(!evidence.contains("layout=A="), "{evidence}");
+    }
+    assert!(base_evidence.contains("layout=A="), "{base_evidence}");
+
+    let (x_id, _) = selected_cell(
+        "pbc_r_ri_gw_corpus/sigma.green",
+        "layout=a=nlmX;b=m;c=ln",
+        Some("scale=0.25"),
+    );
+    let (y_id, _) = selected_cell(
+        "pbc_r_ri_gw_corpus/sigma.green",
+        "layout=a=nlmY;b=m;c=ln",
+        Some("scale=0.25"),
+    );
+    assert_ne!(x_id, y_id, "distinct invalid declarations remain distinct");
+}
+
+#[test]
+fn legacy_and_new_scale_controls_have_distinct_policy_identities() {
+    let manifest = SeedManifest::corpus();
+    let family = "pbc_r_ri_gdf_hf_corpus/coulomb.matrix";
+    let id_of = |legacy: bool| {
+        let args = if legacy {
+            vec!["--l2".to_string(), "0.5".to_string()]
+        } else {
+            vec!["--control".to_string(), "scale=0.5".to_string()]
+        };
+        let mut args = args;
+        args.extend(["--family".to_string(), family.to_string()]);
+        let opts = crate::l1::standard_options(&args, 1);
+        with_exec(|exec| super::Selection::new(manifest, &opts, exec, false).calls[0].id())
+    };
+    let legacy = id_of(true);
+    let new = id_of(false);
+    assert_ne!(legacy, new, "legacy and realized-cap diagnostics differ");
+    assert!(legacy.contains("policy=legacy-reference"), "{legacy}");
+    assert!(new.contains("policy=realized"), "{new}");
 }

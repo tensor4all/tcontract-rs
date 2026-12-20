@@ -124,10 +124,12 @@ exactly-real scope runs end to end in `f64`.
 ## L2 evidence and candidate conditions
 
 Every diagnostic gets a distinct `@l2=control:target` cell id and the
-`zqcbench-l2` regime. Layout ids carry the resolved full A/B/C tag and fixed base;
-dtype ids also carry their base. Explicit orders never collapse to the word
-`explicit`, and any unknown label is rejected. Footprint targets use the selected
-storage width throughout solving, cap and evidence. The existing 33 campaign CSV columns keep their order.
+`zqcbench-l2` regime. Every id also carries its base and reference/realized policy.
+Layout ids carry either the resolved full A/B/C tag or the explicit unresolved
+request; failed layouts report `not_applicable`, never a borrowed base tag.
+Explicit orders retain their declaration, and any unknown label is rejected.
+Footprint targets use the selected storage width throughout solving, cap and
+evidence. The existing 33 campaign CSV columns keep their order.
 Versioned `l2_evidence=1` data in notes records the control, target/base,
 requested/realized extents and differences, MAC, actual-dtype bytes, footprint,
 peak, intensity, full A/B/C layout, value source, reference tier/blocker, cap and

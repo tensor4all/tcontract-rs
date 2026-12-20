@@ -135,7 +135,9 @@ impl LayoutRequest {
             LayoutRequest::Interleaved => "interleaved".to_string(),
             LayoutRequest::Grouped(index) => format!("grouped:{index}"),
             LayoutRequest::Canonical => "canonical".to_string(),
-            LayoutRequest::Explicit { .. } => "explicit".to_string(),
+            LayoutRequest::Explicit { a, b, c } => {
+                format!("explicit:a={a};b={b};c={c}")
+            }
         }
     }
 
@@ -386,19 +388,42 @@ impl Control {
         }
     }
 
-    pub fn id(&self, order: &LayoutOrder, case: &Case) -> String {
-        match self.kind {
-            ControlKind::Layout => format!(
-                "l2=layout:{};base={}",
-                order.tag(case),
-                self.base_evidence()
-            ),
-            ControlKind::DType => format!(
-                "l2=dtype:{};base={}",
-                self.dtype_name().unwrap_or(""),
-                self.base_evidence()
-            ),
-            _ => format!("l2={}:{}", self.kind.name(), self.target()),
+    /// A diagnostic's complete identity: primary target, fixed base, cap/tier
+    /// policy, and the actual or explicitly unresolved layout.
+    pub fn id(&self, order: Option<&LayoutOrder>, case: &Case) -> String {
+        let policy = if self.legacy {
+            "legacy-reference"
+        } else {
+            "realized"
+        };
+        let mut id = format!(
+            "l2={}:{};base={};policy={policy}",
+            self.kind.name(),
+            self.target(),
+            self.base_evidence()
+        );
+        match (self.kind, order) {
+            (ControlKind::Layout, Some(order)) => {
+                id.push_str(&format!(";resolved={}", order.tag(case)));
+            }
+            (ControlKind::Layout, None) => {
+                id.push_str(&format!(";unresolved={}", self.layout.name()));
+            }
+            (_, Some(order)) => id.push_str(&format!(";layout={}", order.tag(case))),
+            (_, None) => id.push_str(";layout=unavailable"),
+        }
+        id
+    }
+
+    /// The actual layout tag, or the reason no layout was resolved. Shared by
+    /// cell declaration and evidence so a blocked layout cannot borrow the base.
+    pub fn layout_evidence(&self, order: Option<&LayoutOrder>, case: &Case) -> String {
+        match order {
+            Some(order) => order.tag(case),
+            None if self.kind == ControlKind::Layout => {
+                format!("not_applicable:{}", self.layout.name())
+            }
+            None => "unavailable".to_string(),
         }
     }
 

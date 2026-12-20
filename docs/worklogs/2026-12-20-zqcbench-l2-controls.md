@@ -113,3 +113,28 @@ targets with zero failures and one pre-existing ignored test. The release seed
 suite passed all 92 tests with the fresh reference vectors and Rule 2A fixture.
 The review's verdict remains a record of its original head; the corrected head
 needs fresh adversarial review.
+
+
+## Follow-up identity review
+
+The review of `e438794629fa4e4c7b618f3b6e6cc9c6b42f07ca` found two residual
+identity defects: unresolved layouts borrowed the base tag, and legacy/new scale
+shared an ID despite different layout and cap/tier policy. Both were reproduced.
+
+The correction is one identity model rather than additional per-control patches:
+every ID carries primary target, fixed base, reference/realized policy, and either
+an actual layout tag or an explicit unresolved declaration. `Selected.layout` is
+optional and is set only after successful resolution; failed layouts report
+`not_applicable` without borrowing the base. Cell declaration and row evidence use
+one shared layout-evidence helper. Explicit declarations retain their A/B/C text,
+so distinct invalid requests also remain distinct.
+
+Focused unresolved-layout and legacy/new-scale tests failed before the correction
+and pass after it. Post-fix verification passed formatting and clippy with and
+without TBLIS, 220 complete bench-package tests, 61 zqcbench tests without TBLIS
+and 62 with it, the focused testkit test, and 1177 workspace tests across 108
+targets with zero failures and one pre-existing ignored test. The release seed
+suite again passed all 92 tests with the fresh reference vectors and Rule 2A
+fixture. CLI repros confirmed distinct unresolved/base IDs, distinct legacy/new
+policy IDs, and a normal plan+TBLIS canonical-layout comparison with zero residual.
+Fresh review is required for the corrected head; no earlier verdict is reused.

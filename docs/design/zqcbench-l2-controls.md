@@ -118,8 +118,9 @@ scientific verdicts belong to plan 3.2 and, once selected scientifically, to a
 reviewed corpus change rather than runtime JSON.
 
 The existing 33-column campaign CSV remains byte-compatible for L1. Diagnostic
-cell identity carries the control and target; layout also carries the resolved
-full tag and fixed base, and dtype carries its base. The existing `notes`/`note` fields
+cell identity carries control, target, fixed base and legacy-reference/realized
+policy. It also carries the actual layout, or the explicit unresolved declaration;
+a failed layout never borrows the base tag. The existing `notes`/`note` fields
 carry versioned `l2_evidence=1` key/value data: control, target, base control,
 requested and realized extents, MAC, operand bytes, footprint, peak, intensity,
 layout, dtype, value source, route and route-change status, reference tier/blocker,

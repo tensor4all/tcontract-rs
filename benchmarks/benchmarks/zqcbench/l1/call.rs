@@ -300,7 +300,7 @@ pub fn seeded<T: SeedElem>(
             if let Some((control, _)) = diagnostic {
                 return Err(format!(
                     "{name}: a realized Rule 2A call has the route's reference shape; {} is not applicable",
-                    control.id(order, &plan_case(plan))
+                    control.id(Some(order), &plan_case(plan))
                 ));
             }
             let operands = realize::operands::<T>(realized, metadata, manifest, base_seed, exec)
@@ -608,16 +608,19 @@ pub(super) fn declared(row: &Row) -> crate::corpus::Declared {
 }
 
 /// A diagnostic cell, distinct from the published L1 cell even at reference
-/// extents. Its layout field always carries the complete absolute order.
+/// extents. Only a resolved order contributes an actual layout tag.
 pub(super) fn declared_control(
     row: &Row,
     control: &super::control::Control,
-    order: &crate::layout::LayoutOrder,
+    order: Option<&crate::layout::LayoutOrder>,
 ) -> crate::corpus::Declared {
     let case = row_case(row);
-    let tag = order.tag(&case);
+    let tag = control.layout_evidence(order, &case);
     let control_id = control.id(order, &case);
-    let mut declared = crate::corpus::Declared::new(case, order.clone()).identified(format!(
+    // INVARIANT: an unresolved diagnostic is blocked and never reaches an engine;
+    // this placeholder exists only because DeclaredCase carries a required order.
+    let order = order.cloned().unwrap_or_else(|| base_order(&case));
+    let mut declared = crate::corpus::Declared::new(case, order).identified(format!(
         "{}@{}",
         row.name(),
         control_id

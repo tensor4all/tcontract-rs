@@ -320,7 +320,8 @@ pub(super) struct Selected<'a> {
     pub plan: Option<SitePlan>,
     /// The reference plan is retained even when the diagnostic plan is smaller.
     pub reference_plan: Option<SitePlan>,
-    pub layout: LayoutOrder,
+    /// `None` means the diagnostic has no resolved layout; never borrow the base tag.
+    pub layout: Option<LayoutOrder>,
     pub reference_blocker: Option<Blocker>,
     /// What actually blocks this selected cell. A new control may clear only a
     /// tier/cap reference blocker, never a plan-only or no-plan condition.
@@ -354,7 +355,7 @@ impl<'a> Selected<'a> {
             solution: None,
             plan: reference_plan.clone(),
             reference_plan,
-            layout,
+            layout: Some(layout),
             reference_blocker: reference_blocker.clone(),
             blocker: reference_blocker,
             dtype,
@@ -367,6 +368,7 @@ impl<'a> Selected<'a> {
 
     fn apply_control(&mut self, manifest: &SeedManifest, opts: &SeedOptions, control: Control) {
         self.control = Some(control.clone());
+        self.layout = None;
         if self.row.is_plan_only() {
             return;
         }
@@ -419,7 +421,7 @@ impl<'a> Selected<'a> {
             return;
         };
         match control.layout.resolve(&call::plan_case(&plan)) {
-            Ok(order) => self.layout = order,
+            Ok(order) => self.layout = Some(order),
             Err(error) => {
                 self.control_error(error);
                 return;
@@ -486,7 +488,7 @@ impl<'a> Selected<'a> {
             Some(control) => format!(
                 "{}@{}",
                 self.row.name(),
-                control.id(&self.layout, &call::row_case(self.row))
+                control.id(self.layout.as_ref(), &call::row_case(self.row))
             ),
             None => self.row.name().to_string(),
         }
@@ -504,6 +506,8 @@ impl<'a> Selected<'a> {
             .reference_blocker
             .as_ref()
             .map_or_else(|| "none".to_string(), |blocker| blocker.detail());
+        let layout_evidence =
+            control.layout_evidence(self.layout.as_ref(), &call::row_case(self.row));
         let mut fields = vec![
             "l2_evidence=1".to_string(),
             format!("control={}", control.kind.name()),
@@ -521,7 +525,7 @@ impl<'a> Selected<'a> {
                 }
             ),
             format!("max_gib={}", opts.max_gib),
-            format!("layout={}", self.layout.tag(&call::row_case(self.row))),
+            format!("layout={layout_evidence}"),
             format!("dtype={}", self.dtype.unwrap_or("unavailable")),
             format!("value_source={}", self.source.name()),
         ];
@@ -593,7 +597,7 @@ impl<'a> Selected<'a> {
 
     fn declared(&self) -> crate::corpus::Declared {
         match &self.control {
-            Some(control) => call::declared_control(self.row, control, &self.layout),
+            Some(control) => call::declared_control(self.row, control, self.layout.as_ref()),
             None => call::declared(self.row),
         }
     }
@@ -1142,10 +1146,15 @@ fn run_call<T>(
     T: BenchElem + SeedElem,
 {
     let name = name.to_string();
-    let diagnostic = selected
-        .control
-        .as_ref()
-        .map(|control| (control, &selected.layout));
+    let diagnostic = selected.control.as_ref().map(|control| {
+        (
+            control,
+            selected
+                .layout
+                .as_ref()
+                .expect("a runnable control has a resolved layout"),
+        )
+    });
     let made = call::seeded(
         manifest,
         selected.base_seed,
@@ -1166,7 +1175,10 @@ fn run_call<T>(
                 .plan
                 .as_ref()
                 .expect("a runnable control has a plan"),
-            &selected.layout,
+            selected
+                .layout
+                .as_ref()
+                .expect("a runnable control has a resolved layout"),
             call.conj_a,
             call.conj_b,
         );
@@ -1181,27 +1193,28 @@ fn run_call<T>(
     // Every non-base layout is checked against the same logical tensor in
     // zqcbench's row-major store, with the transformed extents held fixed.
     let base_layout = base_order(&call::row_case(selected.row));
-    let row_major: Option<Measured<T>> = if diagnostic.is_some() && selected.layout != base_layout {
-        let control = selected
-            .control
-            .as_ref()
-            .expect("a layout comparison has its diagnostic");
-        let made = call::seeded(
-            manifest,
-            selected.base_seed,
-            selected.spec(metadata, &name),
-            exec,
-            Some((control, &base_layout)),
-        )
-        .and_then(|plain| plain.with_rounding_bound(exec));
-        let Some(plain) = kept(outcome, &name, made) else {
-            return;
+    let row_major: Option<Measured<T>> =
+        if diagnostic.is_some() && selected.layout.as_ref() != Some(&base_layout) {
+            let control = selected
+                .control
+                .as_ref()
+                .expect("a layout comparison has its diagnostic");
+            let made = call::seeded(
+                manifest,
+                selected.base_seed,
+                selected.spec(metadata, &name),
+                exec,
+                Some((control, &base_layout)),
+            )
+            .and_then(|plain| plain.with_rounding_bound(exec));
+            let Some(plain) = kept(outcome, &name, made) else {
+                return;
+            };
+            let plain: Call<T> = plain;
+            Some(measure(&plain, bench, exec))
+        } else {
+            None
         };
-        let plain: Call<T> = plain;
-        Some(measure(&plain, bench, exec))
-    } else {
-        None
-    };
     let dtype = if T::NAME == "f64" { "f64" } else { "c64" };
     // The manifest's own sides: at the reference extents they are what its
     // `gemm` says, and scaled with the extents otherwise.
@@ -1327,7 +1340,10 @@ fn run_call<T>(
                     base_output,
                     allowance,
                     selected.plan.as_ref().expect("a running call has a plan"),
-                    &selected.layout,
+                    selected
+                        .layout
+                        .as_ref()
+                        .expect("a running comparison has a resolved layout"),
                     &base_layout,
                 )
             });
