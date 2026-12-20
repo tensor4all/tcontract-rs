@@ -228,8 +228,29 @@ fn scale_solution(
         realized.push((label, rounded_extent(reference.name, label, ideal)?));
         requested.push((label, ideal));
     }
-    solution(reference, target, realized, requested, |_| {
-        Ok(Difference::Scale)
+    let by_reference: BTreeMap<u64, u64> = reference
+        .labels
+        .iter()
+        .map(|&(_, extent)| extent)
+        .zip(realized.iter().map(|&(_, extent)| extent))
+        .collect();
+    // INVARIANT: by_reference contains every reference label extent, and one
+    // uniform factor gives the same rounded value wherever that extent occurs.
+    let plan = reference
+        .with_extents(|extent| {
+            *by_reference
+                .get(&extent)
+                .expect("every reference label extent was scaled above")
+        })
+        .map_err(|problems| SolveError::Plan {
+            case: reference.name,
+            reason: problems.join("; "),
+        })?;
+    Ok(Solution {
+        target,
+        plan,
+        requested_extents: requested,
+        difference: Difference::Scale,
     })
 }
 

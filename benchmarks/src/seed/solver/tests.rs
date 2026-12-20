@@ -258,7 +258,7 @@ fn route_specific_operand_order_is_not_reinterpreted() {
         &plan,
         &dense_domains(),
         &POLICY,
-        ExtentTarget::Scale(2.0),
+        ExtentTarget::Work(96),
     )
     .expect_err("the plan does not carry the realized read labels");
     assert!(matches!(error, SolveError::NotApplicable { .. }));
