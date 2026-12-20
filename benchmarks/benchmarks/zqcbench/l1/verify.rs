@@ -3,9 +3,9 @@
 //!
 //! An engine's output is compared three ways, each where it exists: against
 //! the first engine's output of the same call, against the same engine run
-//! on the conjugate written out (a row that reads B conjugated), and against
-//! the same engine run on B stored row-major (a call that stores it
-//! reversed).  Every call runs on the operands the seed generator makes; the
+//! with either declared conjugate view written out, and against the same logical
+//! tensor in zqcbench's row-major store for every non-base diagnostic layout.
+//! Every call runs on the operands the seed generator makes; the
 //! outputs the application recorded are evidence the corpus keeps, and this
 //! command does not load them.
 //!
@@ -993,7 +993,7 @@ struct Outcome {
     disagreements: Vec<String>,
     /// Comparisons that held only to the contraction's rounding allowance.
     bounded: Vec<String>,
-    /// Engines that did not take the conjugate view of B.
+    /// Engines that did not take a declared conjugate view of A or B.
     no_conj_view: Vec<String>,
     not_run: usize,
     not_run_calls: Vec<String>,

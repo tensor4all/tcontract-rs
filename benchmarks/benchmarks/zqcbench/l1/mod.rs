@@ -17,10 +17,11 @@
 //! - `seed-gen`: one tensor at caller extents, with its throughput and peak
 //!   memory.
 //!
-//! Nothing here shrinks a row to make it runnable. A tier-2 row is listed
-//! with its footprint and not run; a row whose tensors do not fit its
-//! equation at the reference extents is listed with that reason and not
-//! generated with any extents.
+//! A tier-2 reference shape is listed and never generated or run. Only an
+//! explicit new `--control` may solve and run a smaller diagnostic of an ordinary
+//! tier-2 row; plan-only rows never run. A row whose tensors do not fit its
+//! equation at the reference extents is listed with that reason and not generated
+//! with any extents.
 
 pub mod call;
 pub mod conditions;
@@ -500,7 +501,10 @@ pub fn usage() -> String {
          \x20 --base-seed <n>     the manifest's default when omitted\n\
          \x20 --call <name=k,...> the k-points of a realized call's metadata;\n\
          \x20                       a name not given is the Gamma point (default)\n\
-         \x20 --l2 <factor>       every extent scaled: the L2 path's shapes\n\
+         \x20 --l2 <factor>       legacy scale + reversed B; reference tier/cap policy\n\
+         \x20 --control <target>  scale=F, work=N, footprint=N, aspect=R,\n\
+         \x20                       layout=ORDER or dtype=c64|f64; realized cap\n\
+         \x20 --base <target>     fixed extent base for a layout/dtype control\n\
          \x20 --tensor <id>       (seed-gen) a tensor of the manifest\n\
          \x20 --extents <list>    (seed-gen) caller extents; the reference ones by default\n\
          \x20 --layout <list>     (seed-gen) the axes slowest first in memory\n\

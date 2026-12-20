@@ -1,0 +1,70 @@
+# ZQCBench L2 diagnostic controls
+
+## Decision and scope
+
+This change builds on the merged canonical seed corpus at PR #263. It does not
+change the seed generator, static corpus, Rule 2A, campaign declaration or prior
+results. The implementation design is in
+[`docs/design/zqcbench-l2-controls.md`](../design/zqcbench-l2-controls.md).
+
+L1 and L2 use the same deterministic generator. The plan's real-versus-random
+reference-timing condition is therefore superseded; no anchor-operand loader or
+random-timing control is restored. FTZ/DAZ and MXCSR controls are also excluded:
+the generator's 2^-511 floor keeps generated components and products of generated
+moduli out of the denormal range on normal benchmark rows.
+
+## Mechanism
+
+- `seed::solver` has one extent-target model and one reference-`SitePlan`
+  transformation boundary. Scale retains the old rounding/minimum-one behavior and
+  uses the existing order-independent `with_extents`; work/footprint share a
+  deterministic uniform integer search; aspect uses explicit `Row.labels` domains
+  at equal reference work. Solutions retain continuous requested extents, integer
+  realized extents and signed target differences. Errors are typed.
+- The old `--l2 FACTOR` is a compatibility frontend with reversed B and reference
+  tier/cap blocking. New controls use actual-dtype, realized-footprint caps.
+- Reference and realized plans/blockers are separate. A new explicit control can
+  run an ordinary tier-2 row only at extents different from the reference and below
+  the realized cap. Plan-only and realized Rule 2A rows do not acquire an L2
+  execution path. The registry remains a reference-shape report.
+- The zqcbench adapter reuses `CaseAxes`, `LayoutOrder`, permutation validation,
+  tags and the tcbench role taxonomy. It translates fastest-first orders to the
+  generator's slowest-first requests and applies one permutation to labels,
+  extents and strides of A, B and C. Aliases with identical tensor id/extents/
+  layout share one array; different stored layouts retain the same logical seed
+  values. Conjugate views are unchanged.
+- Layout generation and route comparison are outside timing. Cross-engine checks
+  within one layout compare stored outputs directly; cross-layout checks compare
+  canonical logical C order, including the rounding allowance.
+- Dtype conditions apply only to exactly-real rows. Promoted c64 preserves the f64
+  real values with zero imaginary parts; complex demotion and mixed-row promotion
+  are not applicable. Threads remain the existing explicit host `--threads`.
+
+Diagnostic IDs contain `@l2=…` and use the `zqcbench-l2` regime. The standard 33
+CSV columns are unchanged. Versioned evidence lives in the existing notes fields,
+including successful census cells, so a diagnostic cannot silently occupy an L1
+published cell.
+
+## Candidate conditions
+
+`zqcbench-l2-conditions/1` is a typed candidate fixture, not a final scientific
+probe set. It proposes minimum/moderate work and footprint points for
+`pbc_r_ri_gdf_hf_corpus/coulomb.matrix`, aspect ratios 1, 13.5 and 27 for
+`pbc_r_ri_gdf_hf_corpus/exchange.matrix` (reference 54/4, `naux=fixed`), generic
+and explicit layouts for those rows, the f64/promoted-c64 pair for
+`complex_ri_ghf_gks_corpus/coulomb.metric`, and a candidate thread ladder 1/4/8.
+These choices exercise mechanisms and representative structure only. No measured
+superiority, final plan 3.2 membership or scientific verdict is claimed.
+
+## Verification status and remaining constraint
+
+The required local scratch gate named by this worktree's `AGENTS.md` is absent on
+this machine (including its documented `/home/smalloperator/...` path), and no
+copy was found in the existing checkouts or git history. No direct-cargo or
+alternative parallel gate was substituted. Consequently the new tests and runtime
+controls have not been compiled or executed here, no red/green observation is
+claimed, and no benchmark was run. Static scope, compatibility and error-path
+review is not a substitute for the required quick/affected/final gate.
+
+No campaign repository, campaign pin, historical worklog, historical result,
+Topic 3 document or scientific corpus checkout was modified.
