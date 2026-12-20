@@ -619,3 +619,55 @@ fn unsupported_routes_and_configs_reject_before_any_write() {
     assert!(res.is_err());
     assert_eq!(d, [sentinel; 4]);
 }
+
+#[test]
+fn rank_k_rejects_double_double_after_dtype_and_config_checks() {
+    let rk = |dtype| {
+        RankKProblem::new(
+            dtype,
+            LayoutSpec::new(&[2, 2], &[1, 2], 0).unwrap(),
+            RankKOp::NoTrans,
+            LayoutSpec::new(&[2, 2], &[1, 2], 0).unwrap(),
+            RankK {
+                triangle: Triangle::Lower,
+                hermitian: false,
+            },
+        )
+        .unwrap()
+    };
+    let rk_f64 = rk(DType::F64);
+    let rk_f64x2 = rk(DType::F64x2);
+    let bad_config = PlanConfig {
+        blocking: BlockingOverride {
+            mc: Some(32),
+            mc_pct: Some(50),
+            ..Default::default()
+        },
+        ..PlanConfig::default()
+    };
+
+    assert!(matches!(
+        Plan::<Dd>::new_rank_k(&rk_f64, &PlanConfig::default()),
+        Err(Error::Config(ConfigError::DtypeMismatch {
+            plan: "f64x2",
+            problem: "f64"
+        }))
+    ));
+    assert!(matches!(
+        Plan::<Dd>::new_rank_k(&rk_f64, &bad_config),
+        Err(Error::Config(ConfigError::DtypeMismatch {
+            plan: "f64x2",
+            problem: "f64"
+        }))
+    ));
+    assert!(matches!(
+        Plan::<Dd>::new_rank_k(&rk_f64x2, &bad_config),
+        Err(Error::Config(ConfigError::BlockingExclusive { dim: "mc" }))
+    ));
+    assert!(matches!(
+        Plan::<Dd>::new_rank_k(&rk_f64x2, &PlanConfig::default()),
+        Err(Error::Unsupported(Unsupported::Reason(_)))
+    ));
+
+    assert!(Plan::<f64>::new_rank_k(&rk_f64, &PlanConfig::default()).is_ok());
+}

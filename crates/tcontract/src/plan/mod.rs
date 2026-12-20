@@ -274,8 +274,10 @@ impl<T: Scalar> Plan<T> {
     /// # Errors
     ///
     /// [`ConfigError::DtypeMismatch`] when `T` is not the problem's dtype, any
-    /// [`PlanConfig::validate`] error, and the packed plan's errors for a
-    /// configuration that requires the packed driver.
+    /// [`PlanConfig::validate`] error, [`Unsupported::Reason`] when `T` is a
+    /// packed-only scalar such as `DoubleDouble` (checked after the dtype and
+    /// configuration checks), and the packed plan's errors for a configuration
+    /// that requires the packed driver.
     ///
     /// # Examples
     ///
@@ -296,11 +298,6 @@ impl<T: Scalar> Plan<T> {
     /// # Ok::<(), tcontract::Error>(())
     /// ```
     pub fn new_rank_k(problem: &RankKProblem, config: &PlanConfig) -> Result<Self> {
-        if T::PACKED_ONLY {
-            return Err(
-                Unsupported::Reason("double-double rank-k updates are not supported").into(),
-            );
-        }
         if problem.dtype() != T::STORAGE {
             return Err(ConfigError::DtypeMismatch {
                 plan: T::STORAGE.name(),
@@ -309,6 +306,11 @@ impl<T: Scalar> Plan<T> {
             .into());
         }
         config.validate()?;
+        if T::PACKED_ONLY {
+            return Err(
+                Unsupported::Reason("double-double rank-k updates are not supported").into(),
+            );
+        }
         // The packed family when the configuration asks for the packed driver, or
         // when the update is large enough for packing to pay; the reference
         // kernel otherwise (see `RankKPlan::PACKED_MIN_MACS`).
