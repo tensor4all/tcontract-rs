@@ -128,7 +128,9 @@ Every diagnostic gets a distinct `@l2=control:target` cell id and the
 Layout ids carry either the resolved full A/B/C tag or the explicit unresolved
 request; failed layouts report `not_applicable`, never a borrowed base tag.
 Explicit orders retain their declaration, and any unknown label is rejected.
-Footprint targets use the selected storage width throughout solving, cap and
+Layout resolution precedes unrelated plan/tier/base blockers; `not_applicable` is
+reserved for resolution failures. A rejected dtype condition retains the intrinsic
+dtype and its real byte costs. Footprint targets use the selected storage width throughout solving, cap and
 evidence. The existing 33 campaign CSV columns keep their order.
 Versioned `l2_evidence=1` data in notes records the control, target/base,
 requested/realized extents and differences, MAC, actual-dtype bytes, footprint,

@@ -284,3 +284,25 @@ fn footprint_search_and_difference_use_the_selected_storage_width() {
     assert_eq!(solved.difference, Difference::Footprint(0));
     assert_eq!(solved.intensity(), 12.0 / 152.0);
 }
+
+#[test]
+fn an_overflowing_initial_work_seed_still_searches_for_a_realizable_point() {
+    let plan = plan_of(
+        "i,i->",
+        &[('i', 1)],
+        [operand("a", None, &[1]), operand("b", None, &[1]), None],
+    );
+    let solved = solve(
+        &plan,
+        &domains(&[('i', "o")]),
+        &POLICY,
+        16,
+        ExtentTarget::Work(u64::MAX),
+    )
+    .expect("the search can step below an overflowing initial seed");
+    assert!(solved.plan.labels[0].1 > 1);
+    assert_eq!(
+        solved.difference,
+        Difference::Work(i128::from(solved.plan.numbers.macs) - i128::from(u64::MAX))
+    );
+}

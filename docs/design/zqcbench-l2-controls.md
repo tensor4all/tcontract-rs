@@ -79,7 +79,9 @@ request, then builds matching labels, extents and strides for plan and TBLIS.
 
 Reverse, interleaved and explicit `a=…;b=…;c=…` orders apply generally.
 Grouped/canonical return not-applicable with the taxonomy reason when a case has
-batch, outer-product or other unclassifiable axes. Rank zero/one retain valid
+batch, outer-product or other unclassifiable axes. Layout resolution depends only
+on the equation and runs before plan, tier or base gates, so an unrelated blocker
+does not turn an applicable layout into `not_applicable`. Rank zero/one retain valid
 identity permutations. Output C uses the same mechanism as A and B.
 
 Generation is materialization and stays outside timing. Requests sharing tensor

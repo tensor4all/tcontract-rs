@@ -138,3 +138,29 @@ suite again passed all 92 tests with the fresh reference vectors and Rule 2A
 fixture. CLI repros confirmed distinct unresolved/base IDs, distinct legacy/new
 policy IDs, and a normal plan+TBLIS canonical-layout comparison with zero residual.
 Fresh review is required for the corrected head; no earlier verdict is reused.
+
+
+## Final evidence review and coder audit
+
+The review of `ff09a52cf1465a49e9e6d1381ed4c063c8491a0c` identified two evidence
+errors. A rejected dtype control now preserves the intrinsic dtype and real byte
+costs by assigning the requested dtype only after applicability succeeds. Layout
+resolution now runs from the row equation before plan, tier, realized or base
+gates, so an applicable reverse layout keeps its true tag even when another gate
+fails; `not_applicable` remains specific to resolution failure.
+
+A read-only coder audit of the integrated diff found no blocking issue. Its two
+informational robustness notes were also resolved with focused red/green tests:
+an overflowing initial work seed now enters the existing monotone bisection rather
+than returning before the search, and a layout-resolution error clears the realized
+plan so blocked evidence cannot present reference MAC/bytes as realized values.
+The resumed coder review found no new findings or state inconsistency.
+
+Final verification passed formatting and clippy with and without TBLIS, 222 complete
+bench-package tests, 62 zqcbench tests without TBLIS and 63 with it, the focused
+testkit test, and 1179 workspace tests across 108 targets with zero failures and
+one pre-existing ignored test. The release seed suite passed all 93 tests with the
+fresh reference vectors and pinned Rule 2A record. Direct CLI probes confirmed the
+intrinsic c64 dtype/footprint on rejected dtype=f64, resolved reverse tags on an
+unsolvable base and a plan-only row, and zero-residual plan/TBLIS canonical layout.
+No performance benchmark or scientific conclusion is added.

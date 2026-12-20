@@ -549,8 +549,10 @@ fn uniform_solution(
     let initial = (requested_target as f64 / reference_metric as f64)
         .powf(1.0 / scalable as f64)
         .max(f64::MIN_POSITIVE);
-    if consider(&mut best, evaluate(initial)?, requested_target, target) {
-        return Ok(best);
+    if let Ok(candidate) = evaluate(initial) {
+        if consider(&mut best, candidate, requested_target, target) {
+            return Ok(best);
+        }
     }
 
     let mut low = 0.0;

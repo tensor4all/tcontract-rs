@@ -1050,10 +1050,16 @@ fn dtype_condition_promotes_only_an_exactly_real_row() {
         );
         with_exec(|exec| {
             let selection = super::Selection::new(manifest, &opts, exec, false);
+            let selected = &selection.calls[0];
             assert!(matches!(
-                selection.calls[0].blocker.as_ref(),
+                selected.blocker.as_ref(),
                 Some(super::Blocker::Control(_))
             ));
+            assert_eq!(selected.dtype, Some("c64"), "keep the intrinsic dtype");
+            let evidence = selected.evidence(&opts);
+            assert!(evidence.contains("dtype=c64"), "{evidence}");
+            assert!(evidence.contains("footprint=245601600"), "{evidence}");
+            assert!(!evidence.contains("footprint=122800800"), "{evidence}");
         });
     }
 }
@@ -1242,6 +1248,11 @@ fn unresolved_layouts_have_distinct_ids_and_no_false_layout_evidence() {
     for evidence in [grouped_evidence, canonical_evidence] {
         assert!(evidence.contains("layout=not_applicable"), "{evidence}");
         assert!(!evidence.contains("layout=A="), "{evidence}");
+        assert!(
+            evidence.contains("realized_extents=unavailable"),
+            "{evidence}"
+        );
+        assert!(!evidence.contains("mac="), "{evidence}");
     }
     assert!(base_evidence.contains("layout=A="), "{base_evidence}");
 
@@ -1278,4 +1289,44 @@ fn legacy_and_new_scale_controls_have_distinct_policy_identities() {
     assert_ne!(legacy, new, "legacy and realized-cap diagnostics differ");
     assert!(legacy.contains("policy=legacy-reference"), "{legacy}");
     assert!(new.contains("policy=realized"), "{new}");
+}
+
+#[test]
+fn layout_resolution_precedes_unrelated_control_blockers() {
+    let (id, evidence) = selected_cell(
+        "pbc_r_ri_gdf_hf_corpus/coulomb.matrix",
+        "layout=reverse",
+        Some("footprint=1"),
+    );
+    assert!(id.contains("resolved=A=P;B=rPuv;C=ruv"), "{id}");
+    assert!(evidence.contains("layout=A=P;B=rPuv;C=ruv"), "{evidence}");
+    assert!(!evidence.contains("layout=not_applicable"), "{evidence}");
+
+    let manifest = SeedManifest::corpus();
+    let opts = crate::l1::standard_options(
+        &[
+            "--family".to_string(),
+            "pbc_rccsd_corpus/t2.vvvv".to_string(),
+            "--tiers".to_string(),
+            "2".to_string(),
+            "--control".to_string(),
+            "layout=reverse".to_string(),
+        ],
+        1,
+    );
+    with_exec(|exec| {
+        let selection = super::Selection::new(manifest, &opts, exec, false);
+        let selected = &selection.calls[0];
+        assert!(selected.layout.is_some());
+        assert!(matches!(
+            selected.blocker.as_ref(),
+            Some(super::Blocker::PlanOnly { .. })
+        ));
+        let evidence = selected.evidence(&opts);
+        assert!(
+            evidence.contains("layout=A=rsabcd;B=tsijcd;C=trijab"),
+            "{evidence}"
+        );
+        assert!(!evidence.contains("layout=not_applicable"), "{evidence}");
+    });
 }

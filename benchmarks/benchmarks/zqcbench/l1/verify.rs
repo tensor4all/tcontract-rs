@@ -305,9 +305,8 @@ pub(super) fn plan_and_blocker(
 }
 
 /// One selected call, prepared once for `run` and for `verify`.  No metadata
-/// and no name: `call()` makes them at the point the loop reaches them, so a
-/// bad `--call` is refused at the same place as today (run: before the
-/// blocker; verify: only after the dtype filter).
+/// and no name: `call()` makes them when the loop reaches the selected row,
+/// before its blocker or engine execution.
 #[derive(Clone)]
 pub(super) struct Selected<'a> {
     pub row: &'a Row,
@@ -369,6 +368,17 @@ impl<'a> Selected<'a> {
     fn apply_control(&mut self, manifest: &SeedManifest, opts: &SeedOptions, control: Control) {
         self.control = Some(control.clone());
         self.layout = None;
+        // Layout resolution depends on the equation alone. Do it before plan,
+        // tier or base gates so `not_applicable` means resolution itself failed.
+        match control.layout.resolve(&call::row_case(self.row)) {
+            Ok(order) => self.layout = Some(order),
+            Err(error) => {
+                self.plan = None;
+                self.solution = None;
+                self.control_error(error);
+                return;
+            }
+        }
         if self.row.is_plan_only() {
             return;
         }
@@ -386,7 +396,6 @@ impl<'a> Selected<'a> {
         // caps and evidence all use the same selected width.
         let intrinsic_real = call::all_real(manifest, &reference);
         let intrinsic = if intrinsic_real { "f64" } else { "c64" };
-        self.dtype = Some(control.dtype_name().unwrap_or(intrinsic));
         if control.kind == ControlKind::DType && !intrinsic_real {
             self.control_error(format!(
                 "{}: dtype condition requires exactly-real operands; complex values are never demoted and mixed rows are not promoted",
@@ -394,6 +403,7 @@ impl<'a> Selected<'a> {
             ));
             return;
         }
+        self.dtype = Some(control.dtype_name().unwrap_or(intrinsic));
         let element_bytes = if self.dtype == Some("f64") { 8 } else { 16 };
         if let Some(target) = control.extent_target() {
             match solver::solve(
@@ -420,13 +430,6 @@ impl<'a> Selected<'a> {
         let Some(plan) = self.plan.clone() else {
             return;
         };
-        match control.layout.resolve(&call::plan_case(&plan)) {
-            Ok(order) => self.layout = Some(order),
-            Err(error) => {
-                self.control_error(error);
-                return;
-            }
-        }
         if control.is_legacy() {
             self.blocker = self.reference_blocker.clone();
             return;
