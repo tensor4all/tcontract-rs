@@ -73,8 +73,15 @@ golden cases byte for byte at one and four threads. The Rule 2A tests used the
 record from the statically pinned corpus commit, with SHA-256 `48f52392…`, held in
 a separate temporary fixture directory. No existing corpus checkout was changed.
 
-NumPy is unavailable, so regeneration and external-oracle comparison of the
-reference-vector file were not verified here. The golden fixture remains accepted.
+The existing scientific Python environment (Python 3.12.3, NumPy 2.4.6) generated
+fresh vectors from a separate pinned corpus checkout. The file has SHA-256
+`91f39d130d447734c6a24b1dfa6b5cc0d910fd1a8f41f9827c063f7c7430e6e8` and covers
+363 windows over 121 tensors, 69 whole tensors and all 121 L2 tensors. The oracle
+check accepted 28 ranges, 13 scope tables and the package's mass/slope probes. The
+release seed suite passed 91 tests with the vector and Rule 2A inputs set; its log
+shows that the window, whole-tensor and L2 comparisons all ran. No existing corpus
+checkout was changed.
+
 No performance benchmark was run and no timing or scientific conclusion is made.
 
 No campaign repository, campaign pin, historical worklog, historical result,
