@@ -3,12 +3,15 @@
 
 use num_complex::Complex;
 use tcontract::api::Op;
+use tcontract_bench::seed::generator::{DType, SeedElem};
 use tcontract_bench::seed::manifest::{
     Equation, Gemm, LabelRole, Numbers, PlannedOperand, Role, SeedManifest, SitePlan, View,
 };
 use tcontract_exec::Exec;
 
-use super::{sized, Call, Source, L2, ROUNDING_FACTOR};
+use super::{sized, Call, Source, ROUNDING_FACTOR};
+use crate::control::{base_order, Control, LayoutRequest};
+use crate::layout::LayoutOrder;
 use crate::engines::problem_with;
 
 /// Runs `f` with an `Exec` of one thread.
@@ -22,10 +25,10 @@ fn sides(row: &tcontract_bench::seed::manifest::Row) -> Gemm {
 }
 
 /// The `Sized` of a plan at its own extents, as `seeded` builds it.
-fn sized_of(plan: &SitePlan, b_order: Option<&[usize]>) -> crate::corpus::Sized {
+fn sized_of(plan: &SitePlan, order: Option<&LayoutOrder>) -> crate::corpus::Sized {
     let extents = [Role::C, Role::A, Role::B].map(|role| plan.extents(role));
     let [c, a, b] = &extents;
-    sized(plan, [c, a, b], b_order)
+    sized(plan, [c, a, b], order).expect("a valid synthetic layout")
 }
 
 fn operand(tensor: &'static str, view: Option<View>, extents: &[u64]) -> Option<PlannedOperand> {
@@ -157,15 +160,15 @@ fn a_label_takes_the_extent_of_its_first_role_with_the_output_first() {
     );
     assert_eq!(sized.elems_a(), 27 * 168 * 4 * 58);
     assert_eq!(sized.elems_c(), 58 * 58);
-    // Row-major, in the order of the equation's labels: the last is contiguous.
-    assert_eq!(sized.la.strides(), &[168 * 4 * 58, 4 * 58, 58, 1]);
+    // Row-major in equation order, represented as reversed fastest-first labels.
+    assert_eq!(sized.la.strides(), &[1, 58, 4 * 58, 168 * 4 * 58]);
     assert_eq!(sized.lb.strides(), sized.la.strides());
-    assert_eq!(sized.lc.strides(), &[58, 1]);
+    assert_eq!(sized.lc.strides(), &[1, 58]);
     assert_eq!(
         sized.idx_a,
-        vec![b'r' as i64, b'P' as i64, b'i' as i64, b'u' as i64]
+        vec![b'u' as i64, b'i' as i64, b'P' as i64, b'r' as i64]
     );
-    assert_eq!(sized.idx_c, vec![b'u' as i64, b'v' as i64]);
+    assert_eq!(sized.idx_c, vec![b'v' as i64, b'u' as i64]);
 }
 
 #[test]
@@ -197,27 +200,17 @@ fn a_scalar_output_is_one_element_and_every_label_is_contracted() {
 
 #[test]
 fn a_reversed_b_has_its_first_axis_contiguous_and_leaves_a_alone() {
-    let order = L2::b_order(4);
-    assert_eq!(order, vec![3, 2, 1, 0]);
-    let plain = sized_of(&alias_plan(), None);
-    let reversed = sized_of(&alias_plan(), Some(&order));
+    let plan = alias_plan();
+    let case = super::plan_case(&plan);
+    let order = LayoutRequest::ReverseB.resolve(&case).expect("legacy reverse B");
+    assert_eq!(order.b, vec![0, 1, 2, 3]);
+    let plain = sized_of(&plan, None);
+    let reversed = sized_of(&plan, Some(&order));
     assert_eq!(reversed.la.strides(), plain.la.strides());
     assert_eq!(reversed.lb.strides(), &[1, 27, 27 * 168, 27 * 168 * 4]);
     assert_eq!(reversed.elems_b(), 27 * 168 * 4 * 58);
     assert_eq!(reversed.macs(), plain.macs());
     assert_eq!(reversed.gemm(), plain.gemm());
-}
-
-#[test]
-fn a_scaled_extent_is_rounded_and_keeps_at_least_one() {
-    let l2 = L2 {
-        factor: 0.5,
-        reverse_b: true,
-    };
-    assert_eq!(l2.of(27), 14);
-    assert_eq!(l2.of(58), 29);
-    assert_eq!(l2.of(3), 2);
-    assert_eq!(l2.of(1), 1);
 }
 
 #[test]
@@ -346,4 +339,146 @@ fn sized_sides_are_the_derive_roles() {
     .expect("the sides");
     assert_eq!(sized.gemm(), gemm);
     assert_eq!(sized.mnk(), (gemm.m, gemm.n, gemm.k));
+}
+
+
+#[test]
+fn c_output_layout_uses_the_same_permutation_path() {
+    let (plan, _) = manifest_plan("cd_x2camf_eom_ccsd_corpus/sigma1.wovvo");
+    let mut order = base_order(&super::plan_case(&plan));
+    order.c = vec![0, 1];
+    let sized = sized_of(&plan, Some(&order));
+    assert_eq!(sized.lc.extents(), [50, 302]);
+    assert_eq!(sized.lc.strides(), [1, 50]);
+    assert_eq!(sized.idx_c, [b'i' as i64, b'a' as i64]);
+    assert_eq!(sized.elems_c(), 50 * 302);
+    #[cfg(feature = "tblis")]
+    assert_eq!(sized.labels_c, "ia");
+}
+
+fn aliased_at_unit_extents(layout: LayoutRequest) -> Call<Complex<f64>> {
+    let manifest = SeedManifest::corpus();
+    let index = manifest
+        .rows
+        .iter()
+        .position(|row| row.name() == "pbc_r_ri_gdf_hf_corpus/exchange.matrix")
+        .expect("the alias row");
+    let row = &manifest.rows[index];
+    let plan = manifest
+        .plan(index)
+        .expect("the reference plan")
+        .with_extents(|_| 1)
+        .expect("unit extents");
+    let mut control = Control::parse("layout=base").expect("layout control");
+    control.layout = layout;
+    let order = control.layout.resolve(&super::plan_case(&plan)).unwrap();
+    with_exec(|exec| {
+        super::seeded(
+            manifest,
+            manifest.base_seed_default,
+            super::CallSpec {
+                row,
+                plan: &plan,
+                metadata: &[],
+                name: "alias@unit-layout",
+            },
+            exec,
+            Some((&control, &order)),
+        )
+    })
+    .expect("one-element alias call")
+}
+
+#[test]
+fn alias_layout_never_turns_one_tensor_into_two_random_fills() {
+    let shared = aliased_at_unit_extents(LayoutRequest::Base);
+    assert!(shared.alias());
+    assert!(shared.conj_b, "the row's conjugate view survives layout");
+
+    let split = aliased_at_unit_extents(LayoutRequest::ReverseB);
+    assert!(!split.alias(), "different layouts need different stored views");
+    assert!(split.conj_b);
+    let a = &split.arrays[split.a];
+    let b = &split.arrays[split.b];
+    let extents = [1, 1, 1, 1];
+    let b_logical = tcontract_bench::seed::generator::logical_order(
+        b,
+        &extents,
+        Some(&[3, 2, 1, 0]),
+    )
+    .expect("the column-major stored view");
+    assert!(a.iter().copied().eq(b_logical));
+}
+
+
+#[test]
+fn planner_route_change_is_computed_at_fixed_extents() {
+    let plan = plan_of(
+        "route",
+        Equation::split("ij,j->i").expect("a matrix-vector equation"),
+        [
+            operand("a", None, &[2, 3]),
+            operand("b", None, &[3]),
+            None,
+        ],
+    );
+    let case = super::plan_case(&plan);
+    let order = LayoutRequest::Reverse.resolve(&case).unwrap();
+    let route = super::route_evidence::<f64>(&plan, &order, false, false)
+        .expect("both fixed-extent plans");
+    assert_eq!(route.changed, route.base != route.selected);
+    assert!(!route.base.is_empty());
+    assert!(!route.selected.is_empty());
+}
+
+
+fn real_unit_call<T: SeedElem>(dtype: DType) -> Call<T> {
+    let manifest = SeedManifest::corpus();
+    let index = manifest
+        .rows
+        .iter()
+        .position(|row| row.name() == "complex_ri_ghf_gks_corpus/coulomb.metric")
+        .expect("the exactly-real row");
+    let row = &manifest.rows[index];
+    let plan = manifest
+        .plan(index)
+        .expect("the reference plan")
+        .with_extents(|_| 1)
+        .expect("unit extents");
+    assert!(super::all_real(manifest, &plan));
+    let spelling = if dtype == DType::F64 { "f64" } else { "c64" };
+    let control = Control::parse(&format!("dtype={spelling}")).unwrap();
+    let order = base_order(&super::plan_case(&plan));
+    with_exec(|exec| {
+        super::seeded(
+            manifest,
+            manifest.base_seed_default,
+            super::CallSpec {
+                row,
+                plan: &plan,
+                metadata: &[],
+                name: "real@unit-dtype",
+            },
+            exec,
+            Some((&control, &order)),
+        )
+    })
+    .expect("the exactly-real unit call")
+}
+
+#[test]
+fn promoted_c64_preserves_the_real_seed_values() {
+    let real = real_unit_call::<f64>(DType::F64);
+    let complex = real_unit_call::<Complex<f64>>(DType::C128);
+    assert_eq!(real.source, Source::Seeded);
+    assert_eq!(complex.source, Source::Seeded);
+    assert_eq!(real.a, complex.a);
+    assert_eq!(real.b, complex.b);
+    for (real, complex) in [&real.arrays[real.a], &real.arrays[real.b]]
+        .into_iter()
+        .zip([&complex.arrays[complex.a], &complex.arrays[complex.b]])
+    {
+        assert!(real.iter().copied().eq(complex.iter().map(|value| value.re)));
+        assert!(complex.iter().all(|value| value.im == 0.0));
+    }
 }

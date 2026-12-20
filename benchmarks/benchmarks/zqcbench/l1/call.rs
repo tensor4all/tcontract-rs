@@ -23,15 +23,17 @@ use tcontract_bench::seed::generator::{
     generate_operands, DType, SeedElem, TensorRequest, DEFAULT_CHUNK_ELEMS,
 };
 use tcontract_bench::seed::manifest::{
-    Realization, Role, Row, SeedManifest, SitePlan, Structure, View,
+    Equation, Realization, Role, Row, SeedManifest, SitePlan, Structure, View,
 };
 use tcontract_bench::seed::realize;
 use tcontract_bench::seed::scope::ScopeSpec;
 use tcontract_exec::Exec;
 use tcontract_kernel::Element;
 
+use super::control::{base_order, Control};
 use crate::corpus::{Case, Extents, Family, Layout, Sized};
 use crate::engines::{problem_with, BenchElem, Inputs};
+use crate::layout::LayoutOrder;
 
 /// Where the values of a call's operands come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,32 +73,6 @@ pub fn call_name(row: &Row, metadata: &[u64]) -> String {
             format!("{}@{}", row.name(), realized.tag(metadata))
         }
         _ => row.name().to_string(),
-    }
-}
-
-/// The L2 shapes: every label's extent, scaled by `factor`; with
-/// `reverse_b`, B is stored with its axes reversed (the first axis
-/// contiguous), so an engine is taken through a memory order the reference
-/// extents never use.
-///
-/// Timing there is not the manifest's: `away_from_reference_extents` is
-/// `unverified` in every result of such a call.
-#[derive(Clone, Copy, Debug)]
-pub struct L2 {
-    pub factor: f64,
-    pub reverse_b: bool,
-}
-
-impl L2 {
-    /// A label's extent at the scaled shape; an axis keeps at least one.
-    pub(super) fn of(self, extent: u64) -> u64 {
-        ((extent as f64 * self.factor).round() as u64).max(1)
-    }
-
-    /// B's memory order, its logical axes slowest first: the canonical
-    /// order reversed, so the first axis is the contiguous one.
-    pub fn b_order(rank: usize) -> Vec<usize> {
-        (0..rank).rev().collect()
     }
 }
 
@@ -293,17 +269,15 @@ pub struct CallSpec<'a> {
     pub name: &'a str,
 }
 
-/// The call on the operands the seed generator makes for the row: at the
-/// extents of `plan` (the reference extents, or the L2 shapes under `l2`).
-/// A realized row's call is made from its parents at the k-points `metadata`
-/// gives its metadata names; it has the shapes the route gives it and no
-/// others, so `l2` is refused for it.
+/// The call on the operands the seed generator makes for the row, at the
+/// extents of `plan` and with the diagnostic's absolute layout. A realized
+/// Rule 2A call refuses every diagnostic before generating any parent block.
 pub fn seeded<T: SeedElem>(
     manifest: &SeedManifest,
     base_seed: u64,
     spec: CallSpec<'_>,
     exec: &mut Exec<'_>,
-    l2: Option<L2>,
+    diagnostic: Option<(&Control, &LayoutOrder)>,
 ) -> Result<Call<T>, String> {
     let CallSpec {
         row,
@@ -312,32 +286,49 @@ pub fn seeded<T: SeedElem>(
         name,
     } = spec;
     let name = name.to_string();
+    let default_order;
+    let order = match diagnostic {
+        Some((_, order)) => order,
+        None => {
+            default_order = base_order(&plan_case(plan));
+            &default_order
+        }
+    };
     let start = Instant::now();
-    let (arrays, at, b_order) = match &row.realization {
+    let (arrays, at) = match &row.realization {
         Some(Realization::Realized(realized)) => {
-            if let Some(l2) = l2 {
+            if let Some((control, _)) = diagnostic {
                 return Err(format!(
-                    "{name}: a realized call has the shapes the route gives it at the reference \
-                     extents; {}x of them is not a call the route makes",
-                    l2.factor
+                    "{name}: a realized Rule 2A call has the route's reference shape; {} is not applicable",
+                    control.id()
                 ));
             }
             let operands = realize::operands::<T>(realized, metadata, manifest, base_seed, exec)
                 .map_err(|error| format!("{name}: {error}"))?;
             let at = [operands.array_index(0), operands.array_index(1)];
-            (operands.into_arrays(), at, None)
+            (operands.into_arrays(), at)
         }
-        _ => seeded_whole::<T>(manifest, base_seed, &name, plan, exec, l2)?,
+        _ => seeded_whole::<T>(manifest, base_seed, &name, plan, exec, order)?,
     };
-    let elements: u64 = arrays.iter().map(|array| array.len() as u64).sum();
+    let elements = arrays.iter().try_fold(0u64, |total, array| {
+        let len = u64::try_from(array.len()).map_err(|_| format!("{name}: array length overflows u64"))?;
+        total.checked_add(len).ok_or_else(|| format!("{name}: generated element count overflows u64"))
+    })?;
     let generation = (start.elapsed().as_secs_f64(), elements);
     let [a, b, c] = [Role::A, Role::B, Role::C].map(|role| plan.extents(role));
-    let sized = sized(plan, [&c, &a, &b], b_order.as_deref());
+    let mut sized = sized(plan, [&c, &a, &b], Some(order))?;
+    if diagnostic.is_some() {
+        sized.layout = Some(order.tag(&plan_case(plan)));
+    }
     check_lengths(&name, &sized, &arrays, at, None)?;
-    let bytes = (arrays.iter().map(Vec::len).sum::<usize>() * std::mem::size_of::<T>()) as u64;
+    let element = u64::try_from(std::mem::size_of::<T>())
+        .map_err(|_| format!("{name}: element size overflows u64"))?;
+    let bytes = elements
+        .checked_mul(element)
+        .ok_or_else(|| format!("{name}: generated bytes overflow u64"))?;
     Ok(Call {
         name,
-        source: if l2.is_some() {
+        source: if diagnostic.is_some_and(|(control, _)| control.extent_target().is_some()) {
             Source::OtherExtents
         } else {
             Source::Seeded
@@ -372,7 +363,7 @@ pub(super) fn given<T>(
 ) -> Result<Call<T>, String> {
     let extents = [Role::C, Role::A, Role::B].map(|role| plan.extents(role));
     let [c, a, b] = &extents;
-    let sized = sized(plan, [c, a, b], None);
+    let sized = sized(plan, [c, a, b], None)?;
     let arrays: Vec<Vec<T>> = arrays.into();
     check_lengths(name, &sized, &arrays, [0, 1], output.as_deref())?;
     let bytes = (arrays.iter().map(Vec::len).sum::<usize>() * std::mem::size_of::<T>()) as u64;
@@ -392,9 +383,7 @@ pub(super) fn given<T>(
     })
 }
 
-/// The operands of a row whose tensors have the equation's shape, generated
-/// whole: `(arrays, which of them A and B are, B's memory order)`.
-type Generated<T> = (Vec<Vec<T>>, [usize; 2], Option<Vec<usize>>);
+type Generated<T> = (Vec<Vec<T>>, [usize; 2]);
 
 fn seeded_whole<T: SeedElem>(
     manifest: &SeedManifest,
@@ -402,15 +391,26 @@ fn seeded_whole<T: SeedElem>(
     name: &str,
     plan: &SitePlan,
     exec: &mut Exec<'_>,
-    l2: Option<L2>,
+    order: &LayoutOrder,
 ) -> Result<Generated<T>, String> {
     let extents: [Vec<u64>; 2] = [Role::A, Role::B].map(|role| plan.extents(role));
-    let b_order = l2
-        .filter(|l2| l2.reverse_b)
-        .map(|_| L2::b_order(extents[1].len()));
-    // The two scopes, the extents and `b_order` are owned here and outlive
-    // `requests`, which borrow all three (`TensorRequest<'a>` borrows
-    // `&'a ScopeSpec`).
+    let base = base_order(&plan_case(plan));
+    // The generator lists slowest axes first; LayoutOrder lists fastest first.
+    // None retains the reference row-major request and its alias identity.
+    let storage = [Role::A, Role::B].map(|role| {
+        let fastest = match role {
+            Role::A => &order.a,
+            Role::B => &order.b,
+            Role::C => unreachable!("whole generation has inputs A and B"),
+        };
+        let reference = match role {
+            Role::A => &base.a,
+            Role::B => &base.b,
+            Role::C => unreachable!("whole generation has inputs A and B"),
+        };
+        (fastest != reference).then(|| fastest.iter().rev().copied().collect::<Vec<_>>())
+    });
+    // The scopes, extents and storage orders outlive their borrowed requests.
     let mut owned: Vec<(&'static str, &[u64], ScopeSpec)> = Vec::with_capacity(2);
     for (i, role) in [Role::A, Role::B].into_iter().enumerate() {
         let operand = plan.operands[role.index()]
@@ -422,17 +422,17 @@ fn seeded_whole<T: SeedElem>(
         owned.push((operand.tensor, extents[i].as_slice(), spec));
     }
     let mut requests = Vec::with_capacity(2);
-    for (role, (tensor, extent, spec)) in [Role::A, Role::B].into_iter().zip(&owned) {
+    for (i, (tensor, extent, spec)) in owned.iter().enumerate() {
         let request = TensorRequest::new(tensor, extent, spec);
-        requests.push(match (role, &b_order) {
-            (Role::B, Some(order)) => request.with_layout(order),
-            _ => request,
+        requests.push(match storage[i].as_deref() {
+            Some(order) => request.with_layout(order),
+            None => request,
         });
     }
     let operands = generate_operands(&requests, base_seed, exec, DEFAULT_CHUNK_ELEMS)
         .map_err(|error| error.to_string())?;
     let at = [operands.array_index(0), operands.array_index(1)];
-    Ok((operands.into_arrays(), at, b_order))
+    Ok((operands.into_arrays(), at))
 }
 
 /// The k-points of a call's metadata from `--call name=k, ...`: a name the
@@ -474,14 +474,49 @@ pub fn metadata(row: &Row, given: &[(String, u64)]) -> Result<Vec<u64>, String> 
 /// the `Sized` layouts, not in the `Case`.
 static NONE_EXTENTS: Extents = Extents { o: 0, v: 0, k: 0.0 };
 
-/// The `Sized` of a call.  `extents` are the output's, A's and B's extents,
-/// each in the order of its equation labels; an output without axes is a
-/// scalar.  Every operand is row-major unless `b_order` names another
-/// memory order for B.
-fn sized(plan: &SitePlan, extents: [&[u64]; 3], b_order: Option<&[usize]>) -> Sized {
+pub(super) fn case_of(name: &'static str, equation: Equation) -> Case {
+    Case {
+        name,
+        group: "",
+        c: equation.c,
+        a: equation.a,
+        b: equation.b,
+        extents: &NONE_EXTENTS,
+        family: Family::Spatial,
+        doms: &[],
+    }
+}
+
+pub(super) fn plan_case(plan: &SitePlan) -> Case {
+    case_of(plan.name, plan.equation)
+}
+
+pub(super) fn row_case(row: &Row) -> Case {
+    case_of(row.name, row.equation)
+}
+
+/// The `Sized` of a call. Canonical extents are C, A, B in equation order;
+/// `LayoutOrder` then permutes each role's labels, extents and strides together.
+fn sized(
+    plan: &SitePlan,
+    extents: [&[u64]; 3],
+    order: Option<&LayoutOrder>,
+) -> Result<Sized, String> {
     let [c, a, b] = extents;
-    // Every label with the extent of its first role, the output first: the
-    // order `Sized::mnk` reads them in.
+    let case = plan_case(plan);
+    let default;
+    let order = match order {
+        Some(order) => order,
+        None => {
+            default = base_order(&case);
+            &default
+        }
+    };
+    if !order.is_valid(&case) {
+        return Err(format!("{}: layout is not a per-operand permutation", plan.name));
+    }
+
+    // Global labels stay in the plan's order for MAC/GEMM derivation.
     let mut labels: Vec<char> = Vec::new();
     let mut sizes: Vec<i64> = Vec::new();
     let roles = [
@@ -493,32 +528,51 @@ fn sized(plan: &SitePlan, extents: [&[u64]; 3], b_order: Option<&[usize]>) -> Si
         for (label, &extent) in text.chars().zip(extents) {
             if !labels.contains(&label) {
                 labels.push(label);
-                sizes.push(extent as i64);
+                sizes.push(i64::try_from(extent).map_err(|_| {
+                    format!("{}: extent {extent} of {label} does not fit i64", plan.name)
+                })?);
             }
         }
     }
-    let shape = |extents: &[u64]| -> Vec<i64> { extents.iter().map(|&n| n as i64).collect() };
-    let case = Case {
-        name: plan.name,
-        group: "",
-        c: plan.equation.c,
-        a: plan.equation.a,
-        b: plan.equation.b,
-        extents: &NONE_EXTENTS,
-        family: Family::Spatial,
-        doms: &[],
+    let permuted = |role: Role,
+                    canonical: &[u64]|
+     -> Result<(Vec<i64>, Vec<i64>, Vec<char>), String> {
+        let positions = match role {
+            Role::A => &order.a,
+            Role::B => &order.b,
+            Role::C => &order.c,
+        };
+        let mut shape = Vec::with_capacity(positions.len());
+        let mut indices = Vec::with_capacity(positions.len());
+        let mut text = Vec::with_capacity(positions.len());
+        for &axis in positions {
+            let label = plan
+                .equation
+                .text(role)
+                .chars()
+                .nth(axis)
+                .ok_or_else(|| format!("{}: layout axis is outside {}", plan.name, role.name()))?;
+            let extent = canonical.get(axis).ok_or_else(|| {
+                format!("{}: layout axis has no extent for {}", plan.name, role.name())
+            })?;
+            shape.push(i64::try_from(*extent).map_err(|_| {
+                format!("{}: extent {extent} of {label} does not fit i64", plan.name)
+            })?);
+            indices.push(label as i64);
+            text.push(label);
+        }
+        Ok((shape, indices, text))
     };
-    let indices = |role: Role| -> Vec<i64> {
-        plan.equation
-            .text(role)
-            .chars()
-            .map(|label| label as i64)
-            .collect()
-    };
+    let (shape_a, idx_a, _text_a) = permuted(Role::A, a)?;
+    let (shape_b, idx_b, _text_b) = permuted(Role::B, b)?;
+    let (shape_c, idx_c, _text_c) = permuted(Role::C, c)?;
     #[cfg(feature = "tblis")]
-    let (labels_a, labels_b, labels_c) =
-        (case.a.to_string(), case.b.to_string(), case.c.to_string());
-    Sized {
+    let (labels_a, labels_b, labels_c) = (
+        _text_a.iter().collect::<String>(),
+        _text_b.iter().collect::<String>(),
+        _text_c.iter().collect::<String>(),
+    );
+    Ok(Sized {
         case,
         layout: None,
         #[cfg(feature = "tblis")]
@@ -529,32 +583,35 @@ fn sized(plan: &SitePlan, extents: [&[u64]; 3], b_order: Option<&[usize]>) -> Si
         labels_c,
         labels,
         extents: sizes,
-        la: Layout::row_major(&shape(a)),
-        lb: match b_order {
-            Some(order) => Layout::in_order(&shape(b), order),
-            None => Layout::row_major(&shape(b)),
-        },
-        lc: Layout::row_major(&shape(c)),
-        idx_a: indices(Role::A),
-        idx_b: indices(Role::B),
-        idx_c: indices(Role::C),
-    }
+        la: Layout::col_major(&shape_a),
+        lb: Layout::col_major(&shape_b),
+        lc: Layout::col_major(&shape_c),
+        idx_a,
+        idx_b,
+        idx_c,
+    })
 }
 
 /// The declared base cell of a row, for the standard census.
 pub(super) fn declared(row: &Row) -> crate::corpus::Declared {
-    let case = Case {
-        name: row.name,
-        group: "",
-        c: row.equation.c,
-        a: row.equation.a,
-        b: row.equation.b,
-        extents: &NONE_EXTENTS,
-        family: Family::Spatial,
-        doms: &[],
-    };
+    let case = row_case(row);
     let order = crate::layout::LayoutOrder::base(&case);
     crate::corpus::Declared::new(case, order)
+}
+
+/// A diagnostic cell, distinct from the published L1 cell even at reference
+/// extents. Its layout field always carries the complete absolute order.
+pub(super) fn declared_control(
+    row: &Row,
+    control: &super::control::Control,
+    order: &crate::layout::LayoutOrder,
+) -> crate::corpus::Declared {
+    let case = row_case(row);
+    let tag = order.tag(&case);
+    let mut declared = crate::corpus::Declared::new(case, order.clone())
+        .identified(format!("{}@{}", row.name(), control.id()));
+    declared.layout = Some(tag);
+    declared
 }
 
 /// Whether what was loaded or generated is what the labels call for.
@@ -607,13 +664,11 @@ pub fn all_real(manifest: &SeedManifest, plan: &SitePlan) -> bool {
     })
 }
 
-/// Whether this library plans the call with B read conjugated; the reason
-/// when it does not.
-pub(super) fn conjugate_view_plans<T: BenchElem>(
+fn planner_route<T: BenchElem>(
     sized: &Sized,
     conj_a: bool,
     conj_b: bool,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let op = |conj: bool| {
         if conj {
             Op::Conjugate
@@ -623,9 +678,56 @@ pub(super) fn conjugate_view_plans<T: BenchElem>(
     };
     let problem =
         problem_with::<T>(sized, op(conj_a), op(conj_b)).map_err(|error| error.to_string())?;
-    Plan::<T>::new(&problem, &crate::knobs::get().config())
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+    let plan = Plan::<T>::new(&problem, &crate::knobs::get().config())
+        .map_err(|error| error.to_string())?;
+    let report = plan.report();
+    Ok(match &report.packed {
+        Some(packed) => format!(
+            "packed:{}:{}x{}:{}",
+            packed.family_id,
+            packed.mr,
+            packed.nr,
+            if packed.swapped { "BA" } else { "AB" }
+        ),
+        None => report.algorithm.name().to_string(),
+    })
+}
+
+/// Whether this library plans the call with the declared conjugate views.
+pub(super) fn conjugate_view_plans<T: BenchElem>(
+    sized: &Sized,
+    conj_a: bool,
+    conj_b: bool,
+) -> Result<(), String> {
+    planner_route::<T>(sized, conj_a, conj_b).map(|_| ())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RouteEvidence {
+    pub base: String,
+    pub selected: String,
+    pub changed: bool,
+}
+
+/// Plan the same extents at base and selected layouts, outside any timed call.
+pub(super) fn route_evidence<T: BenchElem>(
+    plan: &SitePlan,
+    order: &LayoutOrder,
+    conj_a: bool,
+    conj_b: bool,
+) -> Result<RouteEvidence, String> {
+    let extents = [Role::C, Role::A, Role::B].map(|role| plan.extents(role));
+    let [c, a, b] = &extents;
+    let selected = sized(plan, [c, a, b], Some(order))?;
+    let base_order = base_order(&plan_case(plan));
+    let base = sized(plan, [c, a, b], Some(&base_order))?;
+    let base_route = planner_route::<T>(&base, conj_a, conj_b)?;
+    let selected_route = planner_route::<T>(&selected, conj_a, conj_b)?;
+    Ok(RouteEvidence {
+        changed: base_route != selected_route,
+        base: base_route,
+        selected: selected_route,
+    })
 }
 
 #[cfg(test)]

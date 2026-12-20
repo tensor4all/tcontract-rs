@@ -23,6 +23,8 @@
 //! generated with any extents.
 
 pub mod call;
+pub mod conditions;
+pub mod control;
 pub mod gen;
 pub mod run;
 pub mod verify;
@@ -36,6 +38,7 @@ use tcontract_bench::seed::static_corpus::{CORPUS_SOURCE_COMMIT, CORPUS_SOURCE_S
 use tcontract_exec::Exec;
 
 use crate::{die, Options, Statistic, ENGINE_ORDER};
+use control::Control;
 
 /// A check failed, or something selected was not run.
 pub const FAILED: u8 = 1;
@@ -54,8 +57,8 @@ pub struct SeedOptions {
     pub max_gib: f64,
     /// `--base-seed`: the manifest's default when `None`.
     pub base_seed: Option<u64>,
-    /// `--l2 FACTOR`: every label's extent, scaled: the L2 path's shapes.
-    pub l2: Option<f64>,
+    /// The explicit L2 diagnostic; `--l2 FACTOR` is its compatibility frontend.
+    pub control: Option<Control>,
     pub csv: Option<PathBuf>,
     pub threads: usize,
     /// `--tensor ID`: the tensor `seed-gen` generates.
@@ -84,7 +87,7 @@ impl SeedOptions {
             tiers: vec![1],
             max_gib: 2.0,
             base_seed: None,
-            l2: None,
+            control: None,
             csv: None,
             threads,
             tensor: None,
@@ -93,6 +96,7 @@ impl SeedOptions {
             dtype: DType::C128,
             call: Vec::new(),
         };
+        let mut pending_base = None;
         let mut i = 0;
         while i < args.len() {
             let next = |i: usize| args.get(i + 1).cloned().unwrap_or_default();
@@ -199,7 +203,30 @@ impl SeedOptions {
                     i += 1;
                 }
                 "--l2" => {
-                    o.l2 = Some(number("--l2", next(i)));
+                    if o.control.is_some() {
+                        die("--l2 and --control are mutually exclusive and may be named only once");
+                    }
+                    o.control = Some(Control::legacy(number("--l2", next(i))));
+                    i += 1;
+                }
+                "--control" if standard => {
+                    if o.control.is_some() {
+                        die("--l2 and --control are mutually exclusive and may be named only once");
+                    }
+                    let value = next(i);
+                    o.control = Some(Control::parse(&value).unwrap_or_else(|error| {
+                        die(&format!("--control {value:?}: {error}"))
+                    }));
+                    i += 1;
+                }
+                "--base" if standard => {
+                    if pending_base.is_some() {
+                        die("--base may be named only once");
+                    }
+                    let value = next(i);
+                    pending_base = Some(Control::parse_base(&value).unwrap_or_else(|error| {
+                        die(&format!("--base {value:?}: {error}"))
+                    }));
                     i += 1;
                 }
                 "--csv" => {
@@ -266,6 +293,13 @@ impl SeedOptions {
             }
             i += 1;
         }
+        if let Some(base) = pending_base {
+            o.control
+                .as_mut()
+                .unwrap_or_else(|| die("--base needs --control layout or --control dtype"))
+                .set_base(base)
+                .unwrap_or_else(|error| die(&error.to_string()));
+        }
         if o.bench.engines.is_empty() {
             die("no engine selected");
         }
@@ -283,10 +317,10 @@ impl SeedOptions {
         if o.max_gib <= 0.0 || !o.max_gib.is_finite() {
             die("--max-gib must be a positive number");
         }
-        if o.l2
-            .is_some_and(|factor| !factor.is_finite() || factor <= 0.0)
-        {
-            die("--l2 must be a positive factor");
+        if o.control.as_ref().and_then(|control| control.extent_target()).is_some_and(
+            |target| matches!(target, tcontract_bench::seed::solver::ExtentTarget::Scale(factor) if !factor.is_finite() || factor <= 0.0),
+        ) {
+            die("--l2/--control scale must be a positive factor");
         }
         o
     }
@@ -415,6 +449,9 @@ pub fn standard_options(args: &[String], threads: usize) -> SeedOptions {
     }
     if opts.bench.regime == "zqcbench-seed" {
         opts.bench.regime = "zqcbench".to_string();
+    }
+    if opts.control.is_some() && opts.bench.regime == "zqcbench" {
+        opts.bench.regime = "zqcbench-l2".to_string();
     }
     opts
 }
