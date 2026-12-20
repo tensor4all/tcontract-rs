@@ -118,12 +118,14 @@ fn layout(ops: GemmOps, shapes: &[(usize, usize, usize)], pad: usize) -> Vec<Gem
     jobs
 }
 
-fn kind<T: Scalar>() -> ScalarKind {
+fn kind<T: Scalar>() -> Option<ScalarKind> {
     match T::STORAGE {
-        DType::F32 => ScalarKind::F32,
-        DType::F64 => ScalarKind::F64,
-        DType::C32 => ScalarKind::C32,
-        DType::C64 => ScalarKind::C64,
+        DType::F32 => Some(ScalarKind::F32),
+        DType::F64 => Some(ScalarKind::F64),
+        DType::C32 => Some(ScalarKind::C32),
+        DType::C64 => Some(ScalarKind::C64),
+        #[cfg(feature = "xprec")]
+        DType::F64x2 => None,
     }
 }
 
@@ -260,7 +262,12 @@ fn check<T: Scalar>(
     beta: T,
 ) -> Vec<T> {
     let jobs = layout(ops, shapes, pad);
-    let batch = GemmBatch::new(kind::<T>(), ops, jobs.clone()).unwrap();
+    let batch = GemmBatch::new(
+        kind::<T>().expect("grouped GEMM supports the four built-in dtypes"),
+        ops,
+        jobs.clone(),
+    )
+    .unwrap();
     let (la, lb, lc) = (
         batch.required_len(Operand::A),
         batch.required_len(Operand::B),

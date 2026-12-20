@@ -79,6 +79,8 @@ impl FaerLimit {
             DType::F64 => self.f64,
             DType::C32 => self.c32,
             DType::C64 => self.c64,
+            #[cfg(feature = "xprec")]
+            DType::F64x2 => None,
         }
     }
 }

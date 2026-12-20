@@ -128,6 +128,19 @@ The [shared tensor4all provenance policy](https://github.com/tensor4all/tensor4a
 | private-gemm-x86 | [MIT](https://github.com/sarah-ek/gemm-x64-v2/blob/main/LICENSE) | Called, not copied (the adapter `tprims-kernel-pgx86` was removed in #37): it wrapped the single `gemm` entry point, pinned exactly (`=0.1.20`) for the same reason. |
 | `tprims-kernel-cplx` (project-owned, MIT OR Apache-2.0) | n/a | Independent intrinsics written from the interleaved complex arithmetic `Cr += Ar*Br - Ai*Bi; Ci += Ai*Br + Ar*Bi` with a signed swap formed once per A vector, as stated in issue #30. Not a port: no source of `gemm-c32/c64` (0.19.0: `mod microkernel` is private, so no callable tile entry exists) or `private-gemm-x86` (0.1.20: `call_microkernel`/`millikernel_*` take a custom register/parameter ABI, unusable as a `TileUkrFn` without a larger adapter) was read into or copied. Reuse check done 2026-10-01 against the pinned registry sources; the independent-intrinsics route was chosen for that reason. Panels, scatter, write-back and scheduling are the existing driver's (Lukas Devos's tensorcontract driver). Its families report `Origin::Cplx` (crate `tprims-kernel-cplx`, `MIT OR Apache-2.0`); `Origin::External` is reserved for downstream third-party kernels. |
 
+### Double-double scalar (2026-12-17, issue #220)
+
+`DoubleDouble` in `crates/tcontract/src/api/double_double.rs` is a newtype over
+[`xprec`](https://github.com/tuwien-cms/xprec-rs) 0.2.4 (MIT, Markus Wallerberger
+and others, TU Wien), called as an optional dependency of `tcontract` behind the
+`xprec` feature. Its `+` and `×` implement Algorithms 6 and 12 of Joldes et al.,
+*ACM Trans. Math. Softw.* 44(1), 2018. No `xprec` source was copied into this
+repository; `tcontract` binds its own static descriptor over
+`tcontract_kernel::portable::real_tile` through `ResolvedGemm::from_static_family`.
+The integration tests use [`astro-float`](https://github.com/stencillogic/astro-float)
+0.9.6 (dev-dependency only, MIT, pure Rust) as an independent 256-bit oracle;
+no test code from either project was imported.
+
 ### Per-origin crate rule
 
 A crate that contains imported code states its origin, authorship and license

@@ -281,7 +281,7 @@ pub fn run_with_width<T>(
     align_c_lines: bool,
 ) -> Vec<T>
 where
-    T: Scalar,
+    T: Scalar + Families,
 {
     let Shape { m, n, k } = shape;
     let la = Layout::col_major(&[m as i64, k as i64]);

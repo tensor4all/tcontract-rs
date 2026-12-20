@@ -166,13 +166,15 @@ pub(crate) fn host_row(dtype: DType) -> Option<Row> {
 /// The microkernel tile `(mr, nr)` of faer's x86 kernel for a product of `m`
 /// rows: `gemm_impl`'s `(InstrSet::Avx512, _)` arms (`t4a-private-gemm-x86`
 /// 0.1.28). Every fitted class is AVX-512.
-fn kernel_tile(dtype: DType, m: usize) -> (usize, usize) {
+fn kernel_tile(dtype: DType, m: usize) -> Option<(usize, usize)> {
     match dtype {
-        DType::F32 => (96, 4),
-        DType::F64 if m > 48 => (48, 4),
-        DType::F64 => (24, 8),
-        DType::C32 => (48, 4),
-        DType::C64 => (24, 4),
+        DType::F32 => Some((96, 4)),
+        DType::F64 if m > 48 => Some((48, 4)),
+        DType::F64 => Some((24, 8)),
+        DType::C32 => Some((48, 4)),
+        DType::C64 => Some((24, 4)),
+        #[cfg(feature = "xprec")]
+        DType::F64x2 => None,
     }
 }
 
@@ -185,8 +187,11 @@ pub(crate) fn item_time(
     muladds: f64,
 ) -> ItemTime {
     // faer's features: the task partition of `MilliPar::call` and the slow
-    // band of the kernel's left-operand packing.
-    let (mr, nr) = kernel_tile(dtype, m);
+    // band of the kernel's left-operand packing. Only `row_of` dtypes reach
+    // here; a dtype without a faer kernel gets a serial estimate.
+    let Some((mr, nr)) = kernel_tile(dtype, m) else {
+        return ItemTime::new(row.fit.fixed_ns, muladds / row.fit.muladds_per_ns);
+    };
     let (m, n) = (m.max(1), n.max(1));
     let (task_rows, task_cols) = (m.min(2 * mr), n.min(32));
     let tasks = m.div_ceil(2 * mr).saturating_mul(n.div_ceil(32));

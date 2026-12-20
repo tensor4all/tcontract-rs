@@ -58,7 +58,7 @@ use core::num::NonZeroUsize;
 use core::time::Duration;
 use strided_view::{StridedView, StridedViewMut};
 use tcontract_exec::Exec;
-use tcontract_kernel::{Element, KernelCatalog, ResolvedGemm, SelectError, TuningClass};
+use tcontract_kernel::{Element, Families, KernelCatalog, ResolvedGemm, SelectError, TuningClass};
 
 pub use analysis::{Axis, PlanStats};
 pub(crate) use analysis::{PackedPlan, Tri};
@@ -167,12 +167,15 @@ impl<T: Scalar> Plan<T> {
     /// # Errors
     ///
     /// [`ConfigError::DtypeMismatch`] when `T` is not the problem's dtype, any
-    /// [`PlanConfig::validate`] error, [`Error::Select`](crate::api::Error::Select) for an unknown or
-    /// unusable kernel, blocking or partition request, and
+    /// [`PlanConfig::validate`] error, [`Unsupported::Reason`] for an all-batch
+    /// problem with a packed-only scalar such as `DoubleDouble` (checked after
+    /// the dtype and configuration checks, before strategy or kernel selection),
+    /// [`Error::Select`](crate::api::Error::Select) for an unknown or unusable
+    /// kernel, blocking or partition request, and
     /// [`ShapeError::Overflow`](crate::api::ShapeError) for a role whose scatter
     /// vector cannot be addressed.
     pub fn new(problem: &Problem, config: &PlanConfig) -> Result<Self> {
-        Self::build(problem.clone(), config, None)
+        Self::build(problem.clone(), config)
     }
 
     /// [`Plan::new`] taking the problem by value: the plan keeps it instead of
@@ -182,7 +185,7 @@ impl<T: Scalar> Plan<T> {
     ///
     /// As [`Plan::new`].
     pub fn from_problem(problem: Problem, config: &PlanConfig) -> Result<Self> {
-        Self::build(problem, config, None)
+        Self::build(problem, config)
     }
 
     /// Compile a plan from a borrowed [`ProblemRef`](crate::api::ProblemRef): the
@@ -239,7 +242,10 @@ impl<T: Scalar> Plan<T> {
         config: &PlanConfig,
         catalog: &KernelCatalog<T>,
         selector: &mut Chooser<'_, T>,
-    ) -> Result<Self> {
+    ) -> Result<Self>
+    where
+        T: Families,
+    {
         if let tcontract_kernel::KernelChoice::Id(id) = &config.kernel {
             return Err(SelectError::Incompatible {
                 id: id.clone(),
@@ -247,7 +253,7 @@ impl<T: Scalar> Plan<T> {
             }
             .into());
         }
-        Self::build(problem.clone(), config, Some((catalog, selector)))
+        Self::build_selected(problem.clone(), config, catalog, selector)
     }
 
     /// Plan a Hermitian/symmetric rank-k update (BLAS `herk`/`syrk`, #175).
@@ -271,8 +277,10 @@ impl<T: Scalar> Plan<T> {
     /// # Errors
     ///
     /// [`ConfigError::DtypeMismatch`] when `T` is not the problem's dtype, any
-    /// [`PlanConfig::validate`] error, and the packed plan's errors for a
-    /// configuration that requires the packed driver.
+    /// [`PlanConfig::validate`] error, [`Unsupported::Reason`] when `T` is a
+    /// packed-only scalar such as `DoubleDouble` (checked after the dtype and
+    /// configuration checks), and the packed plan's errors for a configuration
+    /// that requires the packed driver.
     ///
     /// # Examples
     ///
@@ -301,6 +309,11 @@ impl<T: Scalar> Plan<T> {
             .into());
         }
         config.validate()?;
+        if T::PACKED_ONLY {
+            return Err(
+                Unsupported::Reason("double-double rank-k updates are not supported").into(),
+            );
+        }
         // The packed family when the configuration asks for the packed driver, or
         // when the update is large enough for packing to pay; the reference
         // kernel otherwise (see `RankKPlan::PACKED_MIN_MACS`).
@@ -315,7 +328,7 @@ impl<T: Scalar> Plan<T> {
                 });
             }
             match plan.and_then(|plan| {
-                let rg = resolve::resolve::<T>(&plan, config, None)?;
+                let rg = T::resolve_packed(&plan, config)?;
                 Ok(Packed { plan, rg })
             }) {
                 Ok(pk) => Some(Box::new(pk)),
@@ -513,11 +526,7 @@ impl<T: Scalar> Plan<T> {
         Ok(())
     }
 
-    fn build(
-        owned: Problem,
-        config: &PlanConfig,
-        selection: Option<(&KernelCatalog<T>, &mut Chooser<'_, T>)>,
-    ) -> Result<Self> {
+    fn build(owned: Problem, config: &PlanConfig) -> Result<Self> {
         let problem = &owned;
         if problem.dtype() != T::STORAGE {
             return Err(ConfigError::DtypeMismatch {
@@ -527,17 +536,24 @@ impl<T: Scalar> Plan<T> {
             .into());
         }
         config.validate()?;
-        let packed = config.requires_packed() || selection.is_some();
+        if T::PACKED_ONLY && problem.all_batch() {
+            return Err(Unsupported::Reason(
+                "all-batch elementwise problems are not supported for double-double",
+            )
+            .into());
+        }
+        let packed = config.requires_packed();
         // Rule 5 is structural: a step with no matrix left (`m = n = 1`) has no
         // GEMM to hand to faer, so it is offered to the batched inner product
         // before the faer fusion is tried. Everything it declines keeps the
-        // rule chain below unchanged.
-        let inner = if packed || problem.all_batch() {
+        // rule chain below unchanged. A packed-only scalar skips both non-packed
+        // strategies and runs the packed driver directly.
+        let inner = if packed || problem.all_batch() || T::PACKED_ONLY {
             None
         } else {
             inner_product::plan(problem)
         };
-        let faer = if packed || problem.all_batch() || inner.is_some() {
+        let faer = if packed || problem.all_batch() || T::PACKED_ONLY || inner.is_some() {
             None
         } else {
             faer_strategy::plan(problem)
@@ -561,16 +577,44 @@ impl<T: Scalar> Plan<T> {
             }
         };
         let strategy = match (reason, faer) {
-            (Reason::Forced, _) => {
-                Strategy::Packed(Box::new(Self::plan_packed(problem, config, selection)?))
-            }
+            (Reason::Forced, _) => Strategy::Packed(Box::new(Self::plan_packed(problem, config)?)),
             (Reason::AllBatch, _) => Strategy::Elementwise,
             (Reason::Fused, Some(f)) => Strategy::Faer(f),
             _ => match inner {
                 Some(ip) => Strategy::InnerProduct(ip),
-                None => Strategy::Packed(Box::new(Self::plan_packed(problem, config, None)?)),
+                None => Strategy::Packed(Box::new(Self::plan_packed(problem, config)?)),
             },
         };
+        Self::assemble(owned, strategy, reason)
+    }
+
+    fn build_selected(
+        owned: Problem,
+        config: &PlanConfig,
+        catalog: &KernelCatalog<T>,
+        selector: &mut Chooser<'_, T>,
+    ) -> Result<Self>
+    where
+        T: Families,
+    {
+        let problem = &owned;
+        if problem.dtype() != T::STORAGE {
+            return Err(ConfigError::DtypeMismatch {
+                plan: T::STORAGE.name(),
+                problem: problem.dtype().name(),
+            }
+            .into());
+        }
+        config.validate()?;
+        let plan = PackedPlan::from_problem(problem, config)?;
+        let handle = crate::select::choose::<T>(problem, &plan, config, catalog, selector)?;
+        let rg = resolve::resolve_handle::<T>(&plan, config, &handle)?;
+        let strategy = Strategy::Packed(Box::new(Packed { plan, rg }));
+        Self::assemble(owned, strategy, Reason::Forced)
+    }
+
+    fn assemble(owned: Problem, strategy: Strategy<T>, reason: Reason) -> Result<Self> {
+        let problem = &owned;
         let (algorithm, packed_report) = match &strategy {
             Strategy::Packed(p) => (Algorithm::Packed, Some(packed_report(p))),
             Strategy::Faer(_) => (Algorithm::Faer, None),
@@ -629,19 +673,9 @@ impl<T: Scalar> Plan<T> {
             + report
     }
 
-    fn plan_packed(
-        problem: &Problem,
-        config: &PlanConfig,
-        selection: Option<(&KernelCatalog<T>, &mut Chooser<'_, T>)>,
-    ) -> Result<Packed<T>> {
+    fn plan_packed(problem: &Problem, config: &PlanConfig) -> Result<Packed<T>> {
         let plan = PackedPlan::from_problem(problem, config)?;
-        let handle = match selection {
-            Some((catalog, selector)) => Some(crate::select::choose::<T>(
-                problem, &plan, config, catalog, selector,
-            )?),
-            None => None,
-        };
-        let rg = resolve::resolve::<T>(&plan, config, handle.as_ref())?;
+        let rg = T::resolve_packed(&plan, config)?;
         Ok(Packed { plan, rg })
     }
 

@@ -67,6 +67,7 @@ use tcontract_exec::{
 };
 use tcontract_kernel::Element;
 
+use crate::api::scalar::sealed::Sealed;
 use crate::api::{CSpec, OperandId, Problem, Scalar};
 use crate::strategy::faer_time;
 use crate::strategy::fuse::{fuse_group, Fused};
@@ -262,6 +263,11 @@ impl FaerPlan {
         write: FaerWrite,
         d: *mut T,
     ) -> Result<(), ExecError> {
+        if T::PACKED_ONLY {
+            return Err(ExecError::StrategyUnavailable {
+                strategy: exec.batch_policy().strategy,
+            });
+        }
         let (mut ca, mut cb) = (self.conj_a, self.conj_b);
         let mut alpha = alpha;
         if self.conj_d {
@@ -410,7 +416,7 @@ impl FaerPlan {
                 // the old value, so an uninitialized `d` needs no fill here. On
                 // targets and element types without that kernel it zero-fills
                 // internally and multiplies as `Replace` would.
-                FaerWrite::Fresh => T::matmul_uninit(
+                FaerWrite::Fresh => <T as Sealed>::matmul_uninit(
                     (m, n, k),
                     d,
                     d_strides,
@@ -423,7 +429,7 @@ impl FaerPlan {
                     alpha,
                     par,
                 ),
-                FaerWrite::Replace => T::matmul(
+                FaerWrite::Replace => <T as Sealed>::matmul(
                     false,
                     (m, n, k),
                     d,
@@ -437,7 +443,7 @@ impl FaerPlan {
                     alpha,
                     par,
                 ),
-                FaerWrite::Accumulate => T::matmul(
+                FaerWrite::Accumulate => <T as Sealed>::matmul(
                     true,
                     (m, n, k),
                     d,

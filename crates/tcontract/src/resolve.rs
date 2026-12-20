@@ -3,9 +3,12 @@
 //! A plan resolves its kernel family, blocking and partition once, when it is
 //! built; execution never selects again. No workspace or executor lives here.
 
+use tcontract_kernel::blocking::BlockModel;
 use tcontract_kernel::{
-    Blocking, Families, KernelChoice, KernelHandle, Method, ResolvedGemm, SelectError,
+    Blocking, Families, KernelChoice, KernelHandle, Method, Real, ResolvedGemm, SelectError, Tuning,
 };
+#[cfg(feature = "xprec")]
+use tcontract_kernel::{CpuFeatures, KernelFamily};
 
 use crate::plan::{PackedPlan, PlanConfig, RowBlock};
 
@@ -51,28 +54,12 @@ fn menu_for_row_block<'a, M>(mode: RowBlock, ordered: &'a [M], compiled: &'a [M]
     }
 }
 
-/// Resolve the family, blocking and partition of `p` for storage type `T`, at
-/// the serial width (the largest cache share); the driver retargets the
-/// blocking to the active grid width without reselecting.
-///
-/// `handle` is a family a caller's selector chose: trusted, never looked up.
-pub(crate) fn resolve<T: Families>(
+/// Resolve a registered built-in family (the four sealed registry dtypes).
+pub(crate) fn resolve_registered<T: Families>(
     p: &PackedPlan,
     cfg: &PlanConfig,
-    handle: Option<&KernelHandle<T>>,
 ) -> Result<ResolvedGemm<T::Real>, SelectError> {
     let tuning = cfg.tuning();
-    if let Some(handle) = handle {
-        let rg = ResolvedGemm::<T::Real>::resolve_handle::<T>(
-            handle,
-            1,
-            Default::default(),
-            Default::default(),
-        )?
-        .with_tuning(&tuning)?;
-        check_family::<T>(p, cfg, &rg)?;
-        return apply_partition::<T>(p, cfg, rg);
-    }
     let auto = matches!(cfg.kernel, KernelChoice::Auto);
     let chosen;
     let choice = if auto {
@@ -95,40 +82,142 @@ pub(crate) fn resolve<T: Families>(
         &cfg.kernel
     };
     let mut rg = ResolvedGemm::<T::Real>::resolve::<T>(choice, 1)?.with_tuning(&tuning)?;
-    check_family::<T>(p, cfg, &rg)?;
-    if auto && tuning.block_model == tcontract_kernel::blocking::BlockModel::Legacy {
-        // The default menu's legacy blocking: derived from the packed
-        // footprint, overrides applied before register rounding.
-        let f = rg.family();
-        let (a_reals, b_reals) = (f.a_per_k / f.mr, f.b_per_k / f.nr);
-        let real_bytes = core::mem::size_of::<T::Real>();
-        let mut blk = match tuning.kc_couple {
-            Some(kc) => Blocking::derive_at_depth(real_bytes, a_reals, b_reals, kc),
-            None => Blocking::derive(real_bytes, a_reals, b_reals),
-        };
-        if tuning.blocking.is_set() {
-            blk = tuning
-                .blocking
-                .apply_checked(blk)
-                .ok_or(SelectError::Incompatible {
-                    id: f.id.into(),
-                    reason: "blocking arithmetic overflow",
-                })?;
-        }
-        rg = rg.with_blocking(blk)?;
+    check_family(T::IS_COMPLEX, p, cfg, &rg)?;
+    if auto && tuning.block_model == BlockModel::Legacy {
+        rg = apply_legacy_blocking(rg, &tuning)?;
     }
-    apply_partition::<T>(p, cfg, rg)
+    apply_partition(p, cfg, rg)
+}
+
+/// Resolve a caller-minted handle from [`Plan::new_with_selector`](crate::Plan::new_with_selector).
+pub(crate) fn resolve_handle<T: Families>(
+    p: &PackedPlan,
+    cfg: &PlanConfig,
+    handle: &KernelHandle<T>,
+) -> Result<ResolvedGemm<T::Real>, SelectError> {
+    let rg = ResolvedGemm::<T::Real>::resolve_handle::<T>(
+        handle,
+        1,
+        Default::default(),
+        Default::default(),
+    )?
+    .with_tuning(&cfg.tuning())?;
+    check_family(T::IS_COMPLEX, p, cfg, &rg)?;
+    apply_partition(p, cfg, rg)
+}
+
+/// The portable double-double descriptor: a `4 x 4` scratch-tile real kernel
+/// (`xprec` feature, issue #220). Only portable scalar arithmetic is provided;
+/// no SIMD family is registered for `DoubleDouble`.
+#[cfg(feature = "xprec")]
+static FAMILY_F64X2: KernelFamily<crate::api::DoubleDouble> = KernelFamily {
+    id: "ref.f64x2.real.4x4",
+    origin: tcontract_kernel::Origin::Portable,
+    isa: tcontract_kernel::Isa::Portable,
+    required: CpuFeatures::NONE,
+    imp: tcontract_kernel::KernelImpl::Reference,
+    priority: 0,
+    complex: None,
+    mr: 4,
+    nr: 4,
+    a_per_k: 4,
+    b_per_k: 4,
+    tile_bound: 16,
+    c_pref: tcontract_kernel::CPref::Any,
+    ukr: tcontract_kernel::UkrFn::Tile(
+        tcontract_kernel::portable::real_tile::<crate::api::DoubleDouble, 4, 4>,
+    ),
+    edge: None,
+    b_access: tcontract_kernel::BAccess::Packed,
+    c_update: tcontract_kernel::CUpdate::ScratchTile,
+    blocks: tcontract_kernel::Blocksizes {
+        mc: (64, 64),
+        kc: (256, 256),
+        nc: (1024, 1024),
+    },
+    caps: tcontract_kernel::Caps {
+        scatter_pack: true,
+        conj_a: true,
+        conj_b: true,
+    },
+    opaque: core::ptr::null(),
+    inner: None,
+    allow_auto: true,
+};
+
+/// Resolve the portable packed route for `DoubleDouble`: `Auto` or the exact
+/// `ref.f64x2.real.4x4` id, never another dtype's family or a complex method.
+#[cfg(feature = "xprec")]
+pub(crate) fn resolve_double_double(
+    p: &PackedPlan,
+    cfg: &PlanConfig,
+) -> Result<ResolvedGemm<crate::api::DoubleDouble>, SelectError> {
+    let auto = matches!(cfg.kernel, KernelChoice::Auto);
+    if !auto {
+        let KernelChoice::Id(id) = &cfg.kernel else {
+            return Err(SelectError::UnknownId {
+                id: "non-exhaustive KernelChoice".into(),
+            });
+        };
+        if id != FAMILY_F64X2.id {
+            return Err(SelectError::UnknownId { id: id.clone() });
+        }
+    }
+    if cfg.method.is_some() {
+        return Err(SelectError::Incompatible {
+            id: FAMILY_F64X2.id.into(),
+            reason: "double-double is a real scalar and has no complex method",
+        });
+    }
+    let tuning = cfg.tuning();
+    // SAFETY: `FAMILY_F64X2` is a static descriptor over this crate's own
+    // `portable::real_tile` instantiation for `DoubleDouble` (which cannot
+    // unwind: `xprec`'s `+` and `×` are total on finite limbs), with exact
+    // `4x4` real footprints and `CpuFeatures::NONE`.
+    let mut rg =
+        unsafe { ResolvedGemm::from_static_family::<crate::api::DoubleDouble>(&FAMILY_F64X2, 1) }?
+            .with_tuning(&tuning)?;
+    check_family(false, p, cfg, &rg)?;
+    if auto && tuning.block_model == BlockModel::Legacy {
+        rg = apply_legacy_blocking(rg, &tuning)?;
+    }
+    apply_partition(p, cfg, rg)
+}
+
+/// The default menu's legacy blocking: derived from the packed footprint,
+/// overrides applied before register rounding.
+fn apply_legacy_blocking<R: Real>(
+    rg: ResolvedGemm<R>,
+    tuning: &Tuning,
+) -> Result<ResolvedGemm<R>, SelectError> {
+    let f = rg.family();
+    let (a_reals, b_reals) = (f.a_per_k / f.mr, f.b_per_k / f.nr);
+    let real_bytes = core::mem::size_of::<R>();
+    let mut blk = match tuning.kc_couple {
+        Some(kc) => Blocking::derive_at_depth(real_bytes, a_reals, b_reals, kc),
+        None => Blocking::derive(real_bytes, a_reals, b_reals),
+    };
+    if tuning.blocking.is_set() {
+        blk = tuning
+            .blocking
+            .apply_checked(blk)
+            .ok_or(SelectError::Incompatible {
+                id: f.id.into(),
+                reason: "blocking arithmetic overflow",
+            })?;
+    }
+    rg.with_blocking(blk)
 }
 
 /// Apply the config's partition request to a resolution: validate it against
 /// the family, and for `DynamicTiles` prove the job counts and the claim
 /// counter's bound fit in `usize` for this shape (in either orientation), so
 /// nothing can overflow once execution starts.
-fn apply_partition<T: Families>(
+fn apply_partition<R: Real>(
     p: &PackedPlan,
     cfg: &PlanConfig,
-    rg: ResolvedGemm<T::Real>,
-) -> Result<ResolvedGemm<T::Real>, SelectError> {
+    rg: ResolvedGemm<R>,
+) -> Result<ResolvedGemm<R>, SelectError> {
     let Some(partition) = cfg.partition else {
         return Ok(rg);
     };
@@ -154,13 +243,14 @@ fn apply_partition<T: Families>(
 }
 
 /// The checks every resolved family passes before it may execute this plan.
-fn check_family<T: Families>(
+fn check_family<R: Real>(
+    is_complex: bool,
     p: &PackedPlan,
     cfg: &PlanConfig,
-    rg: &ResolvedGemm<T::Real>,
+    rg: &ResolvedGemm<R>,
 ) -> Result<(), SelectError> {
     let family = rg.family();
-    if T::IS_COMPLEX
+    if is_complex
         && cfg
             .method
             .is_some_and(|m| family.complex.is_none_or(|s| s.method != m))

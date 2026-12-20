@@ -245,6 +245,10 @@ jobs:
       - run: cargo clippy -p tcontract-kernel --lib --no-default-features --features std,dtype-f64
       - run: cargo test --profile ci -p tcontract-kernel --lib --no-default-features --features std,dtype-f64
       - run: cargo test --profile ci -p tcontract-kernel --lib --no-default-features --features dtype-c32
+      # The opt-in double-double scalar (issue #220): minimal lib lint, plus
+      # the public-API execution tests against the 256-bit oracle.
+      - run: cargo clippy -p tcontract --lib --no-default-features --features xprec -- -D warnings
+      - run: cargo test --profile ci -p tcontract --features xprec --test double_double
 
   # The runtime-dispatch rule (issue #224; shared rules rust/performance.md,
   # "SIMD Dispatch"): a published binary picks its SIMD path at run time, so a

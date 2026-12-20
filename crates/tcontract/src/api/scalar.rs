@@ -3,22 +3,38 @@
 use core::mem::MaybeUninit;
 use faer::linalg::matmul::{matmul_with_conj, matmul_with_conj_uninit};
 use faer::{Accum, Conj, MatMut, MatRef, MatUninitMut};
-use tcontract_kernel::{Element, Families};
+use tcontract_kernel::{Element, ResolvedGemm, SelectError};
 
 use crate::api::DType;
 
 pub(crate) mod sealed {
+    use super::*;
+    use crate::plan::{PackedPlan, PlanConfig};
     use crate::strategy::elementwise::{CRead, ElementPlan, Expr, Inputs};
     use tcontract_exec::Exec;
 
     /// The sealed marker, plus the per-dtype hooks that keep the elementwise
-    /// strategy instantiated once, inside this crate, instead of once per
-    /// consumer of `Plan<T>` (share-generics is off in release builds, and
-    /// that pass monomorphizes dozens of strided-basic kernels).
+    /// strategy, the faer GEMM call and the packed-family resolution
+    /// instantiated once, inside this crate, instead of once per consumer of
+    /// `Plan<T>` (share-generics is off in release builds, and the elementwise
+    /// pass alone monomorphizes dozens of strided-basic kernels).
     pub trait Sealed: Sized + Copy {
         /// The type-level conjugation: `Conj` for a complex type, `Identity`
         /// for a real one (so a real type has a single operand-op instance).
         type Cj: strided_basic::ElementOp<Self>;
+
+        /// Whether this scalar runs only on the portable packed driver
+        /// (`false` for the four registered dtypes, `true` for the
+        /// feature-gated double-double scalar, issue #220).
+        const PACKED_ONLY: bool;
+
+        /// Resolve the packed driver's family, blocking and partition.
+        fn resolve_packed(
+            plan: &PackedPlan,
+            config: &PlanConfig,
+        ) -> core::result::Result<ResolvedGemm<<Self as crate::api::Scalar>::Re>, SelectError>
+        where
+            Self: crate::api::Scalar;
 
         /// Run an elementwise update; one non-generic instance per dtype.
         /// When the dtype's feature is off in this build, nothing is run and
@@ -36,12 +52,70 @@ pub(crate) mod sealed {
             c: CRead<Self>,
             d: *mut Self,
         ) -> crate::api::Result<()>;
+
+        /// `D = alpha * op(A) * op(B)` (`accumulate` adds into `D`, otherwise `D`
+        /// is overwritten without being read) on strided matrices.
+        ///
+        /// # Safety
+        ///
+        /// The pointers with these strides address valid elements of the stated
+        /// extents; `d` is exclusive and does not alias `a` or `b`. Never
+        /// called for a scalar with [`Self::PACKED_ONLY`].
+        #[allow(clippy::too_many_arguments)]
+        unsafe fn matmul(
+            accumulate: bool,
+            mnk: (usize, usize, usize),
+            d: *mut Self,
+            d_strides: (isize, isize),
+            a: *const Self,
+            a_strides: (isize, isize),
+            conj_a: bool,
+            b: *const Self,
+            b_strides: (isize, isize),
+            conj_b: bool,
+            alpha: Self,
+            par: faer::Par<'_>,
+        );
+
+        /// `D = alpha * op(A) * op(B)` where `D`'s elements may be uninitialized:
+        /// nothing of `D` is read and every element is written before the call
+        /// returns.
+        ///
+        /// # Safety
+        ///
+        /// As [`Sealed::matmul`] with `accumulate` false, except that `d`'s
+        /// elements need not be initialized. Never called for a scalar with
+        /// [`Self::PACKED_ONLY`].
+        #[allow(clippy::too_many_arguments)] // INVARIANT: the GEMM argument set.
+        unsafe fn matmul_uninit(
+            mnk: (usize, usize, usize),
+            d: *mut Self,
+            d_strides: (isize, isize),
+            a: *const Self,
+            a_strides: (isize, isize),
+            conj_a: bool,
+            b: *const Self,
+            b_strides: (isize, isize),
+            conj_b: bool,
+            alpha: Self,
+            par: faer::Par<'_>,
+        );
     }
 
     macro_rules! impl_sealed {
         ($($t:ty => $cj:ty, $feat:literal;)*) => {$(
             impl Sealed for $t {
                 type Cj = $cj;
+                const PACKED_ONLY: bool = false;
+
+                fn resolve_packed(
+                    plan: &PackedPlan,
+                    config: &PlanConfig,
+                ) -> core::result::Result<ResolvedGemm<<Self as crate::api::Scalar>::Re>, SelectError>
+                {
+                    crate::resolve::resolve_registered::<$t>(plan, config)
+                }
+
                 #[inline(never)]
                 unsafe fn elementwise(
                     plan: &ElementPlan,
@@ -71,6 +145,65 @@ pub(crate) mod sealed {
                         .into())
                     }
                 }
+
+                unsafe fn matmul(
+                    accumulate: bool,
+                    (m, n, k): (usize, usize, usize),
+                    d: *mut Self,
+                    (drs, dcs): (isize, isize),
+                    a: *const Self,
+                    (ars, acs): (isize, isize),
+                    conj_a: bool,
+                    b: *const Self,
+                    (brs, bcs): (isize, isize),
+                    conj_b: bool,
+                    alpha: Self,
+                    par: faer::Par<'_>,
+                ) {
+                    // SAFETY: the caller's contract.
+                    let (am, bm, dm) = unsafe {
+                        (
+                            MatRef::<$t>::from_raw_parts(a, m, k, ars, acs),
+                            MatRef::<$t>::from_raw_parts(b, k, n, brs, bcs),
+                            MatMut::<$t>::from_raw_parts_mut(d, m, n, drs, dcs),
+                        )
+                    };
+                    let conj = |c: bool| if c { Conj::Yes } else { Conj::No };
+                    let accum = if accumulate { Accum::Add } else { Accum::Replace };
+                    matmul_with_conj(dm, accum, am, conj(conj_a), bm, conj(conj_b), alpha, par);
+                }
+
+                unsafe fn matmul_uninit(
+                    (m, n, k): (usize, usize, usize),
+                    d: *mut Self,
+                    (drs, dcs): (isize, isize),
+                    a: *const Self,
+                    (ars, acs): (isize, isize),
+                    conj_a: bool,
+                    b: *const Self,
+                    (brs, bcs): (isize, isize),
+                    conj_b: bool,
+                    alpha: Self,
+                    par: faer::Par<'_>,
+                ) {
+                    // SAFETY: the caller's contract; only the destination's element
+                    // type changes, to `MaybeUninit`.
+                    let (am, bm, dm) = unsafe {
+                        (
+                            MatRef::<$t>::from_raw_parts(a, m, k, ars, acs),
+                            MatRef::<$t>::from_raw_parts(b, k, n, brs, bcs),
+                            MatUninitMut::<$t>::from_raw_parts_mut(
+                                d as *mut MaybeUninit<$t>,
+                                m,
+                                n,
+                                drs,
+                                dcs,
+                            ),
+                        )
+                    };
+                    let conj = |c: bool| if c { Conj::Yes } else { Conj::No };
+                    matmul_with_conj_uninit(dm, am, conj(conj_a), bm, conj(conj_b), alpha, par);
+                }
             }
         )*};
     }
@@ -80,14 +213,77 @@ pub(crate) mod sealed {
         num_complex::Complex<f32> => strided_basic::Conj, "dtype-c32";
         num_complex::Complex<f64> => strided_basic::Conj, "dtype-c64";
     }
+
+    #[cfg(feature = "xprec")]
+    impl Sealed for crate::api::DoubleDouble {
+        type Cj = strided_basic::Identity;
+        const PACKED_ONLY: bool = true;
+
+        fn resolve_packed(
+            plan: &PackedPlan,
+            config: &PlanConfig,
+        ) -> core::result::Result<ResolvedGemm<<Self as crate::api::Scalar>::Re>, SelectError>
+        {
+            crate::resolve::resolve_double_double(plan, config)
+        }
+
+        unsafe fn elementwise(
+            plan: &ElementPlan,
+            exec: &mut Exec<'_>,
+            e: Expr<Self>,
+            inputs: Inputs<Self>,
+            c: CRead<Self>,
+            d: *mut Self,
+        ) -> crate::api::Result<()> {
+            // SAFETY: the caller's contract; strided-basic runs generically in
+            // double-double arithmetic.
+            unsafe { plan.run_impl::<Self>(exec, e, inputs, c, d) }
+        }
+
+        unsafe fn matmul(
+            _accumulate: bool,
+            _mnk: (usize, usize, usize),
+            _d: *mut Self,
+            _d_strides: (isize, isize),
+            _a: *const Self,
+            _a_strides: (isize, isize),
+            _conj_a: bool,
+            _b: *const Self,
+            _b_strides: (isize, isize),
+            _conj_b: bool,
+            _alpha: Self,
+            _par: faer::Par<'_>,
+        ) {
+            // INVARIANT: `Plan::build` never selects `Strategy::Faer` for
+            // `PACKED_ONLY`, and `FaerPlan::run` refuses it before any write.
+            unreachable!("double-double never selects the faer strategy");
+        }
+
+        unsafe fn matmul_uninit(
+            _mnk: (usize, usize, usize),
+            _d: *mut Self,
+            _d_strides: (isize, isize),
+            _a: *const Self,
+            _a_strides: (isize, isize),
+            _conj_a: bool,
+            _b: *const Self,
+            _b_strides: (isize, isize),
+            _conj_b: bool,
+            _alpha: Self,
+            _par: faer::Par<'_>,
+        ) {
+            // INVARIANT: as `matmul` above.
+            unreachable!("double-double never selects the faer strategy");
+        }
+    }
 }
 
 /// The storage and accumulation type of a contraction: `f32`, `f64`,
-/// `Complex<f32>` or `Complex<f64>` (identical to `faer::c32` / `faer::c64`).
+/// `Complex<f32>` or `Complex<f64>` (identical to `faer::c32` / `faer::c64`),
+/// plus `DoubleDouble` when the `xprec` feature is enabled.
 ///
-/// Sealed. The supertraits (the kernel registry's [`Families`] and a hidden
-/// faer adapter) are implementation vocabulary of this crate; a caller or a
-/// second backend only names `T: Scalar`, and the neutral backend trait does
+/// Sealed. The supertrait is an implementation hook of this crate; a caller or
+/// a second backend only names `T: Scalar`, and the neutral backend trait does
 /// not require a kernel family or faer bound of its own.
 ///
 /// # Examples
@@ -100,9 +296,7 @@ pub(crate) mod sealed {
 /// ```
 pub trait Scalar:
     sealed::Sealed
-    + FaerGemm
     + Element<Real = <Self as Scalar>::Re>
-    + Families
     + Copy
     + PartialEq
     + strided_basic::ElementOpApply
@@ -136,127 +330,8 @@ impl Scalar for num_complex::Complex<f64> {
     const STORAGE: DType = DType::C64;
 }
 
-/// The one faer call this strategy makes, per storage type.
-///
-/// A hidden supertrait of [`Scalar`](crate::api::Scalar): it keeps faer's
-/// element traits out of the public bounds while letting the strategy stay
-/// generic. Implemented for exactly the four storage types.
-#[doc(hidden)]
-pub trait FaerGemm: Sized {
-    /// `D = alpha * op(A) * op(B)` (`accumulate` adds into `D`, otherwise `D`
-    /// is overwritten without being read) on strided matrices.
-    ///
-    /// # Safety
-    ///
-    /// The pointers with these strides address valid elements of the stated
-    /// extents; `d` is exclusive and does not alias `a` or `b`.
-    #[allow(clippy::too_many_arguments)]
-    unsafe fn matmul(
-        accumulate: bool,
-        mnk: (usize, usize, usize),
-        d: *mut Self,
-        d_strides: (isize, isize),
-        a: *const Self,
-        a_strides: (isize, isize),
-        conj_a: bool,
-        b: *const Self,
-        b_strides: (isize, isize),
-        conj_b: bool,
-        alpha: Self,
-        par: faer::Par<'_>,
-    );
-
-    /// `D = alpha * op(A) * op(B)` where `D`'s elements may be uninitialized:
-    /// nothing of `D` is read and every element is written before the call
-    /// returns.
-    ///
-    /// # Safety
-    ///
-    /// As [`FaerGemm::matmul`] with `accumulate` false, except that `d`'s
-    /// elements need not be initialized.
-    #[allow(clippy::too_many_arguments)] // INVARIANT: the GEMM argument set.
-    unsafe fn matmul_uninit(
-        mnk: (usize, usize, usize),
-        d: *mut Self,
-        d_strides: (isize, isize),
-        a: *const Self,
-        a_strides: (isize, isize),
-        conj_a: bool,
-        b: *const Self,
-        b_strides: (isize, isize),
-        conj_b: bool,
-        alpha: Self,
-        par: faer::Par<'_>,
-    );
+#[cfg(feature = "xprec")]
+impl Scalar for crate::api::DoubleDouble {
+    type Re = Self;
+    const STORAGE: DType = DType::F64x2;
 }
-
-macro_rules! faer_gemm {
-    ($($t:ty),*) => {$(
-        impl FaerGemm for $t {
-            unsafe fn matmul(
-                accumulate: bool,
-                (m, n, k): (usize, usize, usize),
-                d: *mut Self,
-                (drs, dcs): (isize, isize),
-                a: *const Self,
-                (ars, acs): (isize, isize),
-                conj_a: bool,
-                b: *const Self,
-                (brs, bcs): (isize, isize),
-                conj_b: bool,
-                alpha: Self,
-                par: faer::Par<'_>,
-            ) {
-                // SAFETY: the caller's contract.
-                let (am, bm, dm) = unsafe {
-                    (
-                        MatRef::<$t>::from_raw_parts(a, m, k, ars, acs),
-                        MatRef::<$t>::from_raw_parts(b, k, n, brs, bcs),
-                        MatMut::<$t>::from_raw_parts_mut(d, m, n, drs, dcs),
-                    )
-                };
-                let conj = |c: bool| if c { Conj::Yes } else { Conj::No };
-                let accum = if accumulate { Accum::Add } else { Accum::Replace };
-                matmul_with_conj(dm, accum, am, conj(conj_a), bm, conj(conj_b), alpha, par);
-            }
-
-            unsafe fn matmul_uninit(
-                (m, n, k): (usize, usize, usize),
-                d: *mut Self,
-                (drs, dcs): (isize, isize),
-                a: *const Self,
-                (ars, acs): (isize, isize),
-                conj_a: bool,
-                b: *const Self,
-                (brs, bcs): (isize, isize),
-                conj_b: bool,
-                alpha: Self,
-                par: faer::Par<'_>,
-            ) {
-                // SAFETY: the caller's contract; only the destination's element
-                // type changes, to `MaybeUninit`.
-                let (am, bm, dm) = unsafe {
-                    (
-                        MatRef::<$t>::from_raw_parts(a, m, k, ars, acs),
-                        MatRef::<$t>::from_raw_parts(b, k, n, brs, bcs),
-                        MatUninitMut::<$t>::from_raw_parts_mut(
-                            d as *mut MaybeUninit<$t>,
-                            m,
-                            n,
-                            drs,
-                            dcs,
-                        ),
-                    )
-                };
-                let conj = |c: bool| if c { Conj::Yes } else { Conj::No };
-                matmul_with_conj_uninit(dm, am, conj(conj_a), bm, conj(conj_b), alpha, par);
-            }
-        }
-    )*};
-}
-faer_gemm!(
-    f32,
-    f64,
-    num_complex::Complex<f32>,
-    num_complex::Complex<f64>
-);

@@ -348,7 +348,8 @@ impl ElementPlan {
             feature = "dtype-f32",
             feature = "dtype-f64",
             feature = "dtype-c32",
-            feature = "dtype-c64"
+            feature = "dtype-c64",
+            feature = "xprec"
         )),
         allow(dead_code)
     )]

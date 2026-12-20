@@ -462,6 +462,63 @@ impl<R: Real> ResolvedGemm<R> {
         Self::bind_family(family, effective_threads)?.with_partition(partition, opts)
     }
 
+    /// Bind a static family descriptor directly, without looking it up in the
+    /// sealed dtype registry (used by `tcontract`'s feature-gated double-double
+    /// scalar, issue #220).
+    ///
+    /// The descriptor's real/complex kind must match the storage element `T`,
+    /// exactly as [`KernelCatalog`](crate::KernelCatalog) enforces at
+    /// registration; the check is not repeated at execution.
+    ///
+    /// # Errors
+    /// `DtypeMismatch` when the descriptor's real/complex kind is not `T`'s,
+    /// `Incompatible` for an invalid or driver-inexpressible descriptor or a
+    /// zero effective width, and `CpuUnsupported` when this CPU lacks the
+    /// family's requirements.
+    ///
+    /// # Safety
+    /// The caller must uphold the same ABI, ISA, footprint, complete-overwrite
+    /// and non-unwinding obligations as [`crate::KernelCatalog::from_static_families`].
+    ///
+    /// # Examples
+    /// ```
+    /// use tcontract_kernel::{portable, ResolvedGemm};
+    /// // SAFETY: the project's own portable descriptor meets the obligations.
+    /// let rg = unsafe {
+    ///     ResolvedGemm::<f64>::from_static_family::<f64>(portable::families_f64()[0], 1)
+    /// }.unwrap();
+    /// assert_eq!(rg.family().id, "ref.f64.real.4x4");
+    /// ```
+    pub unsafe fn from_static_family<T: crate::Element<Real = R>>(
+        family: &'static KernelFamily<R>,
+        effective_threads: usize,
+    ) -> Result<Self, SelectError> {
+        if family.complex.is_some() != T::IS_COMPLEX {
+            return Err(SelectError::DtypeMismatch {
+                id: family.id.into(),
+                dtype: if T::IS_COMPLEX { "complex" } else { "real" },
+            });
+        }
+        family.validate().map_err(|e| SelectError::Incompatible {
+            id: family.id.into(),
+            reason: e.reason,
+        })?;
+        if family.driver_family().is_none() {
+            return Err(SelectError::Incompatible {
+                id: family.id.into(),
+                reason: "family has no driver-expressible kernel",
+            });
+        }
+        let cpu = CpuFeatures::detect();
+        if !cpu.contains(family.required) {
+            return Err(SelectError::CpuUnsupported {
+                id: family.id.into(),
+                missing: cpu.missing(family.required),
+            });
+        }
+        Self::bind_family(family, effective_threads)
+    }
+
     /// Geometry, formats and frozen blocking policy for an already trusted,
     /// already CPU-checked family. Shared by id and handle resolution.
     fn bind_family(

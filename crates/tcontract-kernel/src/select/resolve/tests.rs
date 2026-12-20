@@ -27,6 +27,37 @@ fn synthetic_shared_l3_retargets_nc_to_effective_width() {
 // The body forces an f64 family, so it needs the f64 kernels.
 #[cfg(feature = "dtype-f64")]
 #[test]
+fn from_static_family_enforces_storage_kind_both_directions() {
+    // The catalog path (`KernelCatalog::from_static_families`) rejects a
+    // descriptor whose real/complex kind is not the storage type's; the direct
+    // static constructor must apply the same check.
+    let real = crate::portable::families_f64()[0];
+    let complex = crate::portable::families_f64()[1];
+    assert!(real.complex.is_none() && complex.complex.is_some());
+
+    // Real storage against a complex-interleaved descriptor.
+    assert!(matches!(
+        unsafe { ResolvedGemm::<f64>::from_static_family::<f64>(complex, 1) },
+        Err(SelectError::DtypeMismatch { .. })
+    ));
+    // Complex storage against a real descriptor.
+    assert!(matches!(
+        unsafe { ResolvedGemm::<f64>::from_static_family::<num_complex::Complex<f64>>(real, 1) },
+        Err(SelectError::DtypeMismatch { .. })
+    ));
+
+    // Matching kinds still bind, in both directions.
+    let rg = unsafe { ResolvedGemm::<f64>::from_static_family::<f64>(real, 1) }.unwrap();
+    assert_eq!(rg.family().id, "ref.f64.real.4x4");
+    let rg =
+        unsafe { ResolvedGemm::<f64>::from_static_family::<num_complex::Complex<f64>>(complex, 1) }
+            .unwrap();
+    assert_eq!(rg.family().id, "ref.c64.native.4x4");
+}
+
+// The body forces an f64 family, so it needs the f64 kernels.
+#[cfg(feature = "dtype-f64")]
+#[test]
 fn percentage_overrides_apply_once_and_overflow_is_typed() {
     // Forced: the built-in menus are always present, so Auto is the widest
     // ISA's family and its blocking is machine-dependent.

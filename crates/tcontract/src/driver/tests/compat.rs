@@ -24,7 +24,6 @@ use crate::api::{
 };
 use crate::driver::{self, ResolvedCall};
 use crate::plan::{PackedPlan, Partition, PlanConfig};
-use crate::resolve;
 
 /// Extents and strides with the old `i64` vocabulary.
 #[derive(Clone, PartialEq, Eq)]
@@ -325,7 +324,7 @@ impl Plan {
             .problem_for(T::STORAGE)
             .expect("validated at construction");
         let packed = PackedPlan::from_problem(&problem, &self.cfg).expect("role products fit");
-        let mut rg = resolve::resolve::<T>(&packed, &self.cfg, None)?;
+        let mut rg = T::resolve_packed(&packed, &self.cfg)?;
         if let Some(blk) = self.blocking {
             rg = rg.with_blocking(blk)?;
         }
