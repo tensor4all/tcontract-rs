@@ -132,9 +132,11 @@ fn assert_against_oracle(got: &[Dd], oracle: &[BigFloat], what: &str) {
 
 /// Deterministic double-double values whose low limbs carry bits below f64's
 /// significand (`2^-56` to `2^-70`). Every fifth entry is built with a zero
-/// high limb; normalization moves that surviving value into the high limb, so
-/// the route sees tiny-magnitude values (`~2^-56` to `2^-64`) an f64-only
-/// path would round to zero.
+/// high limb; normalization moves that value into the high limb with a zero
+/// low limb, giving an exact tiny `f64` (`~2^-56` to `~2^-64`). These entries
+/// exercise tiny-magnitude mixing: an f64-only path represents the input
+/// values themselves exactly, and their contribution can be lost when added
+/// to an O(1) accumulation.
 fn fill_dd(len: usize, seed: u64) -> Vec<Dd> {
     let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
     (0..len)

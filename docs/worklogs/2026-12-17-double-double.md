@@ -35,9 +35,11 @@ low-limb values and cancellation (`(1 + 2^-60) * 1 - 1 + 2^-65`), `K = 100`
 with `KC = 32` override, `K = 300` with default `KC = 256`, `DynamicTiles`,
 separate and in-place `C` with nonzero `beta`, `alpha == 0` with NaN-poisoned
 inputs, `beta == 0` with NaN-poisoned output, empty `K`, and 1T vs 4T pool
-execution (bitwise identical). Observed relative residuals are `3e-36` to
-`4.5e-31`, against a `1e-26` gate; an intermediate `f64` conversion would cap
-accuracy near `1e-16` and fail the gate.
+execution (bitwise identical). Observed per-case relative residuals span
+`6.019e-36` to `7.889e-31` (about `6.0e-36` to `7.9e-31`) on Linux x86_64 (AMD
+EPYC 9575F) with `rustc 1.99.1` (`--profile ci`, `xprec 0.2.4`,
+`astro-float 0.9.6`), against a `1e-26` gate; an intermediate `f64` conversion
+would cap accuracy near `1e-16` and fail the gate.
 
 ## Constraints and unmeasured items
 

@@ -167,8 +167,11 @@ impl<T: Scalar> Plan<T> {
     /// # Errors
     ///
     /// [`ConfigError::DtypeMismatch`] when `T` is not the problem's dtype, any
-    /// [`PlanConfig::validate`] error, [`Error::Select`](crate::api::Error::Select) for an unknown or
-    /// unusable kernel, blocking or partition request, and
+    /// [`PlanConfig::validate`] error, [`Unsupported::Reason`] for an all-batch
+    /// problem with a packed-only scalar such as `DoubleDouble` (checked after
+    /// the dtype and configuration checks, before strategy or kernel selection),
+    /// [`Error::Select`](crate::api::Error::Select) for an unknown or unusable
+    /// kernel, blocking or partition request, and
     /// [`ShapeError::Overflow`](crate::api::ShapeError) for a role whose scatter
     /// vector cannot be addressed.
     pub fn new(problem: &Problem, config: &PlanConfig) -> Result<Self> {
