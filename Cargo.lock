@@ -1055,9 +1055,12 @@ dependencies = [
  "strided-view",
  "t4a-desc",
  "tcontract",
+ "tcontract-bench",
  "tcontract-capi",
  "tcontract-exec",
  "tcontract-kernel",
+ "tcontract-testkit",
+ "thiserror",
  "threadteam",
 ]
 
@@ -1109,6 +1112,8 @@ dependencies = [
  "num-complex",
  "rand",
  "rand_chacha",
+ "serde",
+ "serde_json",
  "strided-view",
  "tcontract",
  "tcontract-exec",

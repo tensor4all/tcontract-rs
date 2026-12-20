@@ -172,7 +172,7 @@ fn the_qc_benches_refuse_a_family_entry_that_names_no_case() {
         (
             env!("CARGO_BIN_EXE_zqcbench"),
             "zqcbench",
-            "ov_03/krccsd.t2.vvvv",
+            "pbc_r_ri_gdf_hf_corpus/exchange.matrix",
         ),
     ] {
         let want = format!("{name}: --family names no declared case: bogus-id");

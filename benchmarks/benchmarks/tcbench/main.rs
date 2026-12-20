@@ -829,4 +829,140 @@ mod tests {
         let header = rendered.lines().next().expect("a header");
         assert_eq!(cells(header).len(), 3);
     }
+
+    /// One complex cell of the corpus at one-MiB tensors, run once per engine
+    /// without priming: the smallest run of the fixed-corpus path.
+    fn one_case(args: &[&str]) -> (Options, corpus::Sized) {
+        let mut all = vec![
+            "--size",
+            "1",
+            "--reps",
+            "1",
+            "--prime-ms",
+            "0",
+            "--dtype",
+            "c64",
+        ];
+        all.extend(args);
+        let o = opts(&all);
+        let declared = o.selected_cases();
+        assert_eq!(declared.len(), 1, "one cell is selected");
+        let s = corpus::size_variant(
+            &declared[0].case,
+            o.tensor_bytes(),
+            o.stress,
+            &declared[0].order,
+        );
+        (o, s)
+    }
+
+    #[test]
+    fn run_case_names_its_rows_like_the_grid_and_marks_the_census() {
+        use crate::engines::run::run_case;
+        let (o, s) = one_case(&["--engines", "plan", "--family", "ij-ik-kj"]);
+        let declared = o.selected_cases();
+        let mut results = Results::default();
+        let mut census = crate::report::Census::declared(
+            &o.regime,
+            &o.n_spec,
+            &o.batch,
+            1,
+            &declared,
+            &o.dtypes,
+            &o.exec_order(),
+        );
+        tcontract_bench::threads::BenchThreads::new(1, |_| ()).with_exec(|exec, _| {
+            run_case::<num_complex::Complex<f64>>(&s, &o, exec, &mut results, Some(&mut census));
+        });
+        let engines = o.exec_order();
+        assert_eq!(results.rows.len(), engines.len());
+        for (row, engine) in results.rows.iter().zip(&engines) {
+            assert_eq!(row.case, s.case_id());
+            assert_eq!(row.base_case, s.case.name);
+            assert_eq!(row.layout, s.layout_name());
+            assert_eq!(row.dtype, "c64");
+            assert_eq!(row.engine, *engine);
+            assert_eq!(row.samples.len(), 1);
+            assert_eq!((row.m, row.n, row.k), s.mnk());
+            assert_eq!(row.macs, s.macs());
+            assert!(!row.notes.contains("MISMATCH"), "{}", row.notes);
+        }
+        let path = std::env::temp_dir().join(format!("tcbench-census-{}.csv", std::process::id()));
+        census
+            .write_csv(path.to_str().unwrap())
+            .expect("the census CSV");
+        let text = std::fs::read_to_string(&path).expect("the census CSV");
+        let _ = std::fs::remove_file(&path);
+        let cells: Vec<&str> = text.lines().skip(1).collect();
+        assert_eq!(cells.len(), engines.len());
+        for line in cells {
+            assert!(line.contains(&format!(",{},c64,", s.case_id())), "{line}");
+            assert!(line.ends_with(",ok,"), "{line}");
+        }
+    }
+
+    #[test]
+    fn run_case_is_the_engine_loop_on_the_operands_it_samples() {
+        use crate::engines::run::{run_case, run_operands_into, sample_operands};
+        use crate::engines::Inputs;
+        type C = num_complex::Complex<f64>;
+        let (o, s) = one_case(&["--engines", "plan", "--family", "ij-ik-kj"]);
+        // The operands are the same every time, and the output starts at zero.
+        let (a, b, mut d) = sample_operands::<C>(&s);
+        let (a2, b2, _) = sample_operands::<C>(&s);
+        assert_eq!(a, a2);
+        assert_eq!(b, b2);
+        assert_eq!(
+            (a.len(), b.len(), d.len()),
+            (s.elems_a(), s.elems_b(), s.elems_c())
+        );
+        assert!(a.iter().any(|v| v.norm_sqr() > 0.0));
+        assert!(b.iter().any(|v| v.norm_sqr() > 0.0));
+        assert!(a != b, "A and B are sampled in turn");
+        assert!(d.iter().all(|v| v.norm_sqr() == 0.0));
+
+        let mut results = Results::default();
+        let given = tcontract_bench::threads::BenchThreads::new(1, |_| ()).with_exec(|exec, _| {
+            run_case::<C>(&s, &o, exec, &mut results, None);
+            let inputs = Inputs {
+                a: &a,
+                b: &b,
+                conj_a: false,
+                conj_b: false,
+                recorded: None,
+                allowance: None,
+            };
+            run_operands_into::<C>(&s, &o, exec, &inputs, None, &mut d)
+        });
+        // The caller's view: nothing kept, the one arm wrote it, where it is.
+        assert!(given.outputs.is_empty());
+        assert_eq!(given.rows.len(), 1);
+        assert_eq!(given.written.len(), 1);
+        assert_eq!(given.written[0].1, d.as_ptr() as usize);
+        assert!(
+            d.iter().any(|v| v.norm_sqr() > 0.0),
+            "the arm wrote the view"
+        );
+        // The same row, name for name and note for note: one loop.
+        assert_eq!(results.rows.len(), 1);
+        let (sampled, own) = (&results.rows[0], &given.rows[0]);
+        for (what, sampled, own) in [
+            ("case", sampled.case.as_str(), own.case.as_str()),
+            (
+                "base_case",
+                sampled.base_case.as_str(),
+                own.base_case.as_str(),
+            ),
+            ("layout", sampled.layout.as_str(), own.layout.as_str()),
+            ("dtype", sampled.dtype.as_str(), own.dtype.as_str()),
+            ("engine", sampled.engine.as_str(), own.engine.as_str()),
+            ("notes", sampled.notes.as_str(), own.notes.as_str()),
+        ] {
+            assert_eq!(sampled, own, "{what}");
+        }
+        assert_eq!(
+            (sampled.m, sampled.n, sampled.k, sampled.macs),
+            (own.m, own.n, own.k, own.macs)
+        );
+    }
 }

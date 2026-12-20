@@ -139,6 +139,9 @@ pub struct Operand {
     pub len: Vec<isize>,
     pub stride: Vec<isize>,
     pub labels: Vec<c_char>,
+    /// Whether the tensor is read conjugated (`conj` of `tblis_tensor`): a
+    /// view of the same buffer, which TBLIS 2.0's multiplication takes.
+    pub conj: bool,
 }
 
 impl Operand {
@@ -149,13 +152,20 @@ impl Operand {
             len: extents.iter().map(|&x| x as isize).collect(),
             stride: strides.iter().map(|&x| x as isize).collect(),
             labels: l,
+            conj: false,
         }
+    }
+
+    /// The same operand, read conjugated.
+    pub fn conjugate(mut self) -> Self {
+        self.conj = true;
+        self
     }
 
     pub fn tensor(&mut self, ty: c_int, scalar: tblis_scalar, data: *mut c_void) -> tblis_tensor {
         tblis_tensor {
             ty,
-            conj: 0,
+            conj: self.conj as c_int,
             scalar,
             data,
             ndim: self.len.len() as c_int,

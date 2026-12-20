@@ -81,7 +81,7 @@ fn declared_shape(spec: &str, family: &str) -> (String, String, String) {
 
 /// One CSV field, quoted when it carries a comma or a quote so a note or a JSON
 /// sample list cannot shift the columns.
-fn csv_field(v: impl AsRef<str>) -> String {
+pub fn csv_field(v: impl AsRef<str>) -> String {
     let v = v.as_ref();
     if v.contains(',') || v.contains('"') {
         format!("\"{}\"", v.replace('"', "\"\""))
@@ -91,6 +91,7 @@ fn csv_field(v: impl AsRef<str>) -> String {
 }
 
 impl Results {
+    #[allow(dead_code)]
     pub fn push(&mut self, r: Row) {
         self.rows.push(r);
     }
@@ -326,6 +327,23 @@ impl Census {
                 c.note = note.to_string();
             }
         }
+    }
+
+    /// The `(status, note)` a declared cell carries, for a caller that
+    /// asserts on the reasons: `None` for a cell the census does not
+    /// declare.  Only the zqcbench tests read it, so it exists under
+    /// `cfg(test)` alone and stays out of every production bin.
+    //
+    // INVARIANT: only the zqcbench tests call it; the qcbench and tcbench
+    // test builds compile this module with `cfg(test)` too and never call
+    // it, so the method is dead there by construction.
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub fn note_of(&self, family: &str, dtype: &str, row: &str) -> Option<(&str, &str)> {
+        self.rows
+            .iter()
+            .find(|c| c.family == family && c.dtype == dtype && c.row == row)
+            .map(|c| (c.status, c.note.as_str()))
     }
 
     pub fn write_csv(&self, path: &str) -> std::io::Result<()> {
