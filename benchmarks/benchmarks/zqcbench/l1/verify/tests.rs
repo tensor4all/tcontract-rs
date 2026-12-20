@@ -3,6 +3,7 @@
 //! and the first of them what the rest are compared with.
 
 use std::collections::BTreeMap;
+use std::process::ExitCode;
 
 use num_complex::Complex;
 use tcontract_bench::seed::manifest::{Realization, SeedManifest, View};
@@ -1047,4 +1048,49 @@ fn cross_layout_output_comparison_uses_logical_c_order() {
     let base = crate::l1::control::base_order(&call::plan_case(&plan));
     let borrowed = super::canonical_output(&stored, &plan, &base).expect("base C order");
     assert!(matches!(borrowed, std::borrow::Cow::Borrowed(_)));
+}
+
+
+#[test]
+fn a_control_error_cannot_be_filtered_into_success_by_dtype() {
+    let manifest = SeedManifest::corpus();
+    let opts = crate::l1::standard_options(
+        &[
+            "--control".to_string(),
+            "work=0".to_string(),
+            "--family".to_string(),
+            "pbc_r_ri_gdf_hf_corpus/coulomb.matrix".to_string(),
+            "--dtype".to_string(),
+            "f64".to_string(),
+        ],
+        1,
+    );
+    let status = with_exec(|exec| super::run(&opts, manifest, exec));
+    assert_eq!(status, ExitCode::from(crate::l1::INCOMPLETE));
+}
+
+#[test]
+fn an_explicit_tier_two_work_diagnostic_verifies_at_unit_extents() {
+    let manifest = SeedManifest::corpus();
+    let opts = control_options(
+        "work=1",
+        "cd_x2camf_ccsd_t_corpus/T.energy.w_v",
+        "2",
+    );
+    let status = with_exec(|exec| super::run(&opts, manifest, exec));
+    assert_eq!(status, ExitCode::SUCCESS);
+}
+
+
+#[test]
+fn default_selection_has_only_the_original_l1_cells() {
+    let manifest = SeedManifest::corpus();
+    let opts = crate::l1::standard_options(&[], 1);
+    with_exec(|exec| {
+        let selection = super::Selection::new(manifest, &opts, exec, false);
+        assert_eq!(selection.calls.len(), 63);
+        assert!(selection.calls.iter().all(|call| call.control.is_none()));
+        assert!(selection.calls.iter().all(|call| call.id() == call.row.name()));
+        assert!(selection.calls.iter().all(|call| call.row.tier == 1));
+    });
 }

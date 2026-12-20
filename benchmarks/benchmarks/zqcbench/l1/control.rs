@@ -74,32 +74,51 @@ pub enum LayoutRequest {
 impl LayoutRequest {
     /// Parse `base`, `reverse-b`, `reverse`, `interleaved`, `grouped:N`,
     /// `canonical`, or `a=…;b=…;c=…` (labels fastest first).
+    ///
+    /// # Errors
+    ///
+    /// [`ControlError::Invalid`] for an unknown name, malformed grouped index,
+    /// missing/duplicate role, or unexpected field.
     pub fn parse(text: &str) -> Result<Self, ControlError> {
         let text = text.trim();
-        let grouped = text.strip_prefix("grouped:").map(|index| {
-            index
+        if let Some(index) = text.strip_prefix("grouped:") {
+            return index
                 .parse()
                 .map(LayoutRequest::Grouped)
-                .map_err(|_| ControlError::Invalid(format!("layout {text:?}: grouped index is not a non-negative integer")))
-        });
+                .map_err(|_| {
+                    ControlError::Invalid(format!(
+                        "layout {text:?}: grouped index is not a non-negative integer"
+                    ))
+                });
+        }
         let request = match text {
             "base" | "row-major" => LayoutRequest::Base,
             "reverse-b" | "reverse_b" => LayoutRequest::ReverseB,
             "reverse" => LayoutRequest::Reverse,
             "interleaved" => LayoutRequest::Interleaved,
             "canonical" | "aligned" => LayoutRequest::Canonical,
-            _ if grouped.is_some() => grouped.expect("matched above")?,
             _ => {
                 let mut labels = [None, None, None];
-                for (index, role) in ["a", "b", "c"].iter().enumerate() {
-                    for part in text.split(';') {
-                        if let Some(value) = part.trim().strip_prefix(&format!("{role}=")) {
-                            if labels[index].replace(value.to_string()).is_some() {
-                                return Err(ControlError::Invalid(format!(
-                                    "layout {text:?}: role {role} is named twice"
-                                )));
-                            }
+                for part in text.split(';') {
+                    let (role, value) = part.trim().split_once('=').ok_or_else(|| {
+                        ControlError::Invalid(format!(
+                            "layout {text:?}: expected a=…;b=…;c=…"
+                        ))
+                    })?;
+                    let index = match role {
+                        "a" => 0,
+                        "b" => 1,
+                        "c" => 2,
+                        _ => {
+                            return Err(ControlError::Invalid(format!(
+                                "layout {text:?}: unknown role {role:?}"
+                            )))
                         }
+                    };
+                    if labels[index].replace(value.to_string()).is_some() {
+                        return Err(ControlError::Invalid(format!(
+                            "layout {text:?}: role {role} is named twice"
+                        )));
                     }
                 }
                 let [Some(a), Some(b), Some(c)] = labels else {
@@ -234,6 +253,11 @@ impl Control {
     }
 
     /// Parse one `--control` value.
+    ///
+    /// # Errors
+    ///
+    /// [`ControlError::Invalid`] for malformed or unknown controls and values;
+    /// layout parsing uses the same variant for malformed order declarations.
     pub fn parse(text: &str) -> Result<Self, ControlError> {
         let (name, value) = text.split_once('=').ok_or_else(|| {
             ControlError::Invalid(format!(
@@ -300,6 +324,11 @@ impl Control {
     }
 
     /// Parse the extent-only value accepted by `--base`.
+    ///
+    /// # Errors
+    ///
+    /// [`ControlError::Invalid`] for malformed input or a layout/dtype target,
+    /// which is not an extent base.
     pub fn parse_base(text: &str) -> Result<ExtentTarget, ControlError> {
         let control = Self::parse(text)?;
         if control.kind.has_extent_target() {
@@ -313,6 +342,10 @@ impl Control {
     }
 
     /// Fix the extents beneath a layout or dtype control.
+    ///
+    /// # Errors
+    ///
+    /// [`ControlError::Invalid`] for an extent primary control or a second base.
     pub fn set_base(&mut self, base: ExtentTarget) -> Result<(), ControlError> {
         if self.kind.has_extent_target() || self.base.is_some() {
             return Err(ControlError::Invalid(

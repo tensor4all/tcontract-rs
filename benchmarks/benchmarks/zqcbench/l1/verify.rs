@@ -525,6 +525,10 @@ impl<'a> Selected<'a> {
             .reference_blocker
             .as_ref()
             .map_or_else(|| "none".to_string(), |blocker| blocker.short().to_string());
+        let reference_blocker_detail = self
+            .reference_blocker
+            .as_ref()
+            .map_or_else(|| "none".to_string(), |blocker| blocker.detail());
         let mut fields = vec![
             "l2_evidence=1".to_string(),
             format!("control={}", control.kind.name()),
@@ -532,6 +536,7 @@ impl<'a> Selected<'a> {
             format!("base_control={}", control.base_evidence()),
             format!("reference_tier={}", self.row.tier),
             format!("reference_blocker={reference_blocker}"),
+            format!("reference_blocker_detail={reference_blocker_detail}"),
             format!(
                 "cap_policy={}",
                 if control.is_legacy() { "reference" } else { "realized" }
@@ -542,6 +547,19 @@ impl<'a> Selected<'a> {
             format!("value_source={}", self.source.name()),
         ];
         if let Some(reference) = &self.reference_plan {
+            fields.push(format!(
+                "reference_extents={}",
+                reference
+                    .labels
+                    .iter()
+                    .map(|(label, extent)| format!("{label}:{extent}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ));
+            fields.push(format!(
+                "reference_c64_footprint={}",
+                reference.numbers.footprint
+            ));
             let away = self
                 .plan
                 .as_ref()
@@ -1156,7 +1174,7 @@ fn run_call<T>(
         return;
     };
     let call: Call<T> = call;
-    if selected.control.as_ref().is_some_and(|control| control.kind == ControlKind::Layout) {
+    if selected.control.is_some() {
         let route = call::route_evidence::<T>(
             selected.plan.as_ref().expect("a runnable control has a plan"),
             &selected.layout,

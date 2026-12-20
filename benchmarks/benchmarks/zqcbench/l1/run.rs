@@ -12,7 +12,6 @@ use tcontract_bench::seed::manifest::SeedManifest;
 use tcontract_exec::Exec;
 
 use super::call;
-use super::control::ControlKind;
 use super::verify;
 use super::{SeedOptions, FAILED, INCOMPLETE};
 use crate::engines::{gflops, BenchElem};
@@ -155,7 +154,7 @@ where
         diagnostic,
     )?;
     let call = made.with_rounding_bound(exec)?;
-    let route_notes = if selected.control.as_ref().is_some_and(|control| control.kind == ControlKind::Layout) {
+    let route_notes = if selected.control.is_some() {
         let route = call::route_evidence::<T>(
             selected.plan.as_ref().expect("a runnable control has a plan"),
             &selected.layout,
