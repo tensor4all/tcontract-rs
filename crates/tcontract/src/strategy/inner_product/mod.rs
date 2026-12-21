@@ -206,12 +206,6 @@ impl InnerProductPlan {
         self.h_inner
     }
 
-    /// The split at `width` lanes. Test support.
-    #[cfg(test)]
-    fn split_for_test(&self, width: usize) -> Split {
-        self.split(width)
-    }
-
     /// The lane split for a call at `width` participants.
     fn split(&self, width: usize) -> Split {
         let (h, k) = (self.h.extent, self.k.extent);
@@ -257,23 +251,68 @@ impl InnerProductPlan {
         d: *mut T,
         write: Write,
     ) -> Done {
-        let o = Origins { a, b, d };
+        let (h, k) = (self.h.extent, self.k.extent);
+        let serial_ns = (h * k) as f64 * (2 * size_of::<T>()) as f64 / BYTES_PER_NS;
+        let width = exec.width_for(serial_ns, 1);
+        // SAFETY: the caller's contract.
+        unsafe { self.run_at_width(exec, width, alpha, Origins { a, b, d }, write) }
+    }
+
+    /// [`run`](Self::run) at a given lane width. Test support: the tests pin
+    /// every split, whatever width the host's dispatch costs would choose.
+    ///
+    /// # Safety
+    ///
+    /// As [`run`](Self::run).
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn run_width_for_test<T: Scalar>(
+        &self,
+        exec: &mut Exec<'_>,
+        width: usize,
+        alpha: T,
+        a: *const T,
+        b: *const T,
+        d: *mut T,
+        write: Write,
+    ) -> Done {
+        // SAFETY: the caller's contract.
+        unsafe { self.run_at_width(exec, width, alpha, Origins { a, b, d }, write) }
+    }
+
+    /// The conjugation flags lifted to the operand types.
+    ///
+    /// # Safety
+    ///
+    /// As [`run`](Self::run).
+    unsafe fn run_at_width<T: Scalar>(
+        &self,
+        exec: &mut Exec<'_>,
+        width: usize,
+        alpha: T,
+        o: Origins<T>,
+        write: Write,
+    ) -> Done {
         match (self.conj_a, self.conj_b) {
             // `Cj` is the identity for a real type, so its arms collapse.
-            (false, false) => unsafe { self.run_ops::<T, Identity, Identity>(exec, alpha, o, write) },
+            (false, false) => unsafe {
+                self.run_ops::<T, Identity, Identity>(exec, width, alpha, o, write)
+            },
             (true, false) => unsafe {
-                self.run_ops::<T, <T as Sealed>::Cj, Identity>(exec, alpha, o, write)
+                self.run_ops::<T, <T as Sealed>::Cj, Identity>(exec, width, alpha, o, write)
             },
             (false, true) => unsafe {
-                self.run_ops::<T, Identity, <T as Sealed>::Cj>(exec, alpha, o, write)
+                self.run_ops::<T, Identity, <T as Sealed>::Cj>(exec, width, alpha, o, write)
             },
             (true, true) => unsafe {
-                self.run_ops::<T, <T as Sealed>::Cj, <T as Sealed>::Cj>(exec, alpha, o, write)
+                self.run_ops::<T, <T as Sealed>::Cj, <T as Sealed>::Cj>(
+                    exec, width, alpha, o, write,
+                )
             },
         }
     }
 
-    /// The split and the lanes, with the conjugation flags lifted to types.
+    /// The split and the lanes.
     ///
     /// # Safety
     ///
@@ -281,13 +320,12 @@ impl InnerProductPlan {
     unsafe fn run_ops<T: Scalar, OA: ElementOp<T>, OB: ElementOp<T>>(
         &self,
         exec: &mut Exec<'_>,
+        width: usize,
         alpha: T,
         o: Origins<T>,
         write: Write,
     ) -> Done {
         let (h, k) = (self.h.extent, self.k.extent);
-        let serial_ns = (h * k) as f64 * (2 * size_of::<T>()) as f64 / BYTES_PER_NS;
-        let width = exec.width_for(serial_ns, 1);
         // Writes one finished sum into D under the call's update contract.
         // SAFETY (of each call): `i < h`, so the slot is one element of the
         // validated injective D, written by exactly one lane.
@@ -391,12 +429,10 @@ impl InnerProductPlan {
         }
         let contiguous = ka == 1 && kb == 1;
         for i in items {
-            let pa = o
-                .a
-                .wrapping_offset(i as isize * self.h.a + ks.start as isize * ka);
-            let pb = o
-                .b
-                .wrapping_offset(i as isize * self.h.b + ks.start as isize * kb);
+            let pa =
+                o.a.wrapping_offset(i as isize * self.h.a + ks.start as isize * ka);
+            let pb =
+                o.b.wrapping_offset(i as isize * self.h.b + ks.start as isize * kb);
             let s = if contiguous {
                 // SAFETY: unit contracted stride; `len` elements of item `i`.
                 unsafe {

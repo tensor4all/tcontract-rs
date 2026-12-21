@@ -81,12 +81,12 @@ fn a_batch_of_dots_selects_the_inner_product_route() {
                 let p = problem(dtype, &dims, &strides, h, &la, &lb);
                 let planned = inner_product_plan(&p);
                 assert!(planned.is_some(), "h={h} k={k} hc={hc} {dtype:?}");
-                // The traversal follows the unit-stride axis, never a size.
-                // One pass per contracted element needs the batch axis at unit
-                // stride in A, B and D, and enough items to pay a call; with
-                // k == 1 both axes have unit stride.
-                let per_k = h >= 16 && (hc || k == 1);
-                assert_eq!(planned.unwrap().per_k_for_test(), per_k);
+                // The traversal follows the unit-stride axis, never a size:
+                // batch-inner needs the batch axis at unit stride in A and B
+                // and more than one item; with k == 1 both axes have unit
+                // stride.
+                let h_inner = h > 1 && (hc || k == 1);
+                assert_eq!(planned.unwrap().h_inner_for_test(), h_inner);
             }
             let p = problem(DType::F64, &dims, &strides, h, &la, &lb);
             let plan = Plan::<f64>::from_problem(p, &PlanConfig::default()).unwrap();
@@ -387,6 +387,8 @@ fn overwrite_never_reads_the_destination() {
         }
     }
 }
+
+mod fused;
 
 /// `<layout, h, k, output bits>` from the faer route on `origin/main`.
 type F64BaselineRow = (&'static str, usize, usize, &'static [u64]);
