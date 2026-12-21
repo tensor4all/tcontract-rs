@@ -6,8 +6,8 @@ use std::process::ExitCode;
 use tcontract_bench::seed::manifest::SeedManifest;
 use tcontract_exec::Exec;
 
-use super::super::{standard_options, usage, SeedOptions};
-use super::run;
+use super::super::{standard_options, usage, verify, SeedOptions};
+use super::{record_successful_census, run};
 
 fn with_exec<R>(f: impl FnOnce(&mut Exec<'_>) -> R) -> R {
     tcontract_bench::threads::BenchThreads::new(1, |_| ()).with_exec(|exec, _| f(exec))
@@ -126,6 +126,58 @@ fn standard_run_times_one_canonical_call_per_row() {
     assert!(text.contains("seeded"));
     assert!(!text.contains("scope="));
     let _ = std::fs::remove_file(csv);
+}
+
+#[test]
+fn successful_run_census_records_planner_route_by_engine() {
+    let manifest = SeedManifest::corpus();
+    let opts = options(&[
+        "--control",
+        "layout=a=nlm;b=m;c=ln",
+        "--base",
+        "scale=0.25",
+        "--family",
+        "pbc_r_ri_gw_corpus/sigma.green",
+        "--dtype",
+        "c64",
+    ]);
+    with_exec(|exec| {
+        let mut selection = verify::Selection::new(manifest, &opts, exec, false);
+        let selected = selection.calls[0].clone();
+        let route = super::super::call::RouteEvidence {
+            base: "base".to_string(),
+            selected: "selected".to_string(),
+            changed: true,
+        };
+        let rows: Vec<_> = crate::ENGINE_ORDER
+            .iter()
+            .map(|engine| ("c64", *engine))
+            .collect();
+        record_successful_census(&mut selection, &selected, &opts, &rows, Some(&route));
+        for &engine in crate::ENGINE_ORDER {
+            let (_, note) = selection
+                .census
+                .note_of(&selected.id(), "c64", engine)
+                .expect("a successful census cell");
+            if engine == "plan" {
+                for field in [
+                    "planner_route_base=base",
+                    "planner_route_selected=selected",
+                    "planner_route_changed=true",
+                ] {
+                    assert!(note.contains(field), "plan: missing {field}: {note}");
+                }
+            } else {
+                for field in [
+                    "planner_route_base=not_applicable",
+                    "planner_route_selected=not_applicable",
+                    "planner_route_changed=not_applicable",
+                ] {
+                    assert!(note.contains(field), "{engine}: missing {field}: {note}");
+                }
+            }
+        }
+    });
 }
 
 #[test]
