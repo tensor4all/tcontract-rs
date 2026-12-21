@@ -797,6 +797,13 @@ where
         false => None,
         true => Some(TeamMap::read(exec, team_width)),
     };
+    // INVARIANT: `execution_geometry` keeps lanes and `p` within the budget,
+    // so the narrowed token has exactly one participant per cell.
+    assert!(
+        team.as_ref().is_none_or(|t| t.width == team_width),
+        "team of {team_width} exceeds budget {}",
+        exec.budget()
+    );
     // On the team route a barrier-bearing call's column groups are the L3
     // domains (BLIS's `jc` split): domain `g` of `D` packs its own panel and
     // its members are that group's row strips. At one domain that is `p x 1`;

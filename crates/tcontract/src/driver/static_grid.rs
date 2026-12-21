@@ -221,8 +221,12 @@ pub(super) unsafe fn run_strip<T>(
                     if w1 > w0 {
                         #[cfg(feature = "phase-timing")]
                         let _phase = crate::phase::scope(1);
+                        // Only the team route's packs: the provider route's
+                        // run concurrently in other tests.
                         #[cfg(test)]
-                        super::team_trace::pack(bp_ptr as usize);
+                        if !bpart.base.is_null() {
+                            super::team_trace::pack(bp_ptr as usize);
+                        }
                         // SAFETY: slivers `w0..w1` are this thread's alone.
                         unsafe { pack_b_slivers::<T>(cx, &ep, w0, w1) };
                     }
