@@ -57,9 +57,9 @@ struct Lay {
 /// The layouts under test, by name.
 const LAYOUTS: [&str; 5] = [
     // `pi`: column-major, the batch axis contiguous.
-    "pi", // `ip`: transposed, the contracted axis contiguous.
-    "ip", // Both axes strided, with padding between columns.
-    "pad", // The batch axis reversed.
+    "pi",    // `ip`: transposed, the contracted axis contiguous.
+    "ip",    // Both axes strided, with padding between columns.
+    "pad",   // The batch axis reversed.
     "rev_h", // The contracted axis reversed, the batch axis contiguous.
     "rev_k",
 ];

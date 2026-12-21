@@ -102,6 +102,10 @@ path = "benchmarks/tcontract/exec_entry/exec_entry.rs"
 name = "fused_gemm"
 path = "benchmarks/tcontract/fused_gemm/fused_gemm.rs"
 
+[[bin]]
+name = "inner_product"
+path = "benchmarks/tcontract/inner_product/inner_product.rs"
+
 [dev-dependencies]
 # The self-dependency turns the lib's `fixture` feature on for the test
 # targets only: the ZQCBench record fixture's adapter (`seed::record`)

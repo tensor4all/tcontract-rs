@@ -25,7 +25,8 @@
 //! threshold:
 //!
 //! * **batch-inner** — the batch axis has unit stride in A and B (`pi,pi->p`
-//!   column-major): items are taken in blocks of [`H_BLOCK`], and for each
+//!   column-major): items are taken in blocks of [`H_BLOCK`] (four contracted
+//!   indices per sweep of the block's accumulators), and for each
 //!   contracted element one contiguous, vectorizable pass adds the products
 //!   into the block's accumulators. Every output accumulates in ascending k;
 //! * **contracted-inner** — otherwise (`ip,ip->p`, or any other layout): one
@@ -43,7 +44,7 @@
 //! rate the planner uses for the other strategies: the pass moves two operand
 //! elements per multiply-add. With enough items the items are split into
 //! contiguous ranges, one per lane, each writing its own part of D. With few
-//! items (fewer than one [`H_BLOCK`] per lane in the batch-inner traversal, or
+//! items (fewer than [`SMALL_BLOCK`] per lane in the batch-inner traversal, or
 //! fewer than the width in the other) the contracted axis is split instead:
 //! each lane sums its range of k for every item into a per-call scratch row,
 //! and the rows are added in lane order on the calling thread, so a given width
@@ -73,10 +74,18 @@ pub(crate) enum Write {
 }
 
 /// Items per block of the batch-inner traversal: the accumulators of one block
-/// live in a stack array and stay in L1 across the whole contracted range.
-/// 64 items are 512 bytes of f64 (eight 64-byte lines), long enough for every
-/// vector width this crate targets.
-const H_BLOCK: usize = 64;
+/// live in a stack array and stay in L1 across the whole contracted range, and
+/// each contracted index is one contiguous read of the block's items. 512 f64
+/// are 4 KiB per operand row. Measured on the M5 Max at one thread (#186,
+/// `pi,pi->p`, f64): `4096 x 4096` took 14.6 ms with 64-item blocks, 7.2 ms
+/// with 256 and 5.6 ms with 512 (short rows defeat the prefetcher at a 32 KiB
+/// row stride), with the other cells within noise.
+const H_BLOCK: usize = 512;
+
+/// The block of a range of at most this many items, and the fewest items a lane
+/// of the batch-inner traversal is given: 64 f64 are eight 64-byte lines, so two
+/// lanes never share a line of an operand row.
+const SMALL_BLOCK: usize = 64;
 
 /// Independent partial sums of a dot over a unit-stride contracted axis: enough
 /// to cover the add latency at two vector ports for f64 on the targeted hosts,
@@ -214,7 +223,7 @@ impl InnerProductPlan {
         }
         // An item range of the batch-inner traversal is worth a lane only when
         // it fills a block; below that the lanes would share every line.
-        let min_items = if self.h_inner { H_BLOCK } else { 1 };
+        let min_items = if self.h_inner { SMALL_BLOCK } else { 1 };
         if h >= width * min_items {
             let chunk = h.div_ceil(width).next_multiple_of(min_items);
             return Split::Items {
@@ -350,7 +359,7 @@ impl InnerProductPlan {
             Split::Contracted { lanes, chunk } => {
                 // INVARIANT: one row of `h` partial sums per lane, allocated once
                 // per call; this split is taken only when `h` is below the width
-                // times one block, so the scratch is at most `width * H_BLOCK`
+                // times one small block, so the scratch is below `width * width * SMALL_BLOCK`
                 // elements per lane row set.
                 let mut scratch = vec![<T as Element>::zero(); lanes * h];
                 let rows = Rows(scratch.as_mut_ptr());
@@ -395,35 +404,12 @@ impl InnerProductPlan {
         let (ka, kb) = (self.k.a, self.k.b);
         let len = ks.end - ks.start;
         if self.h_inner {
-            let mut acc = [zero; H_BLOCK];
-            let mut i0 = items.start;
-            while i0 < items.end {
-                let n = H_BLOCK.min(items.end - i0);
-                let acc = &mut acc[..n];
-                acc.fill(zero);
-                // INVARIANT: unit batch stride in A and B (`h_inner`), so the
-                // `n` items at one contracted index are contiguous in each.
-                let mut pa = o.a.wrapping_offset(i0 as isize + ks.start as isize * ka);
-                let mut pb = o.b.wrapping_offset(i0 as isize + ks.start as isize * kb);
-                for _ in 0..len {
-                    // SAFETY: `pa`/`pb` address items `i0..i0 + n` at one
-                    // contracted index inside the validated layouts.
-                    let (xa, xb) = unsafe {
-                        (
-                            core::slice::from_raw_parts(pa, n),
-                            core::slice::from_raw_parts(pb, n),
-                        )
-                    };
-                    for ((s, &x), &y) in acc.iter_mut().zip(xa).zip(xb) {
-                        *s = *s + OA::apply(x) * OB::apply(y);
-                    }
-                    pa = pa.wrapping_offset(ka);
-                    pb = pb.wrapping_offset(kb);
-                }
-                for (j, &s) in acc.iter().enumerate() {
-                    emit(i0 + j, s);
-                }
-                i0 += n;
+            // A short item range takes the small block: initializing the
+            // large accumulator array would cost more than the call's work.
+            if items.end - items.start <= SMALL_BLOCK {
+                unsafe { self.h_inner_sums::<T, OA, OB, SMALL_BLOCK>(o, items, ks, emit) };
+            } else {
+                unsafe { self.h_inner_sums::<T, OA, OB, H_BLOCK>(o, items, ks, emit) };
             }
             return;
         }
@@ -446,6 +432,83 @@ impl InnerProductPlan {
                 unsafe { dot_strided::<T, OA, OB>(pa, ka, pb, kb, len) }
             };
             emit(i, s);
+        }
+    }
+
+    /// The batch-inner traversal of [`sums`](Self::sums) in blocks of `B` items.
+    ///
+    /// # Safety
+    ///
+    /// As [`sums`](Self::sums), on an `h_inner` plan.
+    unsafe fn h_inner_sums<T: Scalar, OA: ElementOp<T>, OB: ElementOp<T>, const B: usize>(
+        &self,
+        o: Origins<T>,
+        items: core::ops::Range<usize>,
+        ks: core::ops::Range<usize>,
+        mut emit: impl FnMut(usize, T),
+    ) {
+        let zero = <T as Element>::zero();
+        let (ka, kb) = (self.k.a, self.k.b);
+        let len = ks.end - ks.start;
+        let mut acc = [zero; B];
+        let mut i0 = items.start;
+        while i0 < items.end {
+            let n = B.min(items.end - i0);
+            let acc = &mut acc[..n];
+            acc.fill(zero);
+            // INVARIANT: unit batch stride in A and B (`h_inner`), so the
+            // `n` items at one contracted index are contiguous in each.
+            let mut pa = o.a.wrapping_offset(i0 as isize + ks.start as isize * ka);
+            let mut pb = o.b.wrapping_offset(i0 as isize + ks.start as isize * kb);
+            // SAFETY (of every slice below): `pa`/`pb` plus `r` contracted
+            // steps, `r < len - kk`, address items `i0..i0 + n` at one
+            // contracted index inside the validated layouts.
+            let row = |p: *const T, r: isize, s: isize| unsafe {
+                core::slice::from_raw_parts(p.wrapping_offset(r * s), n)
+            };
+            let mut kk = 0;
+            // Four contracted indices per sweep of the accumulators: each
+            // item still adds its products in ascending k, one rounding per
+            // add, but the accumulators are loaded and stored a quarter as
+            // often.
+            while kk + 4 <= len {
+                let (a0, a1, a2, a3) = (
+                    row(pa, 0, ka),
+                    row(pa, 1, ka),
+                    row(pa, 2, ka),
+                    row(pa, 3, ka),
+                );
+                let (b0, b1, b2, b3) = (
+                    row(pb, 0, kb),
+                    row(pb, 1, kb),
+                    row(pb, 2, kb),
+                    row(pb, 3, kb),
+                );
+                for j in 0..n {
+                    let mut v = acc[j];
+                    v = v + OA::apply(a0[j]) * OB::apply(b0[j]);
+                    v = v + OA::apply(a1[j]) * OB::apply(b1[j]);
+                    v = v + OA::apply(a2[j]) * OB::apply(b2[j]);
+                    v = v + OA::apply(a3[j]) * OB::apply(b3[j]);
+                    acc[j] = v;
+                }
+                pa = pa.wrapping_offset(4 * ka);
+                pb = pb.wrapping_offset(4 * kb);
+                kk += 4;
+            }
+            while kk < len {
+                let (xa, xb) = (row(pa, 0, ka), row(pb, 0, kb));
+                for ((s, &x), &y) in acc.iter_mut().zip(xa).zip(xb) {
+                    *s = *s + OA::apply(x) * OB::apply(y);
+                }
+                pa = pa.wrapping_offset(ka);
+                pb = pb.wrapping_offset(kb);
+                kk += 1;
+            }
+            for (j, &s) in acc.iter().enumerate() {
+                emit(i0 + j, s);
+            }
+            i0 += n;
         }
     }
 }
