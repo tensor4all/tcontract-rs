@@ -156,6 +156,18 @@ impl GemmBatch {
     /// towards [`required_len`](Self::required_len), so a consumer can slice
     /// every operand.
     ///
+    /// # Allocation
+    ///
+    /// `new` is a prepare-time constructor, not a per-call entry: for `J`
+    /// jobs it allocates five vectors up front — the checked output intervals,
+    /// the output order, the shape-sorted job ids, the concatenated group ids
+    /// and the group ranges — plus two vectors that grow amortized (the group
+    /// segments and the runs), and it sorts three of them, the job ids by
+    /// shape in `O(J log J)`. A caller that rebuilds its job list per call
+    /// pays this on every call; the capacity-keeping reuse entry
+    /// (`GemmBatch::rebuild`) is a follow-up of
+    /// tensor4all/tcontract-rs#211, to be weighed against this baseline.
+    ///
     /// # Errors
     ///
     /// The error names the lowest failing job id:

@@ -400,6 +400,18 @@ The public surface was proposed on the issue before implementation and approved 
 | Which values are per call? | **Decided (maintainer):** ops and `ScalarKind` live in `GemmBatch` (prepare time: the ld rules and the byte spans depend on them); `alpha` and `beta` stay execute arguments of the consuming plan, and the consumer rejects `beta ≠ 0` for its uninitialized entry (the crate checks only layout and coverage, `check_fresh_cover`). | `crates/t4a-desc/src/gemm.rs` |
 | Release order? | **Decided (maintainer):** `t4a-desc` is released with the next tcontract release. Until then cpueinsum may use a commit-pinned git dependency on a branch only, never on main. Publishing still needs the per-release approval naming the package. | REPOSITORY_RULES.md "Publication And Publish-Safety" |
 
+## 2026-12-22 t4a-desc follow-ups from mapping a block-sparse caller ([#211](https://github.com/tensor4all/tcontract-rs/issues/211))
+
+Dispositions from the maintainer's triage on #211 (2026-11-20 issue comment), recorded so the deferred items are not reopened with new shapes.
+
+| Question | Position | Evidence |
+| --- | --- | --- |
+| Negative A/B run steps, and the rank-3-view obligation? | **Already the contract; documentation only.** `GemmRun` states that A/B strides "may be positive, zero (a shared input) or negative" and that a consumer lowering a run to a strided batch or a rank-3 view must accept zero and negative A/B strides or split the run. The wording landed on main after the maintainer's triage comment, so no change was needed. | `crates/t4a-desc/src/gemm/batch.rs` (`GemmRun`) |
+| `GemmBatch::new`'s allocation count? | **Documented as the baseline for reuse.** `new` allocates five vectors up front (the checked output intervals, the output order, the shape-sorted job ids, the concatenated group ids, the group ranges) plus two amortized vectors (the group segments, the runs), and sorts three of them, the job ids by shape in O(J log J). A capacity-keeping `GemmBatch::rebuild` remains a follow-up, to be justified against this baseline rather than replace it unmeasured. | `GemmBatch::new` rustdoc |
+| Per-job `alpha_index` into a caller-supplied alpha table? | **Deferred.** New surface, not a wording fix; needs a design note on how the table reaches the consumer and how the index maps onto cuBLAS per-group `alpha_array` (groups keyed by `(GemmShape, alpha_index)`). The maintainer is not fixing a shape yet. | issue #211 |
+| Segmented fresh coverage for `check_fresh_cover` (sorted `(start, len)` segments with gaps)? | **Deferred**, with `alpha_index`: new surface needing the same design note. | issue #211 |
+| Strong-zero semantics (`beta = 0` does not read C; `alpha = 0` gives `beta·C` without reading A or B)? | **Deferred to land with a CPU-consumer test.** The wording is a backend obligation; the maintainer pairs it with a test that proves it when the CPU side lands, not as a promise first. | issue #211 |
+
 ## 2026-11-19 The neutral cost-model crate ([#205](https://github.com/tensor4all/tcontract-rs/issues/205))
 
 | Question | Position | Evidence |
