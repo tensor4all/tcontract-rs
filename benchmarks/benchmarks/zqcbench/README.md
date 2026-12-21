@@ -2,7 +2,8 @@
 
 `zqcbench` has one active corpus and one normal command path. The corpus is the
 70-row ZQCBench seed manifest: 63 tier-1 rows at reference extents and 7 tier-2
-rows declared with their original extents but not run. The old 105 fixed families
+rows whose reference shapes are declared but never run. Only an explicit L2 control
+may run a transformed, smaller diagnostic of an ordinary tier-2 row. The old 105 fixed families
 are retired, not maintained as a compatibility suite. Historical campaign results
 remain immutable evidence only.
 
@@ -64,9 +65,12 @@ conj(A)·B), and outputs are compared across engines, against the written-out
 conjugate and, for a reversed store, against the row-major one. Cancellation cases may use the contraction's
 documented rounding allowance rather than a plain relative-error threshold.
 
-Tier 2 is never shrunk, allocated or renamed to fit a host. Those seven rows are
-reported as not run. A row whose tensors do not realize its equation is also
-reported explicitly rather than generated with different extents.
+A tier-2 reference shape is never generated, allocated or run, even when its cap is
+raised. In the default registry those seven rows are not run. A new `--control`
+diagnostic may transform an ordinary tier-2 row to solver-chosen extents and checks
+`--max-gib` against that realized footprint before allocation. Plan-only rows never
+run. A row whose tensors do not realize its equation is reported explicitly rather
+than generated with different extents.
 
 The twelve periodic CCSD and CCSD(T) rows are **realized** rows: one call reads
 blocks of parent tensors at the k-points named by the manifest realization
@@ -96,8 +100,15 @@ says which rule held.
 | `--max-gib N` | Do not run a call whose A+B+C at reference extents exceeds N GiB (default 48 for standard commands; experimental default 2). |
 | `--base-seed N` | Override the manifest's default base seed. |
 | `--call name=k,…` | Metadata for a realized periodic call; unspecified names use the Gamma point. |
-| `--l2 FACTOR` | Scale each label's extent and store B with reversed axes. Timing there is `unverified`. |
-| `--threads N` | Host/provider thread budget. |
+| `--l2 FACTOR` | Compatibility control: scale each label's extent and store B with reversed axes. It retains reference-tier/reference-cap blocking; timing away from reference extents is `unverified`. |
+| `--control scale=F` | New uniform-scale diagnostic with realized-footprint cap and no implicit layout change. |
+| `--control work=N` | Target integer MACs at unchanged aspect. |
+| `--control footprint=N` | Target realized A+B+C bytes directly; MAC remains an output. |
+| `--control aspect=R` | Target `v/o` near reference work, using explicit domain metadata and `naux=fixed`. |
+| `--control layout=ORDER` | Change only layout: `reverse`, `reverse-b`, `interleaved`, `grouped:N`, `canonical`, or quoted `a=…;b=…;c=…` (labels fastest first). Grouped/canonical report why an unclassifiable case is not applicable. |
+| `--control dtype=c64\|f64` | Exactly-real rows may run f64 or promoted c64 at fixed extents. Complex rows are never demoted; mixed rows are not promoted. |
+| `--base TARGET` | Fix a scale/work/footprint/aspect base beneath layout or dtype. Required to make a tier-2 layout/dtype diagnostic smaller than its reference shape. |
+| `--threads N` | Host/provider thread budget. The candidate condition table declares a ladder; there is no thread-control engine knob. |
 | `--reps N` | Timed repetitions per measurement (default 5). |
 | `--prime-ms N` | Untimed time-based priming per arm (default 1500 ms). |
 | `--statistic best\|median` | Statistic of timed samples (default best; timing-v2 recorder passes `median`). |
@@ -109,6 +120,34 @@ says which rule held.
 `--size` is refused: the manifest supplies extents. Ordinary rows choose `c64` or
 `f64` from their own tensors. A row whose operands are all float64 tensors of an
 exactly-real scope runs end to end in `f64`.
+
+## L2 evidence and candidate conditions
+
+Every diagnostic gets a distinct `@l2=control:target` cell id and the
+`zqcbench-l2` regime. Every id also carries its base and reference/realized policy.
+Layout ids carry either the resolved full A/B/C tag or the explicit unresolved
+request; failed layouts report `not_applicable`, never a borrowed base tag.
+Explicit orders retain their declaration, and any unknown label is rejected.
+Layout resolution precedes unrelated plan/tier/base blockers; `not_applicable` is
+reserved for resolution failures. A rejected dtype condition retains the intrinsic
+dtype and its real byte costs. Footprint targets use the selected storage width throughout solving, cap and
+evidence. The existing 33 campaign CSV columns keep their order.
+Versioned `l2_evidence=1` data in notes records the control, target/base,
+requested/realized extents and differences, MAC, actual-dtype bytes, footprint,
+peak, intensity, full A/B/C layout, value source, reference tier/blocker, cap and
+route evidence. Layout generation and planner-route comparison are outside the
+timed region. Cross-layout output verification compares logical C order.
+
+`l1/conditions.rs` declares `zqcbench-l2-conditions/1`: a small typed candidate
+fixture with applicability, target points, `naux=fixed`, layout orders, dtype rule,
+threads ladder `[1,4,8]`, candidate probes and rationale. It is not the final plan
+3.2 probe set or a scientific conclusion, and no runtime JSON is read.
+
+The active contract uses the same deterministic seed generator for L1 and L2, so
+the old L1-real-versus-random timing condition and anchor runtime are superseded.
+FTZ/DAZ/MXCSR controls are not implemented: the generator's 2^-511 floor keeps
+normal benchmark operands and products of generated moduli out of the denormal
+range.
 
 ## Experimental tools
 

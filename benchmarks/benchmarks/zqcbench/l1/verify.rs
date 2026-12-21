@@ -3,9 +3,9 @@
 //!
 //! An engine's output is compared three ways, each where it exists: against
 //! the first engine's output of the same call, against the same engine run
-//! on the conjugate written out (a row that reads B conjugated), and against
-//! the same engine run on B stored row-major (a call that stores it
-//! reversed).  Every call runs on the operands the seed generator makes; the
+//! with either declared conjugate view written out, and against the same logical
+//! tensor in zqcbench's row-major store for every non-base diagnostic layout.
+//! Every call runs on the operands the seed generator makes; the
 //! outputs the application recorded are evidence the corpus keeps, and this
 //! command does not load them.
 //!
@@ -23,6 +23,7 @@
 //! whole process: one process per call makes it the call's own, and a process
 //! that ran several reports the largest of them.
 
+use std::borrow::Cow;
 use std::process::ExitCode;
 
 use num_complex::Complex;
@@ -30,13 +31,16 @@ use tcontract::api::Op;
 use tcontract_bench::seed::contract;
 use tcontract_bench::seed::generator::SeedElem;
 use tcontract_bench::seed::golden::Golden;
-use tcontract_bench::seed::manifest::{Realization, Row, SeedManifest, SitePlan};
+use tcontract_bench::seed::manifest::{Numbers, Realization, Row, SeedManifest, SitePlan};
+use tcontract_bench::seed::solver::{self, ExtentTarget, Solution};
 use tcontract_exec::Exec;
 
-use super::call::{self, call_name, conjugate_view_plans, Call, CallSpec, Source, L2};
+use super::call::{self, call_name, conjugate_view_plans, Call, CallSpec, Source};
+use super::control::{base_order, Control, ControlKind, ZQC_POLICY};
 use super::{peak_rss_bytes, print_environment, size, SeedOptions, FAILED, INCOMPLETE};
 use crate::engines::run::run_operands;
 use crate::engines::{distance, problem_with, BenchElem, Distance, Measured};
+use crate::layout::LayoutOrder;
 use crate::report::{Census, Table};
 use crate::Options as BenchOptions;
 
@@ -162,7 +166,7 @@ fn counts(manifest: &SeedManifest) -> String {
 
 /// What keeps a row from running here.  A row is never shrunk, nor given
 /// extents other than the reference, to make it run.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(super) enum Blocker {
     /// Tier 2: its size at the reference extents is beyond one host of this
     /// milestone.  `unplanned` says it has no plan there, on top.
@@ -180,8 +184,10 @@ pub(super) enum Blocker {
     },
     /// A tensor of the row does not fit its equation at the reference extents.
     NoPlan(String),
-    /// Above the caller's `--max-gib`.
+    /// Above the caller's `--max-gib` (reference or realized, as the control says).
     AboveCap { bytes: u64, cap_gib: f64 },
+    /// An L2 control is unsolvable or not applicable; the text is its typed error.
+    Control(String),
 }
 
 impl Blocker {
@@ -192,6 +198,7 @@ impl Blocker {
             Blocker::PlanOnly { .. } => "NOT RUN: plan only (tier 2)",
             Blocker::NoPlan(_) => "NOT RUN: no plan",
             Blocker::AboveCap { .. } => "NOT RUN: above --max-gib",
+            Blocker::Control(_) => "NOT RUN: control not applicable or unsolvable",
         }
     }
 
@@ -201,6 +208,7 @@ impl Blocker {
             Blocker::Tier2 { .. } | Blocker::PlanOnly { .. } => 0,
             Blocker::NoPlan(_) => 1,
             Blocker::AboveCap { .. } => 2,
+            Blocker::Control(_) => 1,
         }
     }
 
@@ -224,6 +232,7 @@ impl Blocker {
             ),
             Blocker::NoPlan(why) => why.clone(),
             Blocker::AboveCap { bytes, .. } => format!("A+B+C {}", size(*bytes)),
+            Blocker::Control(reason) => reason.clone(),
         }
     }
 
@@ -234,7 +243,7 @@ impl Blocker {
             Blocker::Tier2 { bytes, .. }
             | Blocker::PlanOnly { bytes, .. }
             | Blocker::AboveCap { bytes, .. } => *bytes,
-            Blocker::NoPlan(_) => 0,
+            Blocker::NoPlan(_) | Blocker::Control(_) => 0,
         }
     }
 
@@ -296,28 +305,164 @@ pub(super) fn plan_and_blocker(
 }
 
 /// One selected call, prepared once for `run` and for `verify`.  No metadata
-/// and no name: `call()` makes them at the point the loop reaches them, so a
-/// bad `--call` is refused at the same place as today (run: before the
-/// blocker; verify: only after the dtype filter).
+/// and no name: `call()` makes them when the loop reaches the selected row,
+/// before its blocker or engine execution.
 #[derive(Clone)]
 pub(super) struct Selected<'a> {
     pub row: &'a Row,
     pub index: usize,
     pub base_seed: u64,
     pub source: Source,
-    /// `L2`'s factor; `reverse_b` is always true for an L2 call.
-    pub factor: Option<f64>,
-    /// The `SitePlan` at the target extents: the reference extents, or the
-    /// L2-scaled extents; `None` for a plan-only row or a row without one.
+    pub control: Option<Control>,
+    pub solution: Option<Solution>,
+    /// The diagnostic's plan, or the reference plan for an ordinary L1 call.
     pub plan: Option<SitePlan>,
-    /// Decided from the reference footprint (`plan_and_blocker`), never from
-    /// the scaled extents.
+    /// The reference plan is retained even when the diagnostic plan is smaller.
+    pub reference_plan: Option<SitePlan>,
+    /// `None` means the diagnostic has no resolved layout; never borrow the base tag.
+    pub layout: Option<LayoutOrder>,
+    pub reference_blocker: Option<Blocker>,
+    /// What actually blocks this selected cell. A new control may clear only a
+    /// tier/cap reference blocker, never a plan-only or no-plan condition.
     pub blocker: Option<Blocker>,
-    /// `"f64"` / `"c64"`; `None` without a plan.
     pub dtype: Option<&'static str>,
 }
 
-impl Selected<'_> {
+impl<'a> Selected<'a> {
+    fn at_reference(
+        manifest: &SeedManifest,
+        row: &'a Row,
+        index: usize,
+        base_seed: u64,
+        reference_plan: Option<SitePlan>,
+        reference_blocker: Option<Blocker>,
+    ) -> Self {
+        let dtype = reference_plan.as_ref().map(|plan| {
+            if call::all_real(manifest, plan) {
+                "f64"
+            } else {
+                "c64"
+            }
+        });
+        let layout = base_order(&call::row_case(row));
+        Selected {
+            row,
+            index,
+            base_seed,
+            source: Source::Seeded,
+            control: None,
+            solution: None,
+            plan: reference_plan.clone(),
+            reference_plan,
+            layout: Some(layout),
+            reference_blocker: reference_blocker.clone(),
+            blocker: reference_blocker,
+            dtype,
+        }
+    }
+
+    fn control_error(&mut self, error: impl ToString) {
+        self.blocker = Some(Blocker::Control(error.to_string()));
+    }
+
+    fn apply_control(&mut self, manifest: &SeedManifest, opts: &SeedOptions, control: Control) {
+        self.control = Some(control.clone());
+        self.layout = None;
+        // Layout resolution depends on the equation alone. Do it before plan,
+        // tier or base gates so `not_applicable` means resolution itself failed.
+        match control.layout.resolve(&call::row_case(self.row)) {
+            Ok(order) => self.layout = Some(order),
+            Err(error) => {
+                self.plan = None;
+                self.solution = None;
+                self.control_error(error);
+                return;
+            }
+        }
+        if self.row.is_plan_only() {
+            return;
+        }
+        if self.row.is_realized() {
+            self.control_error(format!(
+                "{}: a realized Rule 2A call has the route's reference shape; L2 controls are not applicable",
+                self.row.name()
+            ));
+            return;
+        }
+        let Some(reference) = self.reference_plan.clone() else {
+            return;
+        };
+        // Storage applicability is decided before solving, so footprint targets,
+        // caps and evidence all use the same selected width.
+        let intrinsic_real = call::all_real(manifest, &reference);
+        let intrinsic = if intrinsic_real { "f64" } else { "c64" };
+        if control.kind == ControlKind::DType && !intrinsic_real {
+            self.control_error(format!(
+                "{}: dtype condition requires exactly-real operands; complex values are never demoted and mixed rows are not promoted",
+                self.row.name()
+            ));
+            return;
+        }
+        self.dtype = Some(control.dtype_name().unwrap_or(intrinsic));
+        let element_bytes = if self.dtype == Some("f64") { 8 } else { 16 };
+        if let Some(target) = control.extent_target() {
+            match solver::solve(
+                &reference,
+                &self.row.labels,
+                &ZQC_POLICY,
+                element_bytes,
+                target,
+            ) {
+                Ok(solution) => {
+                    self.source = Source::OtherExtents;
+                    self.plan = Some(solution.plan.clone());
+                    self.solution = Some(solution);
+                }
+                Err(error) => {
+                    self.plan = None;
+                    self.solution = None;
+                    self.control_error(error);
+                    return;
+                }
+            }
+        }
+
+        let Some(plan) = self.plan.clone() else {
+            return;
+        };
+        if control.is_legacy() {
+            self.blocker = self.reference_blocker.clone();
+            return;
+        }
+        if self.row.tier == 2 && plan.labels == reference.labels {
+            // A diagnostic never turns the reference tier-2 shape into a run,
+            // even when scale=1 or a layout control has no explicit L2 base.
+            self.blocker = self.reference_blocker.clone();
+            return;
+        }
+        match self.storage_numbers() {
+            Some(Ok(numbers)) => {
+                if numbers.footprint as f64 / (1u64 << 30) as f64 > opts.max_gib {
+                    self.blocker = Some(Blocker::AboveCap {
+                        bytes: numbers.footprint,
+                        cap_gib: opts.max_gib,
+                    });
+                } else {
+                    self.blocker = None;
+                }
+            }
+            Some(Err(error)) => self.control_error(error),
+            None => self.control_error("the control has no realized plan"),
+        }
+    }
+
+    /// The byte counts in the selected storage type, with checked conversions.
+    pub(super) fn storage_numbers(&self) -> Option<Result<Numbers, solver::SolveError>> {
+        let plan = self.plan.as_ref()?;
+        let element_bytes = if self.dtype == Some("f64") { 8 } else { 16 };
+        Some(solver::storage_numbers(plan, element_bytes))
+    }
+
     /// `(metadata, name)`: [`call::metadata`] (a bad `--call` dies here, exit
     /// code 2, at the same place as before) and [`call_name`].
     pub(super) fn call(&self, opts: &SeedOptions) -> (Vec<u64>, String) {
@@ -327,13 +472,6 @@ impl Selected<'_> {
         };
         let name = call_name(self.row, &metadata);
         (metadata, name)
-    }
-
-    pub(super) fn l2(&self) -> Option<L2> {
-        self.factor.map(|factor| L2 {
-            factor,
-            reverse_b: true,
-        })
     }
 
     pub(super) fn spec<'s>(&'s self, metadata: &'s [u64], name: &'s str) -> CallSpec<'s> {
@@ -348,8 +486,123 @@ impl Selected<'_> {
         }
     }
 
+    pub(super) fn id(&self) -> String {
+        match &self.control {
+            Some(control) => format!(
+                "{}@{}",
+                self.row.name(),
+                control.id(self.layout.as_ref(), &call::row_case(self.row))
+            ),
+            None => self.row.name().to_string(),
+        }
+    }
+
+    pub(super) fn evidence(&self, opts: &SeedOptions) -> String {
+        let Some(control) = &self.control else {
+            return String::new();
+        };
+        let reference_blocker = self
+            .reference_blocker
+            .as_ref()
+            .map_or_else(|| "none".to_string(), |blocker| blocker.short().to_string());
+        let reference_blocker_detail = self
+            .reference_blocker
+            .as_ref()
+            .map_or_else(|| "none".to_string(), |blocker| blocker.detail());
+        let layout_evidence =
+            control.layout_evidence(self.layout.as_ref(), &call::row_case(self.row));
+        let mut fields = vec![
+            "l2_evidence=1".to_string(),
+            format!("control={}", control.kind.name()),
+            format!("target={}", control.target()),
+            format!("base_control={}", control.base_evidence()),
+            format!("reference_tier={}", self.row.tier),
+            format!("reference_blocker={reference_blocker}"),
+            format!("reference_blocker_detail={reference_blocker_detail}"),
+            format!(
+                "cap_policy={}",
+                if control.is_legacy() {
+                    "reference"
+                } else {
+                    "realized"
+                }
+            ),
+            format!("max_gib={}", opts.max_gib),
+            format!("layout={layout_evidence}"),
+            format!("dtype={}", self.dtype.unwrap_or("unavailable")),
+            format!("value_source={}", self.source.name()),
+        ];
+        if let Some(reference) = &self.reference_plan {
+            fields.push(format!(
+                "reference_extents={}",
+                reference
+                    .labels
+                    .iter()
+                    .map(|(label, extent)| format!("{label}:{extent}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ));
+            fields.push(format!(
+                "reference_c64_footprint={}",
+                reference.numbers.footprint
+            ));
+            let away = self
+                .plan
+                .as_ref()
+                .is_some_and(|plan| plan.labels != reference.labels)
+                || (control.is_legacy() && self.plan.is_some());
+            fields.push(format!(
+                "away_from_reference_extents={}",
+                if away { "unverified" } else { "no" }
+            ));
+        } else {
+            fields.push("away_from_reference_extents=unverified".to_string());
+        }
+        if let Some(solution) = &self.solution {
+            fields.push(format!("requested_extents={}", solution.extent_evidence()));
+            fields.push(format!(
+                "target_difference={}",
+                solution.difference_evidence()
+            ));
+            if let ExtentTarget::Aspect { naux, .. } = solution.target {
+                fields.push(format!("naux_policy={}", naux.name()));
+            }
+        } else {
+            fields.push("requested_extents=reference".to_string());
+            fields.push("target_difference=not_applicable".to_string());
+        }
+        if let Some(plan) = &self.plan {
+            fields.push(format!(
+                "realized_extents={}",
+                plan.labels
+                    .iter()
+                    .map(|(label, extent)| format!("{label}:{extent}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ));
+            fields.push(format!("mac={}", plan.numbers.macs));
+        }
+        match self.storage_numbers() {
+            Some(Ok(numbers)) => {
+                fields.push(format!("operand_bytes={:?}", numbers.operand_bytes));
+                fields.push(format!("footprint={}", numbers.footprint));
+                fields.push(format!("peak={}", numbers.peak));
+                fields.push(format!(
+                    "intensity={}",
+                    numbers.macs as f64 / numbers.footprint as f64
+                ));
+            }
+            Some(Err(error)) => fields.push(format!("evidence_error={error}")),
+            None => fields.push("realized_extents=unavailable".to_string()),
+        }
+        fields.join("; ")
+    }
+
     fn declared(&self) -> crate::corpus::Declared {
-        call::declared(self.row)
+        match &self.control {
+            Some(control) => call::declared_control(self.row, control, self.layout.as_ref()),
+            None => call::declared(self.row),
+        }
     }
 }
 
@@ -412,68 +665,23 @@ impl<'a> Selection<'a> {
             })
             .map(|index| {
                 let row = &manifest.rows[index];
-                let (reference_plan, mut blocker) = if registry {
+                let (reference_plan, reference_blocker) = if registry {
                     shapes[index].clone()
                 } else {
                     plan_and_blocker(manifest, index, row, opts)
                 };
-                let source = match opts.l2 {
-                    Some(_) => Source::OtherExtents,
-                    None => Source::Seeded,
-                };
-                let (plan, dtype) = if row.is_plan_only() {
-                    (None, None)
-                } else if let Some(factor) = opts.l2 {
-                    let l2 = L2 {
-                        factor,
-                        reverse_b: true,
-                    };
-                    // One transformation of the reference plan: the labels
-                    // and the operands' per-label extents are scaled, the
-                    // numbers derived again -- the row is not interpreted a
-                    // second time.
-                    let transformed = reference_plan
-                        .as_ref()
-                        .map(|plan| plan.with_extents(|extent| l2.of(extent)));
-                    match transformed {
-                        Some(Ok(plan)) => {
-                            let dtype = if call::all_real(manifest, &plan) {
-                                "f64"
-                            } else {
-                                "c64"
-                            };
-                            (Some(plan), Some(dtype))
-                        }
-                        Some(Err(problems)) => {
-                            if blocker.is_none() {
-                                blocker = Some(Blocker::NoPlan(problems[0].clone()));
-                            }
-                            (None, None)
-                        }
-                        // A tier-2 row whose reference plan was refused has
-                        // its Tier2 blocker already.
-                        None => (None, None),
-                    }
-                } else {
-                    let dtype = reference_plan.as_ref().map(|plan| {
-                        if call::all_real(manifest, plan) {
-                            "f64"
-                        } else {
-                            "c64"
-                        }
-                    });
-                    (reference_plan, dtype)
-                };
-                Selected {
+                let mut selected = Selected::at_reference(
+                    manifest,
                     row,
                     index,
                     base_seed,
-                    source,
-                    factor: opts.l2,
-                    plan,
-                    blocker,
-                    dtype,
+                    reference_plan,
+                    reference_blocker,
+                );
+                if let Some(control) = opts.control.clone() {
+                    selected.apply_control(manifest, opts, control);
                 }
+                selected
             })
             .collect();
         let cases: Vec<crate::corpus::Declared> = calls.iter().map(Selected::declared).collect();
@@ -499,12 +707,21 @@ impl<'a> Selection<'a> {
         &self.shapes
     }
 
+    pub(super) fn note(call: &Selected<'_>, opts: &SeedOptions, reason: &str) -> String {
+        if call.control.is_some() {
+            format!("{}; reason={reason}", call.evidence(opts))
+        } else {
+            reason.to_string()
+        }
+    }
+
     /// Marks every declared cell of `call`'s row skipped with `note`.
     pub fn skip(&mut self, call: &Selected<'_>, opts: &SeedOptions, note: &str) {
+        let id = call.id();
+        let note = Self::note(call, opts, note);
         for dtype in &opts.bench.dtypes {
             for engine in opts.bench.exec_order() {
-                self.census
-                    .mark_skipped(call.row.name(), dtype, &engine, note);
+                self.census.mark_skipped(&id, dtype, &engine, &note);
             }
         }
     }
@@ -512,12 +729,21 @@ impl<'a> Selection<'a> {
     /// Marks every declared cell of `call`'s row of a dtype other than
     /// `own` skipped: the row runs in one storage type only.
     pub fn skip_other_dtypes(&mut self, call: &Selected<'_>, opts: &SeedOptions, own: &str) {
-        let note = format!("not the row's storage type ({own})");
+        let reason = if call
+            .control
+            .as_ref()
+            .is_some_and(|control| control.kind == ControlKind::DType)
+        {
+            format!("not the dtype control's target ({own})")
+        } else {
+            format!("not the row's storage type ({own})")
+        };
+        let id = call.id();
+        let note = Self::note(call, opts, &reason);
         for dtype in &opts.bench.dtypes {
             if dtype != own {
                 for engine in opts.bench.exec_order() {
-                    self.census
-                        .mark_skipped(call.row.name(), dtype, &engine, &note);
+                    self.census.mark_skipped(&id, dtype, &engine, &note);
                 }
             }
         }
@@ -537,13 +763,19 @@ impl<'a> Selection<'a> {
         engines_failed: &[(String, String)],
     ) {
         let Some(dtype) = dtype else { return };
+        let id = call.id();
         for engine in engines_ok {
-            self.census.mark_ok(call.row.name(), dtype, engine);
+            if call.control.is_some() {
+                self.census
+                    .mark_ok_with_note(&id, dtype, engine, &call.evidence(opts));
+            } else {
+                self.census.mark_ok(&id, dtype, engine);
+            }
         }
         for (engine, reason) in engines_failed {
+            let note = Self::note(call, opts, reason);
             for asked in &opts.bench.dtypes {
-                self.census
-                    .mark_skipped(call.row.name(), asked, engine, reason);
+                self.census.mark_skipped(&id, asked, engine, &note);
             }
         }
         if !engines_ok.is_empty() {
@@ -574,15 +806,17 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
     for index in 0..selection.calls.len() {
         let selected = selection.calls[index].clone();
         debug_assert_eq!(manifest.rows[selected.index].name(), selected.row.name());
-        if let Some(dtype) = selected.dtype {
-            if !opts.bench.dtypes.iter().any(|requested| requested == dtype) {
-                selection.skip(
-                    &selected,
-                    opts,
-                    &format!("not the row's storage type ({dtype})"),
-                );
-                continue;
-            }
+        let dtype_requested = selected
+            .dtype
+            .is_some_and(|dtype| opts.bench.dtypes.iter().any(|requested| requested == dtype));
+        if selected.control.is_none() && selected.dtype.is_some() && !dtype_requested {
+            let dtype = selected.dtype.unwrap_or("unavailable");
+            selection.skip(
+                &selected,
+                opts,
+                &format!("not the row's storage type ({dtype})"),
+            );
+            continue;
         }
         // The call this run exercises: the k-points `--call` names, the
         // Gamma point for a name it does not.
@@ -598,10 +832,25 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
                     blocker.detail()
                 );
                 outcome.not_run(&name, &why);
+                if selected.control.is_some() {
+                    println!("   {}", selected.evidence(opts));
+                }
                 // The declared cells: skipped with the blocker's own words,
                 // as the run command does.
                 selection.skip(&selected, opts, &blocker.detail());
                 continue;
+            }
+            if selected.control.is_some() && selected.dtype.is_some() && !dtype_requested {
+                let dtype = selected.dtype.unwrap_or("unavailable");
+                selection.skip(
+                    &selected,
+                    opts,
+                    &format!("not the control's selected storage type ({dtype})"),
+                );
+                continue;
+            }
+            if selected.control.is_some() {
+                println!("   {}", selected.evidence(opts));
             }
             // The row's storage type, decided with its plan in
             // `Selection::new`, dispatches the call's element type.
@@ -759,7 +1008,7 @@ struct Outcome {
     disagreements: Vec<String>,
     /// Comparisons that held only to the contraction's rounding allowance.
     bounded: Vec<String>,
-    /// Engines that did not take the conjugate view of B.
+    /// Engines that did not take a declared conjugate view of A or B.
     no_conj_view: Vec<String>,
     not_run: usize,
     not_run_calls: Vec<String>,
@@ -849,6 +1098,40 @@ fn measure<T: BenchElem>(call: &Call<T>, bench: &BenchOptions, exec: &mut Exec<'
     run_operands(&call.sized, bench, exec, &call.inputs(), None, true)
 }
 
+fn canonical_output<'a, T: Copy>(
+    values: &'a [T],
+    plan: &SitePlan,
+    order: &LayoutOrder,
+) -> Result<Cow<'a, [T]>, String> {
+    let base = base_order(&call::plan_case(plan));
+    if order.c == base.c || order.c.len() < 2 {
+        return Ok(Cow::Borrowed(values));
+    }
+    let extents = plan.extents(tcontract_bench::seed::manifest::Role::C);
+    let slowest: Vec<usize> = order.c.iter().rev().copied().collect();
+    let values = tcontract_bench::seed::generator::logical_order(values, &extents, Some(&slowest))
+        .map_err(|error| error.to_string())?
+        .collect();
+    Ok(Cow::Owned(values))
+}
+
+/// Compare outputs in logical C order, not in their possibly different stores.
+fn layout_distance<T: BenchElem>(
+    selected_values: &[T],
+    base_values: &[T],
+    allowance: Option<&[f64]>,
+    plan: &SitePlan,
+    selected_order: &LayoutOrder,
+    base_order: &LayoutOrder,
+) -> Result<Distance, String> {
+    let selected = canonical_output(selected_values, plan, selected_order)?;
+    let base = canonical_output(base_values, plan, base_order)?;
+    let allowance = allowance
+        .map(|values| canonical_output(values, plan, selected_order))
+        .transpose()?;
+    Ok(distance(&selected, &base, allowance.as_deref()))
+}
+
 /// Run a call on the operands the seed generator makes for it, and compare
 /// what the engines wrote.
 #[allow(clippy::too_many_arguments)]
@@ -866,13 +1149,21 @@ fn run_call<T>(
     T: BenchElem + SeedElem,
 {
     let name = name.to_string();
-    let l2 = selected.l2();
+    let diagnostic = selected.control.as_ref().map(|control| {
+        (
+            control,
+            selected
+                .layout
+                .as_ref()
+                .expect("a runnable control has a resolved layout"),
+        )
+    });
     let made = call::seeded(
         manifest,
         selected.base_seed,
         selected.spec(metadata, &name),
         exec,
-        l2,
+        diagnostic,
     );
     let Some(call) = kept(outcome, &name, made) else {
         return;
@@ -881,20 +1172,42 @@ fn run_call<T>(
         return;
     };
     let call: Call<T> = call;
-    // A call stored with B reversed is read against the same tensor,
-    // row-major, by every engine.
-    let row_major: Option<Measured<T>> = match l2.filter(|l2| l2.reverse_b) {
-        Some(l2) => {
-            let plain = L2 {
-                factor: l2.factor,
-                reverse_b: false,
-            };
+    if selected.control.is_some() {
+        let route = call::route_evidence::<T>(
+            selected
+                .plan
+                .as_ref()
+                .expect("a runnable control has a plan"),
+            selected
+                .layout
+                .as_ref()
+                .expect("a runnable control has a resolved layout"),
+            call.conj_a,
+            call.conj_b,
+        );
+        let Some(route) = kept(outcome, &name, route) else {
+            return;
+        };
+        println!(
+            "   planner route: base={}, selected={}, changed={}",
+            route.base, route.selected, route.changed
+        );
+    }
+    // Every non-base layout is checked against the same logical tensor in
+    // zqcbench's row-major store, with the transformed extents held fixed.
+    let base_layout = base_order(&call::row_case(selected.row));
+    let row_major: Option<Measured<T>> =
+        if diagnostic.is_some() && selected.layout.as_ref() != Some(&base_layout) {
+            let control = selected
+                .control
+                .as_ref()
+                .expect("a layout comparison has its diagnostic");
             let made = call::seeded(
                 manifest,
                 selected.base_seed,
                 selected.spec(metadata, &name),
                 exec,
-                Some(plain),
+                Some((control, &base_layout)),
             )
             .and_then(|plain| plain.with_rounding_bound(exec));
             let Some(plain) = kept(outcome, &name, made) else {
@@ -902,9 +1215,9 @@ fn run_call<T>(
             };
             let plain: Call<T> = plain;
             Some(measure(&plain, bench, exec))
-        }
-        None => None,
-    };
+        } else {
+            None
+        };
     let dtype = if T::NAME == "f64" { "f64" } else { "c64" };
     // The manifest's own sides: at the reference extents they are what its
     // `gemm` says, and scaled with the extents otherwise.
@@ -925,13 +1238,6 @@ fn run_call<T>(
         call.sized.macs(),
         size(call.bytes)
     );
-    if let Some(l2) = l2 {
-        println!(
-            "   extents x{} of the reference, B stored with its axes reversed; \
-             away_from_reference_extents: unverified",
-            l2.factor
-        );
-    }
     if let Some(Realization::Realized(realized)) = &selected.row.realization {
         println!(
             "   one of the row's calls ({}); the corpus gives the binary {}: {}",
@@ -1028,6 +1334,33 @@ fn run_call<T>(
             .iter()
             .find(|(other, _)| other == engine)
             .map(|(_, apart)| *apart);
+        let layout_apart = row_major
+            .as_ref()
+            .and_then(|run| run.outputs.iter().find(|(other, _)| other == engine))
+            .map(|(_, base_output)| {
+                layout_distance(
+                    output,
+                    base_output,
+                    allowance,
+                    selected.plan.as_ref().expect("a running call has a plan"),
+                    selected
+                        .layout
+                        .as_ref()
+                        .expect("a running comparison has a resolved layout"),
+                    &base_layout,
+                )
+            });
+        let layout_apart = match layout_apart {
+            Some(Ok(apart)) => Some(apart),
+            Some(Err(error)) => {
+                outcome
+                    .disagreements
+                    .push(format!("{name}: {engine} layout comparison: {error}"));
+                outcome.mismatches += 1;
+                None
+            }
+            None => None,
+        };
         let mut line = format!("   {engine:<6}");
         let mut apart_from_the_others = false;
         for (what, apart) in [
@@ -1036,10 +1369,7 @@ fn run_call<T>(
                 "conjugate view vs the written-out conjugate",
                 of(written_out.as_ref()),
             ),
-            (
-                "reversed B vs the same tensor row-major",
-                of(row_major.as_ref()),
-            ),
+            ("layout vs the same tensor row-major", layout_apart),
         ] {
             let Some(apart) = apart else {
                 continue;

@@ -96,6 +96,8 @@ pub struct DeclaredCase<C> {
     /// `None` for the case's own order (the id stays the case name); the tag
     /// otherwise. Precomputed because the census and every row carry it.
     pub layout: Option<String>,
+    /// A diagnostic's owned id; the base corpus never sets it.
+    id: Option<String>,
 }
 
 impl<C: CaseAxes> DeclaredCase<C> {
@@ -105,13 +107,23 @@ impl<C: CaseAxes> DeclaredCase<C> {
             case,
             order,
             layout,
+            id: None,
         }
+    }
+
+    /// Give a diagnostic cell an id distinct from its published base cell.
+    pub fn identified(mut self, id: String) -> Self {
+        self.id = Some(id);
+        self
     }
 
     /// The identity the census and the rows record. The base variant keeps the
     /// bare case id so a default run's census is byte-identical to the one
     /// before the layout knob existed.
     pub fn id(&self) -> String {
+        if let Some(id) = &self.id {
+            return id.clone();
+        }
         match &self.layout {
             None => self.case.case_name().to_string(),
             Some(tag) => format!("{}@{tag}", self.case.case_name()),
@@ -377,6 +389,20 @@ fn push_unique(
     out.push(order);
 }
 
+/// Role-based orders without hiding taxonomy applicability behind a base-only
+/// family. `grouped` returns the raw group combinations; `canonical` returns its
+/// one order even when that is the base. Other modes are outside this query.
+pub fn role_variants(case: &impl CaseAxes, mode: Permute) -> Option<Vec<LayoutOrder>> {
+    match mode {
+        Permute::Grouped => {
+            Roles::classify(case)?;
+            Some(grouped_orders(case))
+        }
+        Permute::Canonical => canonical_order(case).map(|order| vec![order]),
+        _ => None,
+    }
+}
+
 /// The declared axis orders for one case in `mode`, always with the case's own
 /// order first.
 pub fn variants(case: &impl CaseAxes, mode: Permute) -> Vec<LayoutOrder> {
@@ -385,14 +411,11 @@ pub fn variants(case: &impl CaseAxes, mode: Permute) -> Vec<LayoutOrder> {
     match mode {
         Permute::None => {}
         Permute::Reverse => push_unique(&mut out, case, &base, reverse_order(case)),
-        Permute::Grouped => {
-            for order in grouped_orders(case) {
-                push_unique(&mut out, case, &base, order);
-            }
-        }
-        Permute::Canonical => {
-            if let Some(order) = canonical_order(case) {
-                push_unique(&mut out, case, &base, order);
+        Permute::Grouped | Permute::Canonical => {
+            if let Some(orders) = role_variants(case, mode) {
+                for order in orders {
+                    push_unique(&mut out, case, &base, order);
+                }
             }
         }
         Permute::Interleaved => {

@@ -152,10 +152,10 @@ impl CaseAxes for Case {
 pub struct Sized {
     pub case: Case,
     pub layout: Option<String>,
-    /// The operand labels as text, read only by the shared TBLIS baseline's
-    /// `Operand::new`. This corpus declares the base order only, so each is
-    /// always equal to `case.a` / `case.b` / `case.c`; the plan engine takes
-    /// its labels from `case` and `idx_*`, its strides from `la`/`lb`/`lc`.
+    /// Operand labels in their actual storage-axis order, read by the shared
+    /// TBLIS baseline's `Operand::new`. The default physical store is row-major;
+    /// an L2 layout control permutes these labels with the corresponding extents
+    /// and strides. The plan engine reads the same `idx_*` and `la`/`lb`/`lc`.
     #[cfg(feature = "tblis")]
     pub labels_a: String,
     #[cfg(feature = "tblis")]

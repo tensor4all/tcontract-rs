@@ -178,7 +178,7 @@ impl Results {
                     c.batch.clone(),
                     c.row.clone(),
                     "ok".to_string(),
-                    String::new(),
+                    c.note.clone(),
                     format!("{:.9}", total_ms),
                     format!("{:.9}", per_item_us),
                     samples_ms,
@@ -315,6 +315,20 @@ impl Census {
             if c.family == family && c.dtype == dtype && c.row == row {
                 c.status = "ok";
                 c.note.clear();
+            }
+        }
+    }
+
+    /// Record a measured diagnostic and its reference/realized evidence. Base
+    /// callers use `mark_ok`, whose note stays empty.
+    // INVARIANT: only zqcbench calls this; sibling binaries compile the shared
+    // report module but have no diagnostic evidence path.
+    #[allow(dead_code)]
+    pub fn mark_ok_with_note(&mut self, family: &str, dtype: &str, row: &str, note: &str) {
+        for c in &mut self.rows {
+            if c.family == family && c.dtype == dtype && c.row == row {
+                c.status = "ok";
+                c.note = note.to_string();
             }
         }
     }

@@ -42,6 +42,9 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
         if let Some(blocker) = &selected.blocker {
             not_run += 1;
             println!("NOT RUN: {}: {}", name, blocker.detail());
+            if selected.control.is_some() {
+                println!("L2: {name}: {}", selected.evidence(opts));
+            }
             selection.skip(&selected, opts, &blocker.detail());
             continue;
         }
@@ -56,6 +59,9 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
             );
             continue;
         }
+        if selected.control.is_some() {
+            println!("L2: {name}: {}", selected.evidence(opts));
+        }
         let measured = if dtype == "f64" {
             measure_row::<f64>(manifest, &selected, &metadata, &name, opts, exec)
         } else {
@@ -63,20 +69,29 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
         };
         match measured {
             Ok((rows, failed)) => {
+                let id = selected.id();
                 for row_result in &rows {
-                    selection
-                        .census
-                        .mark_ok(row.name(), &row_result.dtype, &row_result.engine);
+                    if selected.control.is_some() {
+                        selection.census.mark_ok_with_note(
+                            &id,
+                            &row_result.dtype,
+                            &row_result.engine,
+                            &selected.evidence(opts),
+                        );
+                    } else {
+                        selection
+                            .census
+                            .mark_ok(row.name(), &row_result.dtype, &row_result.engine);
+                    }
                 }
                 // An engine that did not run: its cells are skipped with its
                 // own reason, and the run is not a success.
                 for (engine, reason) in &failed {
                     println!("FAILED: {name}: {engine}: {reason}");
                     mismatches += 1;
+                    let note = verify::Selection::note(&selected, opts, reason);
                     for asked in &opts.bench.dtypes {
-                        selection
-                            .census
-                            .mark_skipped(row.name(), asked, engine, reason);
+                        selection.census.mark_skipped(&id, asked, engine, &note);
                     }
                 }
                 if !rows.is_empty() {
@@ -130,15 +145,43 @@ fn measure_row<T>(
 where
     T: BenchElem + SeedElem,
 {
-    let l2 = selected.l2();
+    let diagnostic = selected.control.as_ref().map(|control| {
+        (
+            control,
+            selected
+                .layout
+                .as_ref()
+                .expect("a runnable control has a resolved layout"),
+        )
+    });
     let made: call::Call<T> = call::seeded(
         manifest,
         selected.base_seed,
         selected.spec(metadata, name),
         exec,
-        l2,
+        diagnostic,
     )?;
     let call = made.with_rounding_bound(exec)?;
+    let route_notes = if selected.control.is_some() {
+        let route = call::route_evidence::<T>(
+            selected
+                .plan
+                .as_ref()
+                .expect("a runnable control has a plan"),
+            selected
+                .layout
+                .as_ref()
+                .expect("a runnable control has a resolved layout"),
+            call.conj_a,
+            call.conj_b,
+        )?;
+        format!(
+            "; planner_route_base={}; planner_route_selected={}; planner_route_changed={}",
+            route.base, route.selected, route.changed
+        )
+    } else {
+        String::new()
+    };
     // The timing rows and the failures are all this run keeps: no output is
     // held, so the arms keep no output buffers of their own either.
     let measured = crate::engines::run::run_operands(
@@ -153,23 +196,34 @@ where
     let mut rows = measured.rows;
     let failed = measured.failed;
     for row_result in &mut rows {
-        row_result.base_case = name.to_string();
+        row_result.case = selected.id();
+        row_result.base_case = if selected.control.is_some() {
+            selected.row.name().to_string()
+        } else {
+            name.to_string()
+        };
         row_result.m = gemm.m;
         row_result.n = gemm.n;
         row_result.k = gemm.k;
         row_result.macs = call.sized.macs();
         row_result.gflops = gflops::<T>(row_result.macs, row_result.secs);
-        row_result.notes = format!(
-            "call={}; source={}; {}{}",
-            name,
-            call.source.name(),
-            if l2.is_some() {
-                "away_from_reference_extents=unverified; "
-            } else {
-                ""
-            },
-            row_result.notes
-        );
+        row_result.notes = if selected.control.is_some() {
+            format!(
+                "call={}; source={}; {}{}; {}",
+                name,
+                call.source.name(),
+                selected.evidence(opts),
+                route_notes,
+                row_result.notes
+            )
+        } else {
+            format!(
+                "call={}; source={}; {}",
+                name,
+                call.source.name(),
+                row_result.notes
+            )
+        };
     }
     Ok((rows, failed))
 }
