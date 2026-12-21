@@ -12,4 +12,5 @@ mod dynamic;
 mod gemm_families;
 mod partition_bitwise;
 mod selection_boundary;
+mod team_workspace;
 mod traits;

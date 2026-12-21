@@ -383,7 +383,10 @@ impl<T: Scalar> FusedGemmPlan<T> {
     /// [`Error::Gemm`] with [`GemmError::Bounds`](t4a_desc::gemm::GemmError::Bounds)
     /// naming the lowest job whose footprint the first short slice (checked
     /// in the order `A`, `B`, `C`) does not cover, and the
-    /// [`FusedGemmPlan::execution_route`] errors; nothing is written.
+    /// [`FusedGemmPlan::execution_route`] errors; nothing is written. On a
+    /// token minted by a persistent `threadteam::Team`, also
+    /// [`ExecError::Workspace`] when the team cannot reserve its per-member
+    /// slots; nothing is written then either.
     ///
     /// # Examples
     ///
@@ -417,7 +420,7 @@ impl<T: Scalar> FusedGemmPlan<T> {
     ) -> Result<ExecutionRoute> {
         self.batch.check_lens(a.len(), b.len(), c.len())?;
         let route = self.execution_route(exec, alpha)?;
-        self.run(exec, route, alpha, a, b, T::zero(), Out::Init(c));
+        self.run(exec, route, alpha, a, b, T::zero(), Out::Init(c))?;
         Ok(route)
     }
 
@@ -457,7 +460,7 @@ impl<T: Scalar> FusedGemmPlan<T> {
     ) -> Result<ExecutionRoute> {
         self.batch.check_lens(a.len(), b.len(), c.len())?;
         let route = self.execution_route(exec, alpha)?;
-        self.run(exec, route, alpha, a, b, beta, Out::Init(c));
+        self.run(exec, route, alpha, a, b, beta, Out::Init(c))?;
         Ok(route)
     }
 
@@ -506,7 +509,7 @@ impl<T: Scalar> FusedGemmPlan<T> {
         self.batch.check_fresh_cover(c.len())?;
         self.batch.check_lens(a.len(), b.len(), c.len())?;
         let route = self.execution_route(exec, alpha)?;
-        self.run(exec, route, alpha, a, b, T::zero(), Out::Fresh(&mut *c));
+        self.run(exec, route, alpha, a, b, T::zero(), Out::Fresh(&mut *c))?;
         // SAFETY: `check_fresh_cover` proved that the non-empty outputs tile
         // `c` exactly with `ldc == m`, and the run above wrote every element of
         // every non-empty output (the product on the fused route, zero on the
@@ -515,8 +518,10 @@ impl<T: Scalar> FusedGemmPlan<T> {
         Ok((c, route))
     }
 
-    /// One call after its checks: the output-only pass for the jobs that take
-    /// it, then the fused traversal.
+    /// One call after its checks: the fused traversal, then the output-only
+    /// pass for the jobs that take it. The traversal goes first so that a
+    /// refused team reservation returns before any output is written; the two
+    /// touch disjoint outputs.
     #[allow(clippy::too_many_arguments)] // INVARIANT: the GEMM argument set plus the route.
     fn run(
         &self,
@@ -527,13 +532,10 @@ impl<T: Scalar> FusedGemmPlan<T> {
         b: &[T],
         beta: T,
         mut c: Out<'_, T>,
-    ) {
+    ) -> Result<()> {
         let jobs = self.batch.jobs();
         match route {
             ExecutionRoute::FusedTiles { width } => {
-                for &id in &self.k_empty {
-                    c.scale(&jobs[id], beta);
-                }
                 // SAFETY: `check_lens` covered every job's footprint in each
                 // slice; `c` is an exclusive borrow, so it aliases neither `a`
                 // nor `b`; `GemmBatch::new` proved the jobs' outputs disjoint and
@@ -564,7 +566,10 @@ impl<T: Scalar> FusedGemmPlan<T> {
                         b.as_ptr(),
                         c.as_mut_ptr(),
                     )
-                };
+                }?;
+                for &id in &self.k_empty {
+                    c.scale(&jobs[id], beta);
+                }
             }
             ExecutionRoute::OutputOnly => {
                 for job in jobs.iter().filter(|j| j.m > 0 && j.n > 0) {
@@ -573,6 +578,7 @@ impl<T: Scalar> FusedGemmPlan<T> {
             }
             _ => {}
         }
+        Ok(())
     }
 }
 

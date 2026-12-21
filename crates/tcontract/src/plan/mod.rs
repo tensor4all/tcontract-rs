@@ -1235,8 +1235,14 @@ impl<T: Scalar> Plan<T> {
         let required = self.workspace_req(exec, output);
         // A workspace not warmed for every worker of this executor would have a
         // worker allocate its own slot mid-execute: refuse instead. The executor
-        // the driver uses is the narrowed one (`Auto`/`Sequential`).
-        let needed_slots = self.batch_budget(exec, exec.budget());
+        // the driver uses is the narrowed one (`Auto`/`Sequential`). A token
+        // minted by a persistent `threadteam::Team` keeps its worker buffers in
+        // the team's workspace (tcontract-rs#239) and checks out no provider
+        // worker slot, so it needs none warmed.
+        let needed_slots = match exec.token_ref().carries_team() {
+            true => 0,
+            false => self.batch_budget(exec, exec.budget()),
+        };
         if !required.covered_by(workspace.req()) || workspace.slots() < needed_slots {
             return Err(crate::api::Error::Workspace {
                 needed: required.bytes(),

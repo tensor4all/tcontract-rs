@@ -278,6 +278,7 @@ pub(super) unsafe fn run_dynamic<T>(
     bar: &Barrier,
     bufs: Bufs<T::Real>,
     stats: Option<&DynStats>,
+    bp: *mut T::Real,
 ) where
     T: Element,
 {
@@ -324,7 +325,7 @@ pub(super) unsafe fn run_dynamic<T>(
                     jc_len,
                     b_sliver: fam.b_per_k * pc_len,
                     // One group: sliver `s` of the block lives at `s`.
-                    bp: cx.bp.0,
+                    bp,
                     q0: 0,
                     // SAFETY: `pc_len <= kc` and the slab lies within `K`.
                     win: unsafe { win.fill_slab(cx, pc, pc_len) },

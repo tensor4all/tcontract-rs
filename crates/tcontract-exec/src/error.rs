@@ -15,4 +15,8 @@ pub enum ExecError {
         /// The requested strategy.
         strategy: crate::batch::BatchStrategy,
     },
+    /// The persistent team's workspace refused the call's reservation (over
+    /// its cap, or the OS refused its pages), before anything was written.
+    #[error("team workspace: {0}")]
+    Workspace(#[from] threadteam::WorkspaceError),
 }

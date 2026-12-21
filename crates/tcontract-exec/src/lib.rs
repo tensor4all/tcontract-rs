@@ -38,5 +38,6 @@ pub use faer::with_faer_par;
 pub use host::HostClass;
 pub use pool::Pool;
 pub use workspace::{
-    ArenaProvider, TeamLease, Workspace, WorkspaceProvider, WorkspaceReq, WorkspaceStats,
+    ArenaProvider, MemberLayout, TeamLease, Workspace, WorkspaceProvider, WorkspaceReq,
+    WorkspaceStats,
 };

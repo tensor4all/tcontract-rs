@@ -42,6 +42,10 @@ pub(super) struct BPart<'a> {
     /// panel. `None` when the group has one thread, which then packs and reads
     /// only what it wrote and needs no synchronisation at all.
     pub(super) bar: Option<&'a Barrier>,
+    /// The start of the panel this thread's slices live in: null for the
+    /// call's own panel (`Ctx::bp`), else its L3 domain's panel in a
+    /// persistent team's per-domain storage (tcontract-rs#239).
+    pub(super) base: *mut u8,
 }
 
 impl BPart<'_> {
@@ -53,6 +57,7 @@ impl BPart<'_> {
         r: 0,
         pm: 1,
         bar: None,
+        base: core::ptr::null_mut(),
     };
 
     /// `(compute, pack)` sliver ranges out of a `jc` block's `nsliv` slivers:
@@ -171,10 +176,14 @@ pub(super) unsafe fn run_strip<T>(
                 // A direct-B call reads `B` where it lies and has no panel at
                 // all, so its pointer must stay unoffset: `add` requires a zero
                 // offset on a dangling pointer even when nothing is read.
+                let bp_base = match bpart.base.is_null() {
+                    true => bp_ptr,
+                    false => bpart.base.cast::<T::Real>(),
+                };
                 let bp_ptr = if direct_b {
-                    bp_ptr
+                    bp_base
                 } else {
-                    bp_ptr.add(bpart.panel * b_group)
+                    bp_base.add(bpart.panel * b_group)
                 };
                 let ep = Epoch::<T> {
                     ah,
@@ -212,6 +221,12 @@ pub(super) unsafe fn run_strip<T>(
                     if w1 > w0 {
                         #[cfg(feature = "phase-timing")]
                         let _phase = crate::phase::scope(1);
+                        // Only the team route's packs: the provider route's
+                        // run concurrently in other tests.
+                        #[cfg(test)]
+                        if !bpart.base.is_null() {
+                            super::team_trace::pack(bp_ptr as usize);
+                        }
                         // SAFETY: slivers `w0..w1` are this thread's alone.
                         unsafe { pack_b_slivers::<T>(cx, &ep, w0, w1) };
                     }
