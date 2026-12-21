@@ -1063,7 +1063,16 @@ where
         // its participant's slot or its domain's panel.
         return unsafe {
             run_team::<T>(
-                exec, map, team_req, member, lease, &cx, shape, win_elems, scratch_off, stats,
+                exec,
+                map,
+                team_req,
+                member,
+                lease,
+                &cx,
+                shape,
+                win_elems,
+                scratch_off,
+                stats,
             )
         };
     }
@@ -1385,7 +1394,12 @@ unsafe fn run_team<T: Element>(
                 base,
                 ..BPart::SERIAL
             };
-            (t * items / shape.lanes..(t + 1) * items / shape.lanes, 0, cx.m, part)
+            (
+                t * items / shape.lanes..(t + 1) * items / shape.lanes,
+                0,
+                cx.m,
+                part,
+            )
         } else if shape.spmd {
             // Column group = domain; row strip = rank in the domain.
             let w = place.domain_width;
@@ -1459,9 +1473,13 @@ pub(crate) mod team_trace {
         usize,
     );
 
-    static ON: Mutex<Option<(Vec<Cell>, Vec<(ThreadId, usize)>)>> = Mutex::new(None);
+    /// `(thread, start of the packed slice)`.
+    pub(crate) type Pack = (ThreadId, usize);
+    type Record = (Vec<Cell>, Vec<Pack>);
 
-    fn with(f: impl FnOnce(&mut (Vec<Cell>, Vec<(ThreadId, usize)>))) {
+    static ON: Mutex<Option<Record>> = Mutex::new(None);
+
+    fn with(f: impl FnOnce(&mut Record)) {
         let mut g = ON.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(rec) = g.as_mut() {
             f(rec);
@@ -1486,7 +1504,7 @@ pub(crate) mod team_trace {
 
     /// Run `f` with recording on and return what it recorded. Serialised:
     /// one recording at a time.
-    pub(crate) fn record(f: impl FnOnce()) -> (Vec<Cell>, Vec<(ThreadId, usize)>) {
+    pub(crate) fn record(f: impl FnOnce()) -> Record {
         static ONE: Mutex<()> = Mutex::new(());
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         *ON.lock().unwrap_or_else(|e| e.into_inner()) = Some(Default::default());

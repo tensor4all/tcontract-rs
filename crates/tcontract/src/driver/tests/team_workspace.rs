@@ -96,7 +96,9 @@ fn run<T: Scalar + Families>(
     let ld = Layout::col_major(&[m, n, h]);
     let (ia, ib, id) = (vec![0i64, 2, 3], vec![2i64, 1, 3], vec![0i64, 1, 3]);
     let a: Vec<T> = (0..la.storage_len() as usize).map(value).collect();
-    let b: Vec<T> = (0..lb.storage_len() as usize).map(|i| value(i + 7)).collect();
+    let b: Vec<T> = (0..lb.storage_len() as usize)
+        .map(|i| value(i + 7))
+        .collect();
     let cv: Vec<T> = (0..ld.storage_len() as usize)
         .map(|i| value(i + 3))
         .collect();
@@ -138,7 +140,11 @@ fn run<T: Scalar + Families>(
             a.as_ptr(),
             b.as_ptr(),
             beta,
-            if c.beta { cv.as_ptr() } else { std::ptr::null() },
+            if c.beta {
+                cv.as_ptr()
+            } else {
+                std::ptr::null()
+            },
             d.as_mut_ptr(),
         )
     }
@@ -199,14 +205,24 @@ fn two_domain_panels_are_written_only_by_their_own_members() {
         assert_eq!(place.domain_width, 2, "{place:?}");
         assert!(len > 0, "a packing call has a panel");
         domain_of_thread.insert(thread, ord);
-        assert_eq!(*key_of_domain.entry(ord).or_insert(place.domain), place.domain);
+        assert_eq!(
+            *key_of_domain.entry(ord).or_insert(place.domain),
+            place.domain
+        );
         let panel = *panel_of_domain.entry(ord).or_insert((base, len));
-        assert_eq!(panel, (base, len), "one panel per domain, the same for its members");
+        assert_eq!(
+            panel,
+            (base, len),
+            "one panel per domain, the same for its members"
+        );
     }
     assert_eq!(panel_of_domain.len(), 2, "two domains: {cells:?}");
     let panels: Vec<_> = panel_of_domain.values().copied().collect();
     let disjoint = |(a, la): (usize, usize), (b, lb): (usize, usize)| a + la <= b || b + lb <= a;
-    assert!(disjoint(panels[0], panels[1]), "the domains' panels overlap");
+    assert!(
+        disjoint(panels[0], panels[1]),
+        "the domains' panels overlap"
+    );
 
     // Every packed slice lies in the packing thread's own domain's panel, and
     // each domain's panel was packed (by its members only, by the above).
@@ -221,7 +237,10 @@ fn two_domain_panels_are_written_only_by_their_own_members() {
         );
         for (&other, &(b, l)) in &panel_of_domain {
             if other != ord {
-                assert!(!(b..b + l).contains(ptr), "domain {ord} wrote domain {other}'s panel");
+                assert!(
+                    !(b..b + l).contains(ptr),
+                    "domain {ord} wrote domain {other}'s panel"
+                );
             }
         }
         packed.insert(ord);
@@ -229,9 +248,17 @@ fn two_domain_panels_are_written_only_by_their_own_members() {
     assert_eq!(packed.len(), 2, "both domains packed their own panel");
 
     // The worker buffers came from the team, not from the provider.
-    assert_eq!(arena.worker_slots(), 0, "no provider worker slot on the team route");
+    assert_eq!(
+        arena.worker_slots(),
+        0,
+        "no provider worker slot on the team route"
+    );
     // And the answer is the plain pool's, bit for bit.
-    assert_eq!(bits(&got), bits(&on_pool::<f64>(SPMD)), "two domains change the result");
+    assert_eq!(
+        bits(&got),
+        bits(&on_pool::<f64>(SPMD)),
+        "two domains change the result"
+    );
 }
 
 /// The cases the bitwise checks run: the static team, a direct-`B` family, a
@@ -275,7 +302,11 @@ fn assert_team_is_pool_bitwise(team: &threadteam::Team, what: &str) {
         let got = on_team::<C64>(c, team, &arena);
         assert_eq!(bits(&got), bits(&want), "{what}: {c:?}");
     }
-    assert_eq!(arena.worker_slots(), 0, "{what}: a provider worker slot was created");
+    assert_eq!(
+        arena.worker_slots(),
+        0,
+        "{what}: a provider worker slot was created"
+    );
 }
 
 #[test]
@@ -321,7 +352,10 @@ fn a_warm_team_creates_no_worker_slot_and_grows_nothing() {
     for c in cases() {
         warm(c);
     }
-    assert!(team.workspace_stats().entries > 0, "the team's workspace was used");
+    assert!(
+        team.workspace_stats().entries > 0,
+        "the team's workspace was used"
+    );
 }
 
 #[test]
@@ -338,5 +372,8 @@ fn the_plain_pool_route_still_uses_the_provider() {
         run::<f64>(SPMD, &mut exec, None);
     });
     assert!(cells.is_empty(), "a plain token took the team route");
-    assert!(pool.workspace().worker_slots() >= 1, "the provider lent no worker slot");
+    assert!(
+        pool.workspace().worker_slots() >= 1,
+        "the provider lent no worker slot"
+    );
 }
