@@ -336,6 +336,40 @@ fn a_geometry_change_settles_the_barrier_capacity() {
     assert!(with_one < with_two, "{with_one} is not below {with_two}");
 }
 
+/// A grid-shaped lease on a set that a domain-shaped lease used last carries no
+/// domain table: every domain accessor answers as on a fresh grid lease.
+#[test]
+fn a_grid_lease_after_a_domain_lease_has_no_domain_table() {
+    let arena = ArenaProvider::default();
+    let req = WorkspaceReq {
+        barriers: 1,
+        ..Default::default()
+    };
+    let place = |rank| threadteam::ParticipantPlace {
+        node: threadteam::NodeKey::UNKNOWN,
+        domain: threadteam::DomainKey::UNKNOWN,
+        domain_rank: rank,
+        domain_width: 2,
+        perf_class: threadteam::PerfClass::UNKNOWN,
+    };
+    let lease = arena.take_team_domains(
+        &req,
+        &[place(0), place(1)],
+        &[threadteam::DomainKey::UNKNOWN],
+    );
+    assert_eq!(lease.domain_ordinals(), &[0, 0]);
+    assert_eq!(lease.domain_widths(), &[2]);
+    assert_eq!(lease.domain_of(1), Some(0));
+    assert_eq!(lease.barriers().len(), 1);
+    drop(lease);
+
+    let lease = arena.take_team(&req, 2, 2);
+    assert_eq!(lease.domain_ordinals(), &[] as &[usize]);
+    assert_eq!(lease.domain_widths(), &[] as &[usize]);
+    assert_eq!(lease.domain_of(0), None);
+    assert_eq!(lease.barriers().len(), 1);
+}
+
 /// Nothing is billed through `panel()` alone: a zero-byte request on a set that
 /// already holds a panel still reports it, and `trim` releases it.
 #[test]

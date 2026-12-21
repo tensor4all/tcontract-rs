@@ -319,6 +319,9 @@ impl TeamSet {
     fn prepare(&mut self, req: &WorkspaceReq, pm: usize, pn: usize) {
         self.scatter.clear();
         self.scatter.reserve(req.team_scatter);
+        // A grid-shaped lease has no domain table, even on a set that a
+        // domain-shaped lease used last.
+        self.ordinal.clear();
         if !self.widths.is_empty() || (self.pm, self.pn) != (pm, pn) {
             // A barrier cannot be reset, so a differently shaped team needs new
             // ones; that is why the free list keeps sets and rebuilds here.
