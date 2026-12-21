@@ -761,13 +761,19 @@ impl<'a> Selection<'a> {
         dtype: Option<&str>,
         engines_ok: &[String],
         engines_failed: &[(String, String)],
+        route: Option<&call::RouteEvidence>,
     ) {
         let Some(dtype) = dtype else { return };
         let id = call.id();
         for engine in engines_ok {
             if call.control.is_some() {
-                self.census
-                    .mark_ok_with_note(&id, dtype, engine, &call.evidence(opts));
+                let route = route.expect("a successful diagnostic call has planner route evidence");
+                self.census.mark_ok_with_note(
+                    &id,
+                    dtype,
+                    engine,
+                    &format!("{}; {}", call.evidence(opts), route.note_for(engine)),
+                );
             } else {
                 self.census.mark_ok(&id, dtype, engine);
             }
@@ -823,6 +829,7 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
         let (metadata, name) = selected.call(opts);
         let mut engines_ok = Vec::new();
         let mut engines_failed: Vec<(String, String)> = Vec::new();
+        let mut route = None;
         {
             println!("\n== {name}: ");
             if let Some(blocker) = &selected.blocker {
@@ -863,6 +870,7 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
                     &bench,
                     exec,
                     &mut outcome,
+                    &mut route,
                     &mut engines_ok,
                     &mut engines_failed,
                 );
@@ -875,6 +883,7 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
                     &bench,
                     exec,
                     &mut outcome,
+                    &mut route,
                     &mut engines_ok,
                     &mut engines_failed,
                 );
@@ -886,6 +895,7 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
             selected.dtype,
             &engines_ok,
             &engines_failed,
+            route.as_ref(),
         );
     }
     outcome.report();
@@ -1143,6 +1153,7 @@ fn run_call<T>(
     bench: &BenchOptions,
     exec: &mut Exec<'_>,
     outcome: &mut Outcome,
+    route_out: &mut Option<call::RouteEvidence>,
     engines_ok: &mut Vec<String>,
     engines_failed: &mut Vec<(String, String)>,
 ) where
@@ -1192,6 +1203,7 @@ fn run_call<T>(
             "   planner route: base={}, selected={}, changed={}",
             route.base, route.selected, route.changed
         );
+        *route_out = Some(route);
     }
     // Every non-base layout is checked against the same logical tensor in
     // zqcbench's row-major store, with the transformed extents held fixed.

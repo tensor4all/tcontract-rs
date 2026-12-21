@@ -724,6 +724,19 @@ pub(super) struct RouteEvidence {
     pub changed: bool,
 }
 
+impl RouteEvidence {
+    pub(super) fn note_for(&self, engine: &str) -> String {
+        if engine == "plan" {
+            format!(
+                "planner_route_base={}; planner_route_selected={}; planner_route_changed={}",
+                self.base, self.selected, self.changed
+            )
+        } else {
+            "planner_route_base=not_applicable; planner_route_selected=not_applicable; planner_route_changed=not_applicable".to_string()
+        }
+    }
+}
+
 /// Plan the same extents at base and selected layouts, outside any timed call.
 pub(super) fn route_evidence<T: BenchElem>(
     plan: &SitePlan,

@@ -37,7 +37,6 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
     for index in 0..selection.calls.len() {
         let selected = selection.calls[index].clone();
         debug_assert_eq!(manifest.rows[selected.index].name(), selected.row.name());
-        let row = selected.row;
         let (metadata, name) = selected.call(opts);
         if let Some(blocker) = &selected.blocker {
             not_run += 1;
@@ -68,22 +67,19 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
             measure_row::<Complex<f64>>(manifest, &selected, &metadata, &name, opts, exec)
         };
         match measured {
-            Ok((rows, failed)) => {
+            Ok((rows, failed, route)) => {
                 let id = selected.id();
-                for row_result in &rows {
-                    if selected.control.is_some() {
-                        selection.census.mark_ok_with_note(
-                            &id,
-                            &row_result.dtype,
-                            &row_result.engine,
-                            &selected.evidence(opts),
-                        );
-                    } else {
-                        selection
-                            .census
-                            .mark_ok(row.name(), &row_result.dtype, &row_result.engine);
-                    }
-                }
+                let successful: Vec<_> = rows
+                    .iter()
+                    .map(|row| (row.dtype.as_str(), row.engine.as_str()))
+                    .collect();
+                record_successful_census(
+                    &mut selection,
+                    &selected,
+                    opts,
+                    &successful,
+                    route.as_ref(),
+                );
                 // An engine that did not run: its cells are skipped with its
                 // own reason, and the run is not a success.
                 for (engine, reason) in &failed {
@@ -129,9 +125,36 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
     }
 }
 
-/// One call's timing rows, and the `(engine, why)` of every engine that
-/// did not run beside them.
-type RowsAndFailures = (Vec<crate::report::Row>, Vec<(String, String)>);
+/// One call's timing rows, the `(engine, why)` of every engine that did not
+/// run beside them, and the planner context for its diagnostic census cells.
+type RowsAndFailures = (
+    Vec<crate::report::Row>,
+    Vec<(String, String)>,
+    Option<call::RouteEvidence>,
+);
+
+fn record_successful_census(
+    selection: &mut verify::Selection<'_>,
+    selected: &verify::Selected<'_>,
+    opts: &SeedOptions,
+    rows: &[(&str, &str)],
+    route: Option<&call::RouteEvidence>,
+) {
+    let id = selected.id();
+    for &(dtype, engine) in rows {
+        if selected.control.is_some() {
+            let route = route.expect("a successful diagnostic call has planner route evidence");
+            selection.census.mark_ok_with_note(
+                &id,
+                dtype,
+                engine,
+                &format!("{}; {}", selected.evidence(opts), route.note_for(engine)),
+            );
+        } else {
+            selection.census.mark_ok(selected.row.name(), dtype, engine);
+        }
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 fn measure_row<T>(
@@ -162,8 +185,8 @@ where
         diagnostic,
     )?;
     let call = made.with_rounding_bound(exec)?;
-    let route_notes = if selected.control.is_some() {
-        let route = call::route_evidence::<T>(
+    let route = if selected.control.is_some() {
+        Some(call::route_evidence::<T>(
             selected
                 .plan
                 .as_ref()
@@ -174,13 +197,9 @@ where
                 .expect("a runnable control has a resolved layout"),
             call.conj_a,
             call.conj_b,
-        )?;
-        format!(
-            "; planner_route_base={}; planner_route_selected={}; planner_route_changed={}",
-            route.base, route.selected, route.changed
-        )
+        )?)
     } else {
-        String::new()
+        None
     };
     // The timing rows and the failures are all this run keeps: no output is
     // held, so the arms keep no output buffers of their own either.
@@ -208,6 +227,10 @@ where
         row_result.macs = call.sized.macs();
         row_result.gflops = gflops::<T>(row_result.macs, row_result.secs);
         row_result.notes = if selected.control.is_some() {
+            let route_notes = route
+                .as_ref()
+                .map(|route| format!("; {}", route.note_for(&row_result.engine)))
+                .unwrap_or_default();
             format!(
                 "call={}; source={}; {}{}; {}",
                 name,
@@ -225,5 +248,5 @@ where
             )
         };
     }
-    Ok((rows, failed))
+    Ok((rows, failed, route))
 }
