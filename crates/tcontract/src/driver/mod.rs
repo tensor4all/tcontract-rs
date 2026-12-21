@@ -785,7 +785,34 @@ where
     // `k = 32`, `kc = 256`), which for a call without a workspace is the difference
     // between a small heap block and a fresh `mmap` plus page faults on every call;
     // measured, that was most of the small-shape per-call floor of tcontract-rs#156.
-    let group_cap = nc.div_ceil(nr).div_ceil(pn);
+    // The persistent-Team route (tcontract-rs#239, numa-workspace-v1 section 7):
+    // a token minted by a `threadteam::Team` keeps the worker buffers in the
+    // team's per-member slots and the packed `B` panel in its per-domain
+    // storage, and runs every cell inside one reserved team section. A plain
+    // `Pool` token has no team workspace (`reserve` would answer
+    // `NoWorkspace`), so it keeps the provider route below unchanged.
+    let team_width = if lanes > 1 { lanes } else { p };
+    let on_team = exec.token_ref().carries_team();
+    let team = match on_team {
+        false => None,
+        true => Some(TeamMap::read(exec, team_width)),
+    };
+    // On the team route a barrier-bearing call's column groups are the L3
+    // domains (BLIS's `jc` split): domain `g` of `D` packs its own panel and
+    // its members are that group's row strips. At one domain that is `p x 1`;
+    // the arithmetic of every output element is unchanged (the partition only
+    // decides who computes it). The dynamic route keeps its shape at one
+    // domain and becomes the domain grid at more.
+    let team_spmd = match &team {
+        Some(map) => lanes == 1 && p > 1 && (pm > 1 || dyn_jobs.is_some()),
+        None => false,
+    };
+    let team_dyn = team_spmd && dyn_jobs.is_some() && team.as_ref().is_some_and(|t| t.domains == 1);
+    let group_pn = match (&team, team_spmd && !team_dyn) {
+        (Some(map), true) => map.domains,
+        _ => pn,
+    };
+    let group_cap = nc.div_ceil(nr).div_ceil(group_pn);
     let b_group = panel_len(group_cap * nr, nr, kd, fam.b_pack);
     // Under batch-axis claiming every lane packs its own `B` into one slice of
     // the buffer, so the slices are cache-line aligned to keep lanes apart.
@@ -820,25 +847,68 @@ where
             },
         barriers: if pm > 1 { pn } else { 0 },
     };
+    // The team route's storage: one per-member slot holding this participant's
+    // `A` block, tile and scatter windows, and one panel per domain. A
+    // barrier-free cell (lanes, `pm == 1`, serial) packs into slice
+    // `domain_rank` of its domain's panel; a barrier-bearing domain shares one
+    // slice; the dynamic route's one domain shares the whole panel.
+    let member = req.member_layout();
+    let team_req = team.as_ref().map(|map| {
+        let slices = match team_spmd {
+            true => 1,
+            false => map.max_width,
+        };
+        threadteam::WorkspaceReq {
+            per_member: member.layout,
+            per_domain: (!direct_b).then(|| {
+                std::alloc::Layout::from_size_align(
+                    (slices * b_group * element).max(1),
+                    TEAM_PANEL_ALIGN,
+                )
+                .expect("domain panel layout")
+            }),
+        }
+    });
     // The call is counted where it is dispatched.
     let note_call = || {
         if let Some(st) = stats {
             st.note_call(p, req.b_bytes);
         }
     };
-    if let (Some(st), true) = (stats, pm > 1) {
+    if let (Some(st), true, None) = (stats, pm > 1, &team) {
         st.note_team_setup();
     }
-    let mut lease = workspace.map(|ws| ws.take_team(&req, pm, pn));
+    // On the team route the lease holds the shared scatter vectors, one
+    // barrier per domain and the participants' domains; its panel is unused.
+    // Without an owner the set is call-local, as the provider route's is.
+    let local_arena;
+    let mut lease = match &team {
+        Some(map) => {
+            let owner = match workspace {
+                Some(ws) => ws,
+                None => {
+                    local_arena = tcontract_exec::ArenaProvider::new();
+                    &local_arena as &dyn WorkspaceProvider
+                }
+            };
+            let tok = exec
+                .token()
+                .limit(NonZeroUsize::new(map.width).unwrap_or(NonZeroUsize::MIN));
+            Some(owner.take_team_domains(&req, tok.places(), tok.domains()))
+        }
+        None => workspace.map(|ws| ws.take_team(&req, pm, pn)),
+    };
     // The panel lives in the lease when there is one, and in a call-local
     // allocation otherwise; a direct-B call sizes it to zero either way. The
     // pointer is taken before the scatter borrow, which is held to the end.
+    // The team route's panels are its domains' and are taken per participant.
     let has_lease = lease.is_some();
     let mut local_bp = match has_lease || direct_b {
         true => None,
         false => Some(Panel::<T::Real>::new(panels * b_group)),
     };
     let bp_ptr = match lease.as_mut() {
+        Some(_) if team.is_some() => std::ptr::NonNull::<T::Real>::dangling().as_ptr(),
         Some(l) => l.panel(req.b_bytes) as *mut T::Real,
         None => match local_bp.as_mut() {
             Some(p) => p.as_mut_ptr(),
@@ -975,6 +1045,29 @@ where
     };
     let scratch_off = fam.tile;
 
+    if let (Some(map), Some(team_req), Some(lease)) = (&team, team_req, lease.as_ref()) {
+        let shape = TeamCells {
+            lanes,
+            p,
+            pn,
+            spmd: team_spmd,
+            dyn_jobs: dyn_jobs.filter(|_| team_dyn),
+            align,
+        };
+        note_call();
+        if let (Some(st), true) = (stats, team_spmd) {
+            st.note_team_setup();
+        }
+        // SAFETY: `execute`'s contract covers the accesses; the cells partition
+        // the output as on the provider route, and every buffer a cell uses is
+        // its participant's slot or its domain's panel.
+        return unsafe {
+            run_team::<T>(
+                exec, map, team_req, member, lease, &cx, shape, win_elems, scratch_off, stats,
+            )
+        };
+    }
+
     if lanes > 1 {
         // Barrier-free: lane `i` runs a contiguous share of the batch entries,
         // each with the serial blocking and its own `A`, `B` and tile, so every
@@ -1074,7 +1167,9 @@ where
                 // counter hands each job to one worker, and jobs partition the
                 // output within an epoch. The barrier has `p` participants.
                 unsafe {
-                    dynamic::run_dynamic::<T>(cx, t, p, job_m, job_n, &claim, &bars[0], bufs, stats)
+                    dynamic::run_dynamic::<T>(
+                        cx, t, p, job_m, job_n, &claim, &bars[0], bufs, stats, cx.bp.0,
+                    )
                 };
             });
             return;
@@ -1087,6 +1182,7 @@ where
             r,
             pm,
             bar: (pm > 1).then(|| &bars[g]),
+            base: core::ptr::null_mut(),
         };
         let (lo, hi) = tcontract_kernel::partition::strip(r, pm, cx.m, mr, align);
         with_buffers(&mut |ap, tile, win| {
@@ -1142,6 +1238,245 @@ where
         .broadcast(cell)
         .expect("can_broadcast agreed with broadcast");
     Ok(())
+}
+
+/// Alignment of a domain panel: a page, which is what threadteam hands out
+/// anyway; stated so a layout never asks for more.
+const TEAM_PANEL_ALIGN: usize = 4096;
+
+/// What the team route reads of a region's domain map before its section:
+/// the number of domains and the widest one. The participants' own places
+/// come with their workspace inside the section.
+struct TeamMap {
+    /// Participants of the section.
+    width: usize,
+    /// Distinct L3 domains among them.
+    domains: usize,
+    /// Members of the widest domain.
+    max_width: usize,
+}
+
+impl TeamMap {
+    /// The map of `exec`'s token narrowed to `width`: the map the team section
+    /// at that width reports (threadteam resolves both from the team's
+    /// placement, and caches it, so reading it allocates nothing when warm).
+    fn read(exec: &mut Exec<'_>, width: usize) -> Self {
+        let tok = exec
+            .token()
+            .limit(NonZeroUsize::new(width).unwrap_or(NonZeroUsize::MIN));
+        let width = tok.budget().get();
+        TeamMap {
+            width,
+            domains: tok.domains().len().max(1),
+            max_width: tok
+                .places()
+                .iter()
+                .map(|p| p.domain_width)
+                .max()
+                .unwrap_or(1)
+                .max(1),
+        }
+    }
+}
+
+/// The cell shape of a team-route call.
+#[derive(Clone, Copy)]
+struct TeamCells {
+    /// Batch lanes (> 1: barrier-free, one per participant).
+    lanes: usize,
+    /// Participants of an in-item call.
+    p: usize,
+    /// The planner's column groups (the barrier-free `pm == 1` grid).
+    pn: usize,
+    /// Barrier-bearing: domains are the column groups.
+    spmd: bool,
+    /// The dynamic route at one domain.
+    dyn_jobs: Option<(usize, usize, usize)>,
+    /// C-line alignment of the row strips.
+    align: usize,
+}
+
+/// The team route: reserve the participants' slots and the domains' panels on
+/// the persistent team and run every cell in one section (tcontract-rs#239).
+///
+/// A warm call (same request on the same team) grows nothing: threadteam's
+/// `run_with` skips its grow phase, the lease reuses its scatter capacity and
+/// barriers, and no provider worker slot is checked out or created.
+///
+/// # Safety
+///
+/// As [`execute_packed`]; `cx` and `lease` describe this call.
+#[allow(clippy::too_many_arguments)] // INVARIANT: the call's prepared state.
+unsafe fn run_team<T: Element>(
+    exec: &mut Exec<'_>,
+    map: &TeamMap,
+    team_req: threadteam::WorkspaceReq,
+    member: tcontract_exec::MemberLayout,
+    lease: &tcontract_exec::TeamLease<'_>,
+    cx: &Ctx<'_, T>,
+    shape: TeamCells,
+    win_elems: usize,
+    scratch_off: usize,
+    stats: Option<&dynamic::DynStats>,
+) -> Result<(), ExecError> {
+    let (mc, nc, kd) = (cx.mc, cx.nc, cx.kc.min(cx.k));
+    let (bars, ordinals) = (lease.barriers(), lease.domain_ordinals());
+    let claim = std::sync::atomic::AtomicUsize::new(0);
+    let items = cx.plan.stats.batch;
+    let cell = |t: usize, place: threadteam::ParticipantPlace, base: *mut u8, slot: *mut u8| {
+        // SAFETY: the slot is this participant's alone and laid out by `member`.
+        let (ap, tile, sc) = unsafe {
+            (
+                slot.add(member.a).cast::<T::Real>(),
+                slot.add(member.tile).cast::<T::Real>(),
+                slot.add(member.scatter).cast::<i64>(),
+            )
+        };
+        // The slot is uninitialised; the windows are read as `i64` slices, so
+        // they are given a value first (every entry is written before the
+        // driver reads it, as on the provider route).
+        // SAFETY: the slot holds `win_elems` scatter entries.
+        unsafe { core::ptr::write_bytes(sc, 0, win_elems) };
+        let win = Windows::new(sc, mc, nc, kd);
+        // SAFETY: inside `tile`'s region, as on the provider route.
+        let scratch = unsafe { tile.add(scratch_off) };
+        let ord = ordinals[t];
+        #[cfg(test)]
+        team_trace::cell(t, ord, place, base as usize);
+        if let Some((job_m, job_n, _)) = shape.dyn_jobs {
+            let bufs = Bufs {
+                win,
+                ap,
+                tile,
+                scratch,
+                grid: grid_base(tile, cx.grid_off, cx.grid_elems, false),
+                grid2: grid_base(tile, cx.grid_off, cx.grid_elems, true),
+                ntiles: (cx.n.div_ceil(cx.nr)).max(1),
+            };
+            // SAFETY: as the provider route's dynamic cell; one domain, so the
+            // domain's barrier has all `p` participants and its panel is the
+            // whole call's.
+            unsafe {
+                dynamic::run_dynamic::<T>(
+                    cx,
+                    t,
+                    shape.p,
+                    job_m,
+                    job_n,
+                    &claim,
+                    &bars[ord],
+                    bufs,
+                    stats,
+                    base.cast(),
+                )
+            };
+            return;
+        }
+        let (range, lo, hi, bpart) = if shape.lanes > 1 {
+            // Lane `t` packs into slice `domain_rank` of its domain's panel.
+            let part = BPart {
+                panel: place.domain_rank,
+                base,
+                ..BPart::SERIAL
+            };
+            (t * items / shape.lanes..(t + 1) * items / shape.lanes, 0, cx.m, part)
+        } else if shape.spmd {
+            // Column group = domain; row strip = rank in the domain.
+            let w = place.domain_width;
+            let part = BPart {
+                g: ord,
+                panel: 0,
+                pn: bars.len(),
+                r: place.domain_rank,
+                pm: w,
+                bar: (w > 1).then(|| &bars[ord]),
+                base,
+            };
+            let (lo, hi) =
+                tcontract_kernel::partition::strip(place.domain_rank, w, cx.m, cx.mr, shape.align);
+            (0..items, lo, hi, part)
+        } else {
+            // Barrier-free grid (`pm == 1`, or serial): group `t` of `pn`.
+            let part = BPart {
+                g: t,
+                panel: place.domain_rank,
+                pn: shape.pn,
+                base,
+                ..BPart::SERIAL
+            };
+            (0..items, 0, cx.m, part)
+        };
+        // SAFETY: `execute`'s contract; the cells partition the output, and
+        // `ap`, `tile` and the windows are this participant's slot.
+        unsafe { run_strip::<T>(cx, range, lo, hi, 0, cx.n, ap, tile, scratch, win, bpart) };
+    };
+    let width = NonZeroUsize::new(map.width).unwrap_or(NonZeroUsize::MIN);
+    let run = exec.token().limit(width).team(|mut t| {
+        // The lease's barriers were sized from the token's map; the section's
+        // is the same placement (threadteam resolves both from the team's).
+        assert_eq!(t.size().get(), map.width, "team section width");
+        for i in 0..map.width {
+            assert_eq!(
+                t.domain_index(i),
+                ordinals.get(i).copied(),
+                "the section's domain map is the token's"
+            );
+        }
+        let mut r = t.reserve(&team_req)?;
+        r.run_with(|p, ws| {
+            let place = ws.place();
+            let base = ws.domain_panel().as_ptr();
+            let slot = ws.member_scratch().as_mut_ptr().cast::<u8>();
+            cell(p.index(), place, base, slot);
+        })
+    });
+    // INVARIANT: a token that carries a team hands its (sub)team over at once
+    // and never refuses (`threadteam::Exec::team`).
+    run.expect("a team token's scope is never refused")
+        .map_err(ExecError::from)
+}
+
+/// Test-only record of the team route: which thread ran which cell, in which
+/// domain and on which panel, and every panel slice a thread packed into.
+#[cfg(test)]
+pub(crate) mod team_trace {
+    use std::sync::Mutex;
+    use std::thread::ThreadId;
+
+    /// `(thread, participant, domain ordinal, place, panel base)`.
+    pub(crate) type Cell = (ThreadId, usize, usize, threadteam::ParticipantPlace, usize);
+
+    static ON: Mutex<Option<(Vec<Cell>, Vec<(ThreadId, usize)>)>> = Mutex::new(None);
+
+    fn with(f: impl FnOnce(&mut (Vec<Cell>, Vec<(ThreadId, usize)>))) {
+        let mut g = ON.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(rec) = g.as_mut() {
+            f(rec);
+        }
+    }
+
+    pub(crate) fn cell(t: usize, ord: usize, place: threadteam::ParticipantPlace, base: usize) {
+        let me = std::thread::current().id();
+        with(|r| r.0.push((me, t, ord, place, base)));
+    }
+
+    pub(crate) fn pack(ptr: usize) {
+        let me = std::thread::current().id();
+        with(|r| r.1.push((me, ptr)));
+    }
+
+    /// Run `f` with recording on and return what it recorded. Serialised:
+    /// one recording at a time.
+    pub(crate) fn record(f: impl FnOnce()) -> (Vec<Cell>, Vec<(ThreadId, usize)>) {
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        *ON.lock().unwrap_or_else(|e| e.into_inner()) = Some(Default::default());
+        f();
+        ON.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .unwrap_or_default()
+    }
 }
 
 /// `D = op_D(beta * op_C(C))` for an empty contraction, one cache block of the

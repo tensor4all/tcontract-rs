@@ -82,6 +82,37 @@ impl WorkspaceReq {
             + self.barriers * core::mem::size_of::<Barrier>()
     }
 
+    /// How one participant's worker buffers sit in a single per-member slot
+    /// of a persistent [`threadteam::Team`]'s workspace (tcontract-rs#239):
+    /// the packed `A` block, the accumulator tile and the scatter windows, in
+    /// that order, each page-aligned as the [`ArenaProvider`]'s buffers are.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tcontract_exec::WorkspaceReq;
+    /// let req = WorkspaceReq { a_bytes: 100, tile_bytes: 8, worker_scatter: 3, ..Default::default() };
+    /// let m = req.member_layout();
+    /// assert_eq!((m.a, m.tile, m.scatter), (0, 4096, 8192));
+    /// assert!(m.layout.size() >= m.scatter + 3 * 8);
+    /// assert_eq!(m.layout.align(), 4096);
+    /// ```
+    pub fn member_layout(&self) -> MemberLayout {
+        let up = |n: usize| n.next_multiple_of(PAGE);
+        let tile = up(self.a_bytes);
+        let scatter = up(tile + self.tile_bytes);
+        let end = scatter + self.worker_scatter * core::mem::size_of::<i64>();
+        MemberLayout {
+            // A slot is never zero-sized (threadteam refuses that), so an
+            // empty request still asks for one page.
+            layout: std::alloc::Layout::from_size_align(end.max(1), PAGE)
+                .expect("member slot layout"),
+            a: 0,
+            tile,
+            scatter,
+        }
+    }
+
     /// Whether `have` covers every component of this request.
     ///
     /// Capacity is checked component-wise, never by the byte total: a large A
@@ -96,6 +127,22 @@ impl WorkspaceReq {
             && self.team_scatter <= have.team_scatter
             && self.barriers <= have.barriers
     }
+}
+
+/// One participant's worker buffers inside its per-member slot: byte offsets
+/// from the slot's start and the slot's layout. Made by
+/// [`WorkspaceReq::member_layout`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemberLayout {
+    /// The slot's size and alignment (`per_member` of a
+    /// [`threadteam::WorkspaceReq`]).
+    pub layout: std::alloc::Layout,
+    /// Offset of the packed `A` block.
+    pub a: usize,
+    /// Offset of the accumulator tile.
+    pub tile: usize,
+    /// Offset of the `i64` scatter windows.
+    pub scatter: usize,
 }
 
 /// What an owner currently holds and currently lends out.
@@ -245,28 +292,77 @@ impl WorkerSlot {
 
 /// A team's shared storage: one packed B panel, the scatter vectors and the
 /// barriers that publish the panel between its threads.
+///
+/// On a persistent [`threadteam::Team`] the panel is not used: each L3 domain
+/// packs its own panel in the team's per-domain storage, and the set keeps only
+/// the scatter vectors, one barrier per domain and the participant-to-domain
+/// table ([`TeamLease::domain_of`]); see [`WorkspaceProvider::take_team_domains`].
 #[derive(Debug, Default)]
 struct TeamSet {
     /// The packed B panel.
     b: PageBuf,
     /// Block-scatter vectors for this call, capacity-reused.
     scatter: Vec<i64>,
-    /// One barrier per column group when `pm > 1`, else empty.
+    /// One barrier per column group when `pm > 1` (grid-shaped), or one per
+    /// domain, as wide as the domain (domain-shaped); else empty.
     barriers: Vec<Barrier>,
     pm: usize,
     pn: usize,
+    /// Domain-shaped: the width of each domain, in domain order. Empty while
+    /// the set is grid-shaped.
+    widths: Vec<usize>,
+    /// Domain-shaped: each participant's domain, as an index into `widths`.
+    ordinal: Vec<usize>,
 }
 
 impl TeamSet {
     fn prepare(&mut self, req: &WorkspaceReq, pm: usize, pn: usize) {
         self.scatter.clear();
         self.scatter.reserve(req.team_scatter);
-        if (self.pm, self.pn) != (pm, pn) {
+        if !self.widths.is_empty() || (self.pm, self.pn) != (pm, pn) {
             // A barrier cannot be reset, so a differently shaped team needs new
             // ones; that is why the free list keeps sets and rebuilds here.
             self.barriers = (0..req.barriers).map(|_| Barrier::new(pm)).collect();
             self.pm = pm;
             self.pn = pn;
+            self.widths.clear();
+        }
+    }
+
+    /// The domain-shaped preparation: the participants' domains from the
+    /// region's map, one barrier per domain as wide as the domain. A warm set
+    /// whose domains have the same widths keeps its barriers and allocates
+    /// nothing.
+    fn prepare_domains(
+        &mut self,
+        req: &WorkspaceReq,
+        places: &[threadteam::ParticipantPlace],
+        domains: &[threadteam::DomainKey],
+    ) {
+        self.scatter.clear();
+        self.scatter.reserve(req.team_scatter);
+        self.ordinal.clear();
+        let mut same = self.widths.len() == domains.len();
+        for place in places {
+            // Domains are few (one per L3 domain of the region), and the map
+            // lists them in order of first appearance: a linear search is the
+            // whole lookup.
+            let d = domains
+                .iter()
+                .position(|&k| k == place.domain)
+                .expect("a participant's domain is one of the region's domains");
+            self.ordinal.push(d);
+            same &= self.widths.get(d) == Some(&place.domain_width);
+        }
+        if !same {
+            self.widths.clear();
+            self.widths.resize(domains.len(), 0);
+            for (place, &d) in places.iter().zip(&self.ordinal) {
+                self.widths[d] = place.domain_width;
+            }
+            self.barriers = self.widths.iter().map(|&w| Barrier::new(w)).collect();
+            // Not grid-shaped any more: the next grid call rebuilds.
+            (self.pm, self.pn) = (0, 0);
         }
     }
 
@@ -274,6 +370,7 @@ impl TeamSet {
         self.b.cap_bytes()
             + self.scatter.capacity() * core::mem::size_of::<i64>()
             + self.barriers.capacity() * core::mem::size_of::<Barrier>()
+            + (self.widths.capacity() + self.ordinal.capacity()) * core::mem::size_of::<usize>()
     }
 }
 
@@ -319,13 +416,40 @@ impl<'a> TeamLease<'a> {
         &self.set.as_ref().expect("team lease holds its set").scatter
     }
 
-    /// One barrier per column group, empty when nothing is shared.
+    /// One barrier per column group, empty when nothing is shared; on a lease
+    /// from [`WorkspaceProvider::take_team_domains`], one barrier per domain,
+    /// as wide as the domain.
     pub fn barriers(&self) -> &[Barrier] {
         &self
             .set
             .as_ref()
             .expect("team lease holds its set")
             .barriers
+    }
+
+    /// The domain of participant `p`, as an index into
+    /// [`barriers`](Self::barriers), on a lease from
+    /// [`WorkspaceProvider::take_team_domains`]; `None` past the region or on
+    /// a grid-shaped lease.
+    pub fn domain_of(&self, p: usize) -> Option<usize> {
+        self.set
+            .as_ref()
+            .expect("team lease holds its set")
+            .ordinal
+            .get(p)
+            .copied()
+    }
+
+    /// Every participant's domain, as [`domain_of`](Self::domain_of) gives
+    /// it, in participant order; empty on a grid-shaped lease.
+    pub fn domain_ordinals(&self) -> &[usize] {
+        &self.set.as_ref().expect("team lease holds its set").ordinal
+    }
+
+    /// The widths of the domains, in domain order, on a lease from
+    /// [`WorkspaceProvider::take_team_domains`]; empty on a grid-shaped lease.
+    pub fn domain_widths(&self) -> &[usize] {
+        &self.set.as_ref().expect("team lease holds its set").widths
     }
 }
 
@@ -364,6 +488,23 @@ pub trait WorkspaceProvider: sealed::Sealed + Sync {
 
     /// Take the team set for `pm x pn`, exclusively, until the lease drops.
     fn take_team(&self, req: &WorkspaceReq, pm: usize, pn: usize) -> TeamLease<'_>;
+
+    /// Take a team set shaped by a region's domains (tcontract-rs#239): the
+    /// shared scatter vectors, one barrier per domain (as wide as the domain)
+    /// and each participant's domain, exclusively, until the lease drops.
+    ///
+    /// This is the lease of the persistent-[`threadteam::Team`] path, where
+    /// the packed `B` panel lives in the team's per-domain storage and the
+    /// worker buffers in its per-member storage: the lease's panel stays
+    /// unused, and `req.b_bytes` is not consulted. `places` and `domains` are
+    /// the region's map ([`threadteam::Exec::places`],
+    /// [`threadteam::Exec::domains`]).
+    fn take_team_domains(
+        &self,
+        req: &WorkspaceReq,
+        places: &[threadteam::ParticipantPlace],
+        domains: &[threadteam::DomainKey],
+    ) -> TeamLease<'_>;
 
     /// Release idle storage. Live leases and checked-out worker slots are kept.
     fn trim(&self);
@@ -483,6 +624,14 @@ impl ArenaProvider {
         self.stats().retained_bytes
     }
 
+    /// How many worker slots this owner has created, one per thread that ran
+    /// a call with it. The persistent-[`threadteam::Team`] path keeps its
+    /// worker buffers in the team's workspace, so it creates none
+    /// (tcontract-rs#239).
+    pub fn worker_slots(&self) -> usize {
+        lock(&self.state).threads.len()
+    }
+
     /// Panel bytes retained, idle or leased. Unlike
     /// [`ArenaProvider::retained_bytes`] this does not depend on which workers
     /// happened to take part, so it is what a test can compare between two runs
@@ -552,6 +701,41 @@ impl Drop for SlotGuard<'_> {
     }
 }
 
+impl ArenaProvider {
+    /// Pop (or create) a team set, prepare it with `prepare`, and lend it,
+    /// settling the accounting in both directions.
+    fn lease_with(&self, prepare: impl FnOnce(&mut TeamSet)) -> TeamLease<'_> {
+        let (mut set, before, before_panel) = {
+            let mut st = lock(&self.state);
+            let set = st.teams.pop().unwrap_or_default();
+            let (bytes, panel) = (set.bytes(), set.b.cap_bytes());
+            (set, bytes, panel)
+        };
+        // `prepare` allocates, so it can panic. A panic drops `set` and its
+        // pages, and the owner has to stop counting the capacity it had when it
+        // was popped; the guard arms before `prepare` for that reason.
+        let mut teardown = Teardown {
+            owner: self,
+            before,
+            before_panel,
+            armed: true,
+        };
+        prepare(&mut set);
+        let after = set.bytes();
+        teardown.armed = false;
+        let mut st = lock(&self.state);
+        st.owned = add_signed(st.owned, after as isize - before as isize, "retained bytes");
+        // `prepare` touches the scatter vector and the barriers, never the panel.
+        st.leased += after;
+        drop(st);
+        TeamLease {
+            owner: self,
+            set: Some(set),
+            billed: after,
+        }
+    }
+}
+
 impl WorkspaceProvider for ArenaProvider {
     fn with_worker(&self, req: &WorkspaceReq, f: &mut dyn FnMut(*mut u8, *mut u8, &mut Vec<i64>)) {
         let Some((index, slot, billed)) = self.checkout() else {
@@ -574,34 +758,16 @@ impl WorkspaceProvider for ArenaProvider {
     }
 
     fn take_team(&self, req: &WorkspaceReq, pm: usize, pn: usize) -> TeamLease<'_> {
-        let (mut set, before, before_panel) = {
-            let mut st = lock(&self.state);
-            let set = st.teams.pop().unwrap_or_default();
-            let (bytes, panel) = (set.bytes(), set.b.cap_bytes());
-            (set, bytes, panel)
-        };
-        // `prepare` allocates, so it can panic. A panic drops `set` and its
-        // pages, and the owner has to stop counting the capacity it had when it
-        // was popped; the guard arms before `prepare` for that reason.
-        let mut teardown = Teardown {
-            owner: self,
-            before,
-            before_panel,
-            armed: true,
-        };
-        set.prepare(req, pm, pn);
-        let after = set.bytes();
-        teardown.armed = false;
-        let mut st = lock(&self.state);
-        st.owned = add_signed(st.owned, after as isize - before as isize, "retained bytes");
-        // `prepare` touches the scatter vector and the barriers, never the panel.
-        st.leased += after;
-        drop(st);
-        TeamLease {
-            owner: self,
-            set: Some(set),
-            billed: after,
-        }
+        self.lease_with(|set| set.prepare(req, pm, pn))
+    }
+
+    fn take_team_domains(
+        &self,
+        req: &WorkspaceReq,
+        places: &[threadteam::ParticipantPlace],
+        domains: &[threadteam::DomainKey],
+    ) -> TeamLease<'_> {
+        self.lease_with(|set| set.prepare_domains(req, places, domains))
     }
 
     fn trim(&self) {
