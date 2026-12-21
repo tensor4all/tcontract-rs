@@ -1,0 +1,147 @@
+//! The other entry points on a persistent `Team` token (tcontract-rs#239
+//! review): `Plan::execute_raw_in` with a caller-owned `Workspace` and
+//! `FusedGemmPlan` keep their worker buffers in the team's workspace, so they
+//! need no provider worker slot warmed and create none.
+//!
+//! Inputs are small integers, so every sum is exact whatever the order and the
+//! results are asserted equal to an integer reference.
+use t4a_desc::gemm::{GemmBatch, GemmJob, GemmOps, Trans};
+use t4a_desc::ScalarKind;
+use tcontract::{FusedGemmPlan, OutputContract, Plan, PlanConfig};
+use tcontract_exec::{ArenaProvider, BatchPolicy, BatchStrategy, Exec, Workspace};
+
+mod common;
+use common::plans::matmul_problem;
+
+const WIDTH: usize = 4;
+
+fn team() -> Option<threadteam::Team> {
+    threadteam::Pool::builder()
+        .threads(WIDTH)
+        .acquire_timeout(std::time::Duration::from_secs(10))
+        .build()
+        .ok()?
+        .into_team(WIDTH)
+        .ok()
+}
+
+/// Column-major `A` (`m x k`), `B` (`k x n`) of small integers and their exact
+/// product.
+fn operands(m: usize, n: usize, k: usize) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    let a: Vec<f64> = (0..m * k).map(|i| (i % 5) as f64 - 2.0).collect();
+    let b: Vec<f64> = (0..k * n).map(|i| (i % 7) as f64 - 3.0).collect();
+    let mut d = vec![0.0; m * n];
+    for j in 0..n {
+        for i in 0..m {
+            let s: i64 = (0..k)
+                .map(|l| a[i + l * m] as i64 * b[l + j * k] as i64)
+                .sum();
+            d[i + j * m] = s as f64;
+        }
+    }
+    (a, b, d)
+}
+
+/// A workspace sized by `workspace_req` on a Team token runs without
+/// `prepare_for`; `prepare_for` on that token warms no provider worker slot.
+#[test]
+fn execute_raw_in_on_a_team_needs_no_provider_worker_slots() {
+    let Some(team) = team() else {
+        eprintln!("skipped: no idle pool for a team of {WIDTH}");
+        return;
+    };
+    let (m, n, k) = (203usize, 157usize, 311usize);
+    let plan = Plan::<f64>::new(&matmul_problem(m, n, k), &PlanConfig::packed()).unwrap();
+    let arena = ArenaProvider::new();
+    let mut exec = Exec::from_token(
+        team.exec(WIDTH),
+        Some(&arena),
+        BatchPolicy::new(BatchStrategy::Inner),
+    );
+    let mut ws = Workspace::with_req(&plan.workspace_req(&exec, OutputContract::Initialized));
+    assert_eq!(ws.slots(), 1);
+    let before = ws.retained_bytes();
+    ws.prepare_for(&mut exec);
+    assert_eq!(ws.slots(), 1, "prepare_for warmed slots on a team token");
+    assert_eq!(
+        ws.retained_bytes(),
+        before,
+        "prepare_for grew the workspace"
+    );
+
+    let (a, b, want) = operands(m, n, k);
+    let mut d = vec![f64::NAN; m * n];
+    // SAFETY: the buffers cover the plan's column-major ranges; D is exclusive.
+    unsafe {
+        plan.execute_raw_in(
+            &mut ws,
+            &mut exec,
+            1.0,
+            a.as_ptr(),
+            b.as_ptr(),
+            0.0,
+            core::ptr::null(),
+            d.as_mut_ptr(),
+            OutputContract::Initialized,
+        )
+    }
+    .expect("a workspace_req-sized workspace serves a team token");
+    assert_eq!(d, want);
+    assert_eq!(
+        arena.worker_slots(),
+        0,
+        "a provider worker slot was created"
+    );
+    assert!(
+        team.workspace_stats().entries > 0,
+        "the team's workspace was unused"
+    );
+}
+
+/// The fused grouped GEMM on a Team token runs its workers on the team's
+/// per-member slots: no provider worker slot, and the exact result, including
+/// the `k == 0` job's output-only pass.
+#[test]
+fn fused_gemm_on_a_team_uses_the_team_workspace() {
+    let Some(team) = team() else {
+        eprintln!("skipped: no idle pool for a team of {WIDTH}");
+        return;
+    };
+    let ops = GemmOps {
+        a: Trans::N,
+        b: Trans::N,
+    };
+    let shapes = [(64usize, 64usize, 64usize), (32, 32, 32), (4, 4, 0)];
+    let mut jobs = Vec::new();
+    let (mut ao, mut bo, mut co) = (0, 0, 0);
+    for &(m, n, k) in &shapes {
+        jobs.push(GemmJob::compact(ops, [ao, bo, co], m, n, k));
+        (ao, bo, co) = (ao + m * k, bo + k * n, co + m * n);
+    }
+    let plan = FusedGemmPlan::<f64>::new(
+        GemmBatch::new(ScalarKind::F64, ops, jobs).unwrap(),
+        &PlanConfig::default(),
+    )
+    .unwrap();
+    let (mut a, mut b, mut want) = (Vec::new(), Vec::new(), Vec::new());
+    for &(m, n, k) in &shapes {
+        let (aj, bj, dj) = operands(m, n, k);
+        a.extend(aj);
+        b.extend(bj);
+        want.extend(dj);
+    }
+    let arena = ArenaProvider::new();
+    let mut exec = Exec::from_token(team.exec(WIDTH), Some(&arena), BatchPolicy::default());
+    let mut c = vec![7.0; co];
+    plan.execute_into(&mut exec, 1.0, &a, &b, &mut c).unwrap();
+    assert_eq!(c, want);
+    assert_eq!(
+        arena.worker_slots(),
+        0,
+        "a provider worker slot was created"
+    );
+    assert!(
+        team.workspace_stats().entries > 0,
+        "the team's workspace was unused"
+    );
+}

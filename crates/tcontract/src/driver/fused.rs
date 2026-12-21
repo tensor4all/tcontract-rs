@@ -314,10 +314,19 @@ pub(crate) type GroupRef<'a, T> = (
 /// thread with no claim.
 ///
 /// Each worker takes its `A + B` region and tile region (`worker` reals each)
-/// once, from `exec`'s workspace when it has one and from call-local panels
-/// otherwise, and keeps them for every item it claims: nothing is allocated
-/// per item. Late workers find fewer items left, so the call never waits for
-/// co-scheduling and spawns no thread (`fork` runs on the token's own workers).
+/// once and keeps them for every item it claims: nothing is allocated per
+/// item. On a token minted by a persistent `threadteam::Team` they are the
+/// participant's per-member slot of the team's workspace, reserved for one
+/// team section (tcontract-rs#239; items share no panel, so no per-domain
+/// storage is asked for). Otherwise they come from `exec`'s workspace when it
+/// has one and from call-local panels when not; late workers find fewer items
+/// left, so the call never waits for co-scheduling and spawns no thread
+/// (`fork` runs on the token's own workers).
+///
+/// # Errors
+///
+/// [`ExecError::Workspace`](tcontract_exec::ExecError::Workspace) when the
+/// team cannot reserve the slots; no item has run then.
 ///
 /// # Safety
 ///
@@ -342,7 +351,8 @@ pub(crate) unsafe fn traverse<'g, T, G>(
     a: *const T,
     b: *const T,
     c: *mut T,
-) where
+) -> Result<(), tcontract_exec::ExecError>
+where
     T: Element,
     G: Fn(usize) -> GroupRef<'g, T> + Sync,
 {
@@ -356,11 +366,8 @@ pub(crate) unsafe fn traverse<'g, T, G>(
     let workspace = exec.workspace();
     let (a, b, c) = (Shared(a as *mut T), Shared(b as *mut T), Shared(c));
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let claim_all = |ab: *mut T::Real, tile: *mut T::Real, sc: &mut Vec<i64>| {
-        if sc.len() < worker.2 {
-            sc.resize(worker.2, 0);
-        }
-        let sc = sc.as_mut_ptr();
+    // `sc` holds `worker.2` initialised scatter entries.
+    let claim_all = |ab: *mut T::Real, tile: *mut T::Real, sc: *mut i64| {
         // Bind the wrappers whole: a closure that named `a.0` would capture
         // the bare pointer, which is not `Send`.
         let (a, b, c) = (a, b, c);
@@ -395,19 +402,57 @@ pub(crate) unsafe fn traverse<'g, T, G>(
             };
         }
     };
+    if exec.token_ref().carries_team() {
+        let member = req.member_layout();
+        let team_req = threadteam::WorkspaceReq {
+            per_member: member.layout,
+            per_domain: None,
+        };
+        let width = core::num::NonZeroUsize::new(width).unwrap_or(core::num::NonZeroUsize::MIN);
+        let run = exec.token().limit(width).team(|mut t| {
+            let mut r = t.reserve(&team_req)?;
+            r.run_with(|_, ws| {
+                let slot = ws.member_scratch().as_mut_ptr().cast::<u8>();
+                // SAFETY: the slot is this participant's alone and laid out by
+                // `member`; it is uninitialised, and the windows are read as
+                // `i64` slices, so they are given a value first.
+                let (ab, tile, sc) = unsafe {
+                    let sc = slot.add(member.scatter).cast::<i64>();
+                    core::ptr::write_bytes(sc, 0, worker.2);
+                    (
+                        slot.add(member.a).cast::<T::Real>(),
+                        slot.add(member.tile).cast::<T::Real>(),
+                        sc,
+                    )
+                };
+                claim_all(ab, tile, sc);
+            })
+        });
+        // INVARIANT: a token that carries a team hands its (sub)team over at
+        // once and never refuses (`threadteam::Exec::team`).
+        return run
+            .expect("a team token's scope is never refused")
+            .map_err(tcontract_exec::ExecError::from);
+    }
     let with_buffers = || match workspace {
         Some(ws) => ws.with_worker(&req, &mut |ab, tile, sc| {
-            claim_all(ab as *mut T::Real, tile as *mut T::Real, sc)
+            // Every entry is written before it is read, so growing without
+            // clearing is enough.
+            if sc.len() < worker.2 {
+                sc.resize(worker.2, 0);
+            }
+            claim_all(ab as *mut T::Real, tile as *mut T::Real, sc.as_mut_ptr())
         }),
         None => {
             let mut ab = crate::buffer::Panel::<T::Real>::new(worker.0);
             let mut tile = crate::buffer::Panel::<T::Real>::new(worker.1);
-            let mut sc = Vec::new();
-            claim_all(ab.as_mut_ptr(), tile.as_mut_ptr(), &mut sc);
+            let mut sc = vec![0i64; worker.2];
+            claim_all(ab.as_mut_ptr(), tile.as_mut_ptr(), sc.as_mut_ptr());
         }
     };
     match width {
         0 | 1 => with_buffers(),
         _ => exec.token().fork(width, |_, _| with_buffers()),
     }
+    Ok(())
 }

@@ -19,6 +19,11 @@
 //!   its barriers. They are taken exclusively for the duration of a call and
 //!   returned on drop, so two concurrent executes can never share one.
 //!
+//! On a token minted by a persistent [`threadteam::Team`] the drivers keep the
+//! worker buffers and the packed B panels in the team's own workspace
+//! (tcontract-rs#239): no worker slot is created, and a team set lends only
+//! its scatter vectors and its per-domain barriers.
+//!
 //! # Exclusivity
 //!
 //! A slot that is *in the owner's map* is touched only while the map lock is
@@ -901,9 +906,14 @@ impl Workspace {
     /// `with_worker` each; a context that cannot co-schedule (a token produced
     /// by `fork`, or a caller that is a worker of the pool) keeps the calling
     /// thread's slot only.
+    ///
+    /// A token minted by a persistent [`threadteam::Team`]
+    /// ([`threadteam::Exec::carries_team`]) warms nothing: the drivers keep
+    /// that route's worker buffers in the team's own workspace and never check
+    /// out a provider worker slot (tcontract-rs#239).
     pub fn prepare_for(&mut self, exec: &mut crate::Exec<'_>) {
         let slots = exec.budget();
-        if slots <= self.slots {
+        if slots <= self.slots || exec.token_ref().carries_team() {
             return;
         }
         let (arena, req) = (&self.arena, &self.req);
