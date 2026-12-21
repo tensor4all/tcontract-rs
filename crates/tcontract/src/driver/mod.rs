@@ -804,7 +804,7 @@ where
     // decides who computes it). The dynamic route keeps its shape at one
     // domain and becomes the domain grid at more.
     let team_spmd = match &team {
-        Some(map) => lanes == 1 && p > 1 && (pm > 1 || dyn_jobs.is_some()),
+        Some(_) => lanes == 1 && p > 1 && (pm > 1 || dyn_jobs.is_some()),
         None => false,
     };
     let team_dyn = team_spmd && dyn_jobs.is_some() && team.as_ref().is_some_and(|t| t.domains == 1);
@@ -1323,7 +1323,13 @@ unsafe fn run_team<T: Element>(
     let (bars, ordinals) = (lease.barriers(), lease.domain_ordinals());
     let claim = std::sync::atomic::AtomicUsize::new(0);
     let items = cx.plan.stats.batch;
-    let cell = |t: usize, place: threadteam::ParticipantPlace, base: *mut u8, slot: *mut u8| {
+    let cell = |t: usize,
+                place: threadteam::ParticipantPlace,
+                base: *mut u8,
+                panel_len: usize,
+                slot: *mut u8| {
+        #[cfg(not(test))]
+        let _ = panel_len;
         // SAFETY: the slot is this participant's alone and laid out by `member`.
         let (ap, tile, sc) = unsafe {
             (
@@ -1342,7 +1348,7 @@ unsafe fn run_team<T: Element>(
         let scratch = unsafe { tile.add(scratch_off) };
         let ord = ordinals[t];
         #[cfg(test)]
-        team_trace::cell(t, ord, place, base as usize);
+        team_trace::cell(t, ord, place, base as usize, panel_len);
         if let Some((job_m, job_n, _)) = shape.dyn_jobs {
             let bufs = Bufs {
                 win,
@@ -1425,9 +1431,9 @@ unsafe fn run_team<T: Element>(
         let mut r = t.reserve(&team_req)?;
         r.run_with(|p, ws| {
             let place = ws.place();
-            let base = ws.domain_panel().as_ptr();
+            let panel = ws.domain_panel();
             let slot = ws.member_scratch().as_mut_ptr().cast::<u8>();
-            cell(p.index(), place, base, slot);
+            cell(p.index(), place, panel.as_ptr(), panel.len(), slot);
         })
     });
     // INVARIANT: a token that carries a team hands its (sub)team over at once
@@ -1443,8 +1449,15 @@ pub(crate) mod team_trace {
     use std::sync::Mutex;
     use std::thread::ThreadId;
 
-    /// `(thread, participant, domain ordinal, place, panel base)`.
-    pub(crate) type Cell = (ThreadId, usize, usize, threadteam::ParticipantPlace, usize);
+    /// `(thread, participant, domain ordinal, place, panel base, panel bytes)`.
+    pub(crate) type Cell = (
+        ThreadId,
+        usize,
+        usize,
+        threadteam::ParticipantPlace,
+        usize,
+        usize,
+    );
 
     static ON: Mutex<Option<(Vec<Cell>, Vec<(ThreadId, usize)>)>> = Mutex::new(None);
 
@@ -1455,9 +1468,15 @@ pub(crate) mod team_trace {
         }
     }
 
-    pub(crate) fn cell(t: usize, ord: usize, place: threadteam::ParticipantPlace, base: usize) {
+    pub(crate) fn cell(
+        t: usize,
+        ord: usize,
+        place: threadteam::ParticipantPlace,
+        base: usize,
+        len: usize,
+    ) {
         let me = std::thread::current().id();
-        with(|r| r.0.push((me, t, ord, place, base)));
+        with(|r| r.0.push((me, t, ord, place, base, len)));
     }
 
     pub(crate) fn pack(ptr: usize) {
