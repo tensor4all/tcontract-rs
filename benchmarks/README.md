@@ -10,6 +10,7 @@ package now holds only the tcontract benchmarks.
 | --- | --- |
 | `exec_entry` | [exec_entry](benchmarks/tcontract/exec_entry/README.md) |
 | `fused_gemm` | [fused_gemm](benchmarks/tcontract/fused_gemm/README.md) |
+| `inner_product` | [inner_product](benchmarks/tcontract/inner_product/README.md): `pi,pi->p` / `ip,ip->p` against `mul` + `reduce_sum` (#186) |
 | `tcbench` | [49-case TCCG comparison](benchmarks/tcbench/README.md): `run`, `verify`, `info`, `--threads`, `--stress`; optional `blas` baseline |
 | `lukbench` | [per-shape corpus of tcontract-rs#61](benchmarks/lukbench/README.md): the same `run`/`verify`/`info` shape over fixed extents; optional `tblis` baseline |
 | `qcbench` | [24-case QC binary contractions](benchmarks/qcbench/README.md): fixed occupied/virtual/auxiliary extents at three basis-rung aspect ratios, f64 only; optional `tblis` baseline |
