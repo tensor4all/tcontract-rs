@@ -781,7 +781,7 @@ fn a_failed_engine_s_note_survives_the_census_finalization() {
             .expect("the capped row is selected")
             .clone();
         let failed = [("plan".to_string(), "planning failed".to_string())];
-        selection.finish_call_census(&blocked, &opts, blocked.dtype, &[], &failed);
+        selection.finish_call_census(&blocked, &opts, blocked.dtype, &[], &failed, None);
         assert_eq!(
             selection.census.note_of(blocked.row.name(), "c64", "plan"),
             Some(("skipped", "planning failed")),
@@ -806,7 +806,7 @@ fn a_failed_engine_s_note_survives_the_census_finalization() {
             .find(|call| call.row.name() == "pbc_rccsd_corpus/t1.svovv")
             .expect("the capped row is selected")
             .clone();
-        selection.finish_call_census(&blocked, &opts, blocked.dtype, &[], &[]);
+        selection.finish_call_census(&blocked, &opts, blocked.dtype, &[], &[], None);
         assert_eq!(
             selection.census.note_of(blocked.row.name(), "c64", "plan"),
             Some(("skipped", "no call went through the engines")),
@@ -1131,6 +1131,62 @@ fn default_selection_has_only_the_original_l1_cells() {
 }
 
 #[test]
+fn successful_diagnostic_census_records_planner_route_by_engine() {
+    let manifest = SeedManifest::corpus();
+    let census = std::env::temp_dir().join(format!(
+        "zqcbench-route-evidence-{}.csv",
+        std::process::id()
+    ));
+    let mut opts = crate::l1::standard_options(
+        &[
+            "--control".to_string(),
+            "layout=a=nlm;b=m;c=ln".to_string(),
+            "--base".to_string(),
+            "scale=0.25".to_string(),
+            "--family".to_string(),
+            "pbc_r_ri_gw_corpus/sigma.green".to_string(),
+            "--dtype".to_string(),
+            "c64".to_string(),
+            "--max-gib".to_string(),
+            "2".to_string(),
+        ],
+        1,
+    );
+    opts.bench.census_csv = Some(census.to_string_lossy().into_owned());
+    let status = with_exec(|exec| super::run(&opts, manifest, exec));
+    assert_eq!(status, ExitCode::SUCCESS);
+    let text = std::fs::read_to_string(&census).expect("the diagnostic census");
+    let _ = std::fs::remove_file(census);
+    for &engine in ENGINES {
+        let line = text
+            .lines()
+            .find(|line| line.contains(&format!(",{engine},")) && line.contains(",ok,"))
+            .unwrap_or_else(|| panic!("{engine}: no successful census cell\n{text}"));
+        if engine == "plan" {
+            for field in [
+                "planner_route_base=",
+                "planner_route_selected=",
+                "planner_route_changed=",
+            ] {
+                assert!(line.contains(field), "plan: missing {field}: {line}");
+            }
+            assert!(
+                !line.contains("planner_route_base=not_applicable"),
+                "{line}"
+            );
+        } else {
+            for field in [
+                "planner_route_base=not_applicable",
+                "planner_route_selected=not_applicable",
+                "planner_route_changed=not_applicable",
+            ] {
+                assert!(line.contains(field), "{engine}: missing {field}: {line}");
+            }
+        }
+    }
+}
+
+#[test]
 fn successful_and_failed_diagnostic_census_cells_both_carry_evidence() {
     let manifest = SeedManifest::corpus();
     let family = "cd_x2camf_ccsd_t_corpus/T.energy.w_v";
@@ -1139,7 +1195,19 @@ fn successful_and_failed_diagnostic_census_cells_both_carry_evidence() {
         let mut selection = super::Selection::new(manifest, &opts, exec, false);
         let selected = selection.calls[0].clone();
         let id = selected.id();
-        selection.finish_call_census(&selected, &opts, Some("c64"), &["plan".to_string()], &[]);
+        let route = call::RouteEvidence {
+            base: "base".to_string(),
+            selected: "selected".to_string(),
+            changed: true,
+        };
+        selection.finish_call_census(
+            &selected,
+            &opts,
+            Some("c64"),
+            &["plan".to_string()],
+            &[],
+            Some(&route),
+        );
         let (status, note) = selection.census.note_of(&id, "c64", "plan").unwrap();
         assert_eq!(status, "ok");
         assert!(note.contains("l2_evidence=1"), "{note}");
@@ -1152,6 +1220,7 @@ fn successful_and_failed_diagnostic_census_cells_both_carry_evidence() {
             Some("c64"),
             &[],
             &[("plan".to_string(), "synthetic engine failure".to_string())],
+            None,
         );
         let (status, note) = selection.census.note_of(&id, "c64", "plan").unwrap();
         assert_eq!(status, "skipped");

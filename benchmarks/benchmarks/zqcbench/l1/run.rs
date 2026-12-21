@@ -162,8 +162,8 @@ where
         diagnostic,
     )?;
     let call = made.with_rounding_bound(exec)?;
-    let route_notes = if selected.control.is_some() {
-        let route = call::route_evidence::<T>(
+    let route = if selected.control.is_some() {
+        Some(call::route_evidence::<T>(
             selected
                 .plan
                 .as_ref()
@@ -174,13 +174,9 @@ where
                 .expect("a runnable control has a resolved layout"),
             call.conj_a,
             call.conj_b,
-        )?;
-        format!(
-            "; planner_route_base={}; planner_route_selected={}; planner_route_changed={}",
-            route.base, route.selected, route.changed
-        )
+        )?)
     } else {
-        String::new()
+        None
     };
     // The timing rows and the failures are all this run keeps: no output is
     // held, so the arms keep no output buffers of their own either.
@@ -208,6 +204,10 @@ where
         row_result.macs = call.sized.macs();
         row_result.gflops = gflops::<T>(row_result.macs, row_result.secs);
         row_result.notes = if selected.control.is_some() {
+            let route_notes = route
+                .as_ref()
+                .map(|route| format!("; {}", route.note_for(&row_result.engine)))
+                .unwrap_or_default();
             format!(
                 "call={}; source={}; {}{}; {}",
                 name,
