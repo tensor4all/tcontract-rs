@@ -11,3 +11,4 @@ session, pinned with `taskset` inside one L3 domain on idle cores.
 | --- | --- |
 | `exec_entry` | [exec_entry](exec_entry/README.md): tcontract-exec entry cost, strided map and packed GEMM through `Exec` |
 | `contract` | [contract](contract/README.md): binary contraction corpus, permute+GEMM vs TBLIS-style |
+| `inner_product` | [inner_product](inner_product/README.md): the batched inner product against `mul` + `reduce_sum` |

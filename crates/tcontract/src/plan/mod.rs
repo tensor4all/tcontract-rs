@@ -1355,6 +1355,14 @@ impl<T: Scalar> Plan<T> {
             {
                 budget
             }
+            // The batched inner product streams its operands: it picks its own
+            // width from a streaming-rate estimate (`strategy::inner_product`),
+            // which a narrowing at the GEMM rate here would cap far below.
+            tcontract_exec::BatchStrategy::Auto
+                if matches!(self.strategy, Strategy::InnerProduct(_)) =>
+            {
+                budget
+            }
             tcontract_exec::BatchStrategy::Auto => {
                 exec.width_for_within(budget, self.serial_ns(), PLAN_SECTIONS)
             }

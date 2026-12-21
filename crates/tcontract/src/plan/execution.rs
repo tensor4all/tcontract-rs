@@ -313,8 +313,9 @@ impl<T: Scalar> Plan<T> {
     /// `Some` is the width the call runs at, after the same barrier-free
     /// fallback `execution_route` applies; `None` says this route does not
     /// decide a width from the plan — `Empty` and `OutputOnly` run an
-    /// output-sized pass, `Elementwise` and `InnerProduct` hand the token to
-    /// strided, which splits by its own loop-length rule. A scheduler that gets
+    /// output-sized pass, `Elementwise` hands the token to strided, which splits
+    /// by its own loop-length rule, and `InnerProduct` splits by its own
+    /// streaming-rate rule on the token it is given. A scheduler that gets
     /// `None` must reserve the width it asks for rather than assume one.
     /// [`Plan::estimate`] is not a placement answer and must not be read as one.
     ///
