@@ -400,7 +400,6 @@ impl InnerProductPlan {
         ks: core::ops::Range<usize>,
         mut emit: impl FnMut(usize, T),
     ) {
-        let zero = <T as Element>::zero();
         let (ka, kb) = (self.k.a, self.k.b);
         let len = ks.end - ks.start;
         if self.h_inner {

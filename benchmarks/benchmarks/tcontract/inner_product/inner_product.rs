@@ -167,13 +167,13 @@ fn main() {
         let bv = StridedView::<f64>::new(&b, &dims, &c.s, 0).expect("B");
         let onev = StridedView::<f64>::new(&one, &[], &[], 0).expect("one");
         threads.with_exec(|exec: &mut Exec<'_>, _| {
-            let mut run_fused = |d: &mut [f64], exec: &mut Exec<'_>| {
+            let run_fused = |d: &mut [f64], exec: &mut Exec<'_>| {
                 let mut dv = StridedViewMut::new(d, &[p], &[1], 0).expect("D");
                 fused
                     .execute_into(exec, 1.0, black_box(&av), black_box(&bv), &mut dv)
                     .expect("fused");
             };
-            let mut run_mul_reduce = |d: &mut [f64], tmp: &mut [f64], exec: &mut Exec<'_>| {
+            let run_mul_reduce = |d: &mut [f64], tmp: &mut [f64], exec: &mut Exec<'_>| {
                 {
                     let mut tv = StridedViewMut::new(tmp, &dims, &compact, 0).expect("tmp");
                     mul.execute_into(exec, 1.0, black_box(&av), black_box(&bv), &mut tv)
