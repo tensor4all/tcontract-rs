@@ -382,7 +382,7 @@ impl<'a> Selected<'a> {
         if self.row.is_plan_only() {
             return;
         }
-        if self.row.is_realized() && !control.is_legacy() {
+        if self.row.is_realized() {
             self.control_error(format!(
                 "{}: a realized Rule 2A call has the route's reference shape; L2 controls are not applicable",
                 self.row.name()

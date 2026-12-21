@@ -58,8 +58,9 @@ control, tier-2 reference shapes are never generated, allocated, shrunk or run.
 Plan-only rows are rejected under every control.
 
 Only an explicit new `--control` may realize a non-plan-only tier-2 row at smaller
-extents. Its `--max-gib` checks the transformed `Numbers::footprint` before any
-operand allocation. Above-cap, unsolvable and not-applicable rows produce named
+extents. Its `--max-gib` checks the transformed plan's footprint in the selected
+storage width before any operand allocation. Above-cap, unsolvable and
+not-applicable rows produce named
 skipped cells and a nonzero incomplete/failed status. Every tier-2 diagnostic says
 `reference_tier=2`, its reference blocker, realized extents/cap, and
 `away_from_reference_extents=unverified`; its cell id contains `@l2=…`, so it is

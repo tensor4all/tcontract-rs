@@ -439,7 +439,7 @@ fn the_l2_transform_refusals_and_reference_row_blockers() {
         &["--l2", "0.5", "--max-gib", "2", "--tiers", "1,2"].map(String::from),
         1,
     );
-    let capped_index = index_of("pbc_rccsd_corpus/t1.svovv");
+    let capped_index = index_of("complex_jk_response_corpus/response.coulomb.matrix");
     let plan_only_index = index_of("pbc_rccsd_corpus/t2.vvvv");
     let reference = manifest.plan(capped_index).expect("the reference plan");
     for registry in [true, false] {
@@ -452,7 +452,7 @@ fn the_l2_transform_refusals_and_reference_row_blockers() {
                     .find(|call| call.row.name() == name)
                     .expect("a selected row of the case")
             };
-            let capped = selected("pbc_rccsd_corpus/t1.svovv");
+            let capped = selected("complex_jk_response_corpus/response.coulomb.matrix");
             let scaled = capped.plan.as_ref().expect("the scaled plan");
             assert!(
                 scaled.numbers.footprint as f64 / (1u64 << 30) as f64 <= opts.max_gib,
@@ -467,7 +467,7 @@ fn the_l2_transform_refusals_and_reference_row_blockers() {
                     assert_eq!(*bytes, capped.row.numbers.footprint, "the reference bytes");
                     assert_eq!(*cap_gib, 2.0, "the cap");
                 }
-                _ => panic!("t1.svovv: not AboveCap naming the reference bytes"),
+                _ => panic!("response.coulomb.matrix: not AboveCap naming the reference bytes"),
             }
             let plan_only = selected("pbc_rccsd_corpus/t2.vvvv");
             assert!(plan_only.plan.is_none(), "plan-only is never planned");
@@ -1329,4 +1329,46 @@ fn layout_resolution_precedes_unrelated_control_blockers() {
         );
         assert!(!evidence.contains("layout=not_applicable"), "{evidence}");
     });
+}
+
+#[test]
+fn legacy_realized_rows_are_incomplete_with_matching_or_filtered_dtype() {
+    let manifest = SeedManifest::corpus();
+    let family = "pbc_rccsd_corpus/energy.w";
+    let index = manifest
+        .rows
+        .iter()
+        .position(|row| row.name() == family)
+        .unwrap();
+    let reference = manifest.plan(index).unwrap();
+    for dtype in ["f64", "c64"] {
+        let args = [
+            "--l2".to_string(),
+            "0.5".to_string(),
+            "--family".to_string(),
+            family.to_string(),
+            "--max-gib".to_string(),
+            "32".to_string(),
+            "--dtype".to_string(),
+            dtype.to_string(),
+            "--engines".to_string(),
+            "plan".to_string(),
+        ];
+        let opts = crate::l1::standard_options(&args, 1);
+        with_exec(|exec| {
+            let selection = super::Selection::new(manifest, &opts, exec, false);
+            let selected = &selection.calls[0];
+            assert!(matches!(
+                selected.blocker.as_ref(),
+                Some(super::Blocker::Control(reason)) if reason.contains("realized Rule 2A")
+            ));
+            assert!(selected.solution.is_none());
+            assert_eq!(selected.plan.as_ref().unwrap().labels, reference.labels);
+            assert!(selected
+                .evidence(&opts)
+                .contains("requested_extents=reference"));
+        });
+        let status = with_exec(|exec| super::run(&opts, manifest, exec));
+        assert_eq!(status, ExitCode::from(crate::l1::INCOMPLETE), "{dtype}");
+    }
 }
