@@ -16,7 +16,7 @@
 //! at(1) = fixed_ns + work,  work = W / muladds_per_ns
 //! at(w) = fixed_ns + parallel_ns + work * min(1, r * L) + r * task_elem_ns * (rows_t + cols_t) * k
 //!         + per_width_ns * (w - 1)
-//!         + (min(slow * work, slow_cap_ns) + slow_per_width_ns * (w - 1)  if n > 3 * nr * w)
+//!         + (slow * work + slow_per_width_ns * (w - 1)  if n > 3 * nr * w)
 //! r     = ceil(P / w),  P = ceil(m / (2 mr)) * ceil(n / 32)
 //! L     = rows_t * cols_t / (m n),  rows_t = min(m, 2 mr),  cols_t = min(n, 32)
 //! ```
@@ -38,11 +38,9 @@
 //! of a row block waits on the participant packing it (`claim_pack`); measured,
 //! it costs about the same 2-5 us per participant whatever the work (f64
 //! `80 x 512 x 40`, 16 tasks: 0.82-0.90x width 1 at widths 5 to 11, 2.3x at 16,
-//! 0.44x at 43, out of the band). Its work-proportional share `slow * work` is
-//! capped at `slow_cap_ns` (tensor4all/tcontract-rs#215): inside the
-//! small/mid-size band (`work <= slow_cap_ns / slow`) the model keeps its exact
-//! fitted shape, while for large products (`N >= 256`) the band penalty no
-//! longer grows linearly with `m n k` and forces narrow budgets (2-4) serial.
+//! 0.44x at 43, out of the band). The band's work-proportional share `slow * work`
+//! is not capped: large products extrapolate it and can stay serial at narrow
+//! budgets (tensor4all/tcontract-rs#215, open until a clean reverse-order sweep).
 //! The memory-traffic floor (tensor4all/tcontract-rs#276) lives in the advisory
 //! estimate path (`Plan::estimate_with_traffic`, `tcontract_exec::host::bytes_per_ns`)
 //! and is intentionally not fed into `work` for width selection here: forced
@@ -69,23 +67,14 @@ use t4a_cost::{CpuClass, ItemFit, ItemTime};
 use crate::api::DType;
 
 /// One fitted row (see the module documentation): the fit's parameters in an
-/// `ItemFit`, and faer's fitted features beside them — the cost per element of
-/// moving a task's operands and the cap on the slow-band work term (#215). The
-/// task partition and the slow band are faer's own rule ([`item_time`]), not
-/// data.
+/// `ItemFit`, and faer's one fitted feature beside them, the cost per element of
+/// moving a task's operands. The task partition and the slow band are faer's own
+/// rule ([`item_time`]), not data.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Row {
     fit: ItemFit,
     task_elem_ns: f64,
-    slow_cap_ns: f64,
 }
-
-/// Upper bound on the slow-band work term `slow * work` for `XEON_9242_2S`
-/// (tensor4all/tcontract-rs#215): 150 µs keeps every small/medium product
-/// (`work <= 300 µs` at `slow = 0.5`) bit-identical to the uncapped fit while
-/// stopping `slow * work` from growing linearly into tens of milliseconds on
-/// `512^3`–`2048^3` products.
-const XEON_9242_2S_SLOW_CAP_NS: f64 = 150_000.0;
 
 /// `GenuineIntel` family 6 model 85 with 96 logical CPUs: 2 x Xeon Platinum 9242
 /// (Cascade Lake-AP, 4 NUMA nodes of 24 cores, no SMT), `lg` cluster nodes,
@@ -107,7 +96,6 @@ const XEON_9242_2S: [(DType, Row); 4] = [
                 gain_margin: 0.202,
             },
             task_elem_ns: 0.0,
-            slow_cap_ns: XEON_9242_2S_SLOW_CAP_NS,
         },
     ),
     (
@@ -123,7 +111,6 @@ const XEON_9242_2S: [(DType, Row); 4] = [
                 gain_margin: 0.264,
             },
             task_elem_ns: 0.1,
-            slow_cap_ns: XEON_9242_2S_SLOW_CAP_NS,
         },
     ),
     (
@@ -139,7 +126,6 @@ const XEON_9242_2S: [(DType, Row); 4] = [
                 gain_margin: 0.254,
             },
             task_elem_ns: 0.2,
-            slow_cap_ns: XEON_9242_2S_SLOW_CAP_NS,
         },
     ),
     (
@@ -155,7 +141,6 @@ const XEON_9242_2S: [(DType, Row); 4] = [
                 gain_margin: 0.287,
             },
             task_elem_ns: 0.6,
-            slow_cap_ns: XEON_9242_2S_SLOW_CAP_NS,
         },
     ),
 ];
@@ -227,15 +212,8 @@ pub(crate) fn item_time(
     // therefore stay at the previous width (1) until multi-width measurements
     // exist; the traffic floor remains active in the estimate path
     // (`Plan::estimate_with_traffic` and `tcontract_exec::host::bytes_per_ns`).
-    row.fit.item_time_with_bounds(
-        muladds,
-        0.0,
-        tasks,
-        share,
-        task_ns,
-        n.div_ceil(3 * nr),
-        row.slow_cap_ns,
-    )
+    row.fit
+        .item_time(muladds, tasks, share, task_ns, n.div_ceil(3 * nr))
 }
 
 #[cfg(test)]
