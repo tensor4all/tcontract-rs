@@ -57,7 +57,9 @@ ordinary tier-2 reference shapes run only when tier 2 is explicitly selected wit
 `--tiers 2`; they run at their reference extents, are never shrunk, and
 `--max-gib` checks their reference A+B+C footprint. Plan-only rows never run, with
 or without a control, and are rejected before any tier/cap decision. Default
-tier-1 selection, campaign cells and default L1 output remain unchanged.
+execution stays tier 1. The corpus repin moves eight rows to tier 2, changing the
+tier census and registry/output tier split to 55 tier-1 and 15 tier-2 rows;
+campaign declarations and campaign cells are outside this change's scope.
 
 Reference planning and reference blockers remain separate from the selected L2
 plan, and all L2 tier-2 control rules are unchanged. With any control (`--control`

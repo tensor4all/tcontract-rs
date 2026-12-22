@@ -981,8 +981,8 @@ fn registry(manifest: &SeedManifest, selection: &Selection<'_>) {
         match kind {
             0 => println!(
                 "   tier 2 ({n} rows): outside default tier 1, with A+B+C at the reference \
-                 extents of {} to {}; ordinary rows may run explicitly with --tiers 2 where \
-                 the host --max-gib cap permits, never shrunk",
+                 extents of {} to {}; ordinary rows may run explicitly with --tiers 2 \
+                 without a control where the host --max-gib cap permits, never shrunk",
                 bytes(false),
                 bytes(true)
             ),

@@ -12,14 +12,16 @@
 //!
 //! Port provenance.  [`philox`], [`exp2`], [`scope`] and [`generator`] are
 //! a close translation of `corpus/seed_generator/{rng,scope,generator}.py`
-//! of <https://github.com/chenningyuan/tcontract-qcbench> at commit
-//! `3ef447c1591ba60eec887eed10c4929e03554a04` (Ning-Yuan Chen), and are
-//! therefore a derived work of that package.  The source repository
-//! is MIT-licensed (copyright Ning-Yuan Chen); `docs/provenance.md` records
-//! this.  [`golden`] and [`contract`] read the files vendored verbatim under
-//! `benchmarks/benchmarks/zqcbench/seed/`, where a README names the commit and
-//! the SHA-256 of each file; [`manifest`] compiles the generated
-//! [`static_corpus`] in; the record fixture's module, `record`, compiles
+//! of <https://github.com/chenningyuan/tcontract-qcbench> at generator
+//! code-port commit `3ef447c1591ba60eec887eed10c4929e03554a04` (Ning-Yuan
+//! Chen), and are therefore a derived work of that package.  The source
+//! repository is MIT-licensed (copyright Ning-Yuan Chen); `docs/provenance.md`
+//! records this.  [`golden`] and [`contract`] read the files vendored verbatim
+//! under `benchmarks/benchmarks/zqcbench/seed/`, where a README names the commit
+//! and the SHA-256 of each file; that seed README and the generated
+//! [`static_corpus`] own the active manifest/CI data pin, distinct from
+//! that generator code-port commit.  [`manifest`] compiles `static_corpus` in;
+//! the record fixture's module, `record`, compiles
 //! under the `fixture` feature the package's test targets enable, and reads
 //! the record the corpus keeps, from the checkout
 //! `ZQCBENCH_CALL_REALIZATIONS` names.  The corpus keeps the provenance

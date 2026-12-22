@@ -6,7 +6,7 @@ The active seed corpus follows chenningyuan/tcontract-qcbench#3 at commit `ccb5d
 
 Tier 1 remains the routine default. Ordinary tier-2 rows run at reference extents only when explicitly selected without a control; the normal reference-footprint cap still applies. Plan-only rows remain refused before tier or cap planning. L2 controls retain their reference tier-2 blocker, transformed extents, and realized-footprint cap.
 
-Default `verify` accepts a declared tier-2 family for registry reporting even though tier selection excludes it from execution. The `run` command keeps its empty-selection refusal.
+Default `verify` accepts a declared uncontrolled tier-2 family for registry reporting even though tier selection excludes it from execution. Tier-mismatched families or cases (such as a tier-1 family or case under `--tiers 2`) and tier-2 selections with a control under default tiers still refuse before startup. The `run` command keeps its empty-selection refusal.
 
 ## Integration
 

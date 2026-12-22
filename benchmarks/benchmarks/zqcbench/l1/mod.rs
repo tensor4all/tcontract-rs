@@ -17,11 +17,12 @@
 //! - `seed-gen`: one tensor at caller extents, with its throughput and peak
 //!   memory.
 //!
-//! A tier-2 reference shape is listed and never generated or run. Only an
-//! explicit new `--control` may solve and run a smaller diagnostic of an ordinary
-//! tier-2 row; plan-only rows never run. A row whose tensors do not fit its
-//! equation at the reference extents is listed with that reason and not generated
-//! with any extents.
+//! Tier 1 is the routine default. An ordinary tier-2 reference shape runs at
+//! reference extents only under explicit `--tiers 2` without a control, and only
+//! where `--max-gib` permits its reference footprint. Existing L2 controls keep
+//! their smaller diagnostics and reference tier/cap rules, and plan-only rows
+//! never run. A row whose tensors do not fit its equation at the reference extents
+//! is listed with that reason and not generated with any extents.
 
 pub mod call;
 #[cfg(test)]
@@ -429,7 +430,8 @@ pub(crate) fn argument_error(cmd: &str, args: &[String], threads: usize) -> Opti
         .rows
         .iter()
         .filter(|row| {
-            (cmd == "verify" || opts.tiers.contains(&row.tier))
+            ((cmd == "verify" && row.tier == 2 && opts.control.is_none())
+                || opts.tiers.contains(&row.tier))
                 && opts.bench.case_selected(row.name(), row.name())
         })
         .count();
@@ -500,7 +502,7 @@ pub fn usage() -> String {
          options:\n\
          \x20 --family <list>     standard commands: manifest rows `corpus/case`\n\
          \x20 --rows <list>       engines for run/verify; manifest rows for seed-* commands\n\
-         \x20 --tiers <list>      (verify) 1 (default), 2 or 1,2\n\
+         \x20 --tiers <list>      run/verify: 1 (default), 2 or 1,2; explicit 2 without control runs tier 2 under --max-gib\n\
          \x20 --max-gib <n>       do not run a call above this A+B+C (standard 48, seed-* 2)\n\
          \x20 --base-seed <n>     the manifest's default when omitted\n\
          \x20 --call <name=k,...> the k-points of a realized call's metadata;\n\
@@ -676,5 +678,49 @@ mod tests {
             "pbc_rccsd_corpus/no_such_case".to_string(),
         ];
         assert!(argument_error("verify", &unknown, 1).is_some());
+
+        let tier_one_only = [
+            "--family".to_string(),
+            "pbc_rccsd_corpus/energy.w".to_string(),
+            "--tiers".to_string(),
+            "2".to_string(),
+        ];
+        assert!(
+            argument_error("verify", &tier_one_only, 1).is_some(),
+            "verify --tiers 2 refuses a tier-1-only family"
+        );
+        let tier_one_case = [
+            "--case".to_string(),
+            "pbc_rccsd_corpus/energy.w".to_string(),
+            "--tiers".to_string(),
+            "2".to_string(),
+        ];
+        assert!(
+            argument_error("verify", &tier_one_case, 1).is_some(),
+            "verify --tiers 2 refuses a tier-1-only case"
+        );
+        let controlled_default_tiers = [
+            "--family".to_string(),
+            "pbc_rccsd_corpus/t2.wvoov_exchange".to_string(),
+            "--control".to_string(),
+            "work=1".to_string(),
+        ];
+        assert!(
+            argument_error("verify", &controlled_default_tiers, 1).is_some(),
+            "verify with a control and default tiers refuses a tier-2-only family"
+        );
+        let controlled_tier_two = [
+            "--family".to_string(),
+            "pbc_rccsd_corpus/t2.wvoov_exchange".to_string(),
+            "--control".to_string(),
+            "work=1".to_string(),
+            "--tiers".to_string(),
+            "2".to_string(),
+        ];
+        assert_eq!(
+            argument_error("verify", &controlled_tier_two, 1),
+            None,
+            "verify --tiers 2 accepts a controlled tier-2 family"
+        );
     }
 }

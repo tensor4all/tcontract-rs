@@ -167,19 +167,19 @@ with its own provenance record.
 
 For any future imported file, record: upstream project, URL, version or commit, path, relationship (verbatim/ported/adapted/test fixture), applicable license, retained copyright headers, and the distribution path for license texts. Review package artifacts before publication.
 
-## ZQCBench seed generator (2026-12-10; repinned 2026-12-16, 2026-12-17)
+## ZQCBench seed generator (2026-12-10; repinned 2026-12-16, 2026-12-17; manifest repinned 2026-12-22)
 
 `tcontract-bench`'s `seed` module (`benchmarks/src/seed/`) is a **code
 port** (use 2 above) of the ZQCBench seed package:
 [chenningyuan/tcontract-qcbench](https://github.com/chenningyuan/tcontract-qcbench)
-(Ning-Yuan Chen), `corpus/seed_generator/`, at commit
+(Ning-Yuan Chen), `corpus/seed_generator/`, at generator code-port commit
 `3ef447c1591ba60eec887eed10c4929e03554a04` ("corpus: keep only delta
-provenance evidence"), the head of the corpus's `zqcbench-canonical-call`
-branch. The earlier pins (`1b629338…`, rebased through `576d0783…` and
+provenance evidence"), which is unchanged by the manifest repin below.
+The earlier pins (`1b629338…`, rebased through `576d0783…` and
 `8841da21…`) moved the corpus from a vendored-evidence layout to schema 2 —
 the runtime manifest alone, the k-point conservation table derived from the
 mesh, the generator's constants in `generator_contract.json`, the anchor
-bundle and provenance evidence external — and the current pin made the
+bundle and provenance evidence external — and `3ef447c…` made the
 provenance artifact delta-only and put the binding of the Rule 2A contract
 to `call_realizations.json` into the manifest's `momentum.record`; the
 harness's vendor set shrank to two files vendored verbatim, the manifest
@@ -190,7 +190,16 @@ that state the normative evaluation order and the `exp2` error bound the
 port follows. The pin-by-pin history is in
 `docs/worklogs/2026-12-15-zqcbench-replacement.md` and the 2026-12-17
 ZQCBench worklogs. The reference vectors the tests compare against are
-computed by the package at the pinned commit.
+computed by the package at the unchanged generator code-port commit.
+
+The **active manifest and CI data pin**, repinned on **2026-12-22**, is
+`ccb5d4bdddb8c4799e53ecbe89ab0b915550d4b4` ("corpus: add ZQCBench
+compute-load tier rule", corpus PR #3). It changes eight rows' `tier`
+fields and the source-manifest digest (`CORPUS_SOURCE_SHA256`) only: the
+seed generator code and the two vendored files are unchanged. The seed
+README (`benchmarks/benchmarks/zqcbench/seed/README.md`) and
+`benchmarks/src/seed/static_corpus.rs` (`CORPUS_SOURCE_COMMIT`) carry this
+active data pin; CI's corpus checkout pin matches it.
 
 | Here | There | Relationship |
 | --- | --- | --- |
