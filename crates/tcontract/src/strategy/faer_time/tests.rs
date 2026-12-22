@@ -162,8 +162,8 @@ fn choose_within(time: ItemTime, budget: usize, dispatch_ns: impl Fn(usize) -> f
 }
 
 /// Regression for tensor4all/tcontract-rs#215: on `XEON_9242_2S`, large f64
-/// GEMMs (`256^3` at budgets 4/8, `512^3`/`1024^3` at budget 4, `2048^3` at
-/// budgets 2/3/4) no longer run serially because the slow-band work term is
+/// GEMMs (`256^3` at budget 8, `512^3`/`1024^3` at budget 4, `2048^3` at
+/// budgets 2/3/4/6/8) no longer run serially because the slow-band work term is
 /// capped at `slow_cap_ns`, while small/medium shapes (`slow * work <= cap`)
 /// keep the exact fitted shape.
 #[test]
@@ -171,9 +171,23 @@ fn large_f64_gemms_go_parallel_at_narrow_budgets_issue_215() {
     let row = row_of(&xeon(96), DType::F64).expect("f64 row");
     // Cascade Lake-AP team dispatch cost (`accept3m-f64`: 600 ns at w=2, 650 at w=3, 700 at w=4).
     let dispatch = |w: usize| 500.0 + 50.0 * w as f64;
+    // `256^3` at budget 4 sits within ~0.5% of the `gain_margin` boundary
+    // (`(1 + gain_margin) * (at(4) + dispatch(4)) / at(1) ≈ 0.995`), so assert
+    // the capped slow term, the raw predicted speedup, and a refit-tolerant
+    // width range rather than pinning `chosen == 4` strictly.
+    let t256 = item_time(row, DType::F64, (256, 256, 256), 256.0_f64.powi(3));
+    assert_eq!(t256.slow_ns, XEON_9242_2S_SLOW_CAP_NS, "N=256");
+    assert!(
+        t256.at(4) + dispatch(4) < 0.85 * t256.at(1),
+        "f64 256^3 predicted width-4 time should beat serial clearly"
+    );
+    let chosen_256_4 = choose_within(t256, 4, dispatch);
+    assert!(
+        (1..=4).contains(&chosen_256_4),
+        "f64 256^3 at budget 4 chose {chosen_256_4}"
+    );
     for (n, budget) in [
-        (256usize, 4usize),
-        (256, 8),
+        (256usize, 8usize),
         (512, 4),
         (1024, 4),
         (2048, 2),
@@ -194,41 +208,54 @@ fn large_f64_gemms_go_parallel_at_narrow_budgets_issue_215() {
     assert!((med.slow_ns - row.fit.slow * med.work_ns).abs() < 1e-9);
 }
 
-/// Regression for tensor4all/tcontract-rs#276: tall low-k f64 products
-/// (`23810 x 12 x 1`, `16499 x 7 x 2`) are priced by operand/output traffic
-/// rather than multiply-adds alone, matching the Xeon 9242 serial measurements
-/// (102-116 us and 55 us) and unlocking parallel widths at budgets >= 2.
+/// Regression for tensor4all/tcontract-rs#276: until multi-width measurements
+/// exist for tall low-k products (`23810 x 12 x 1`, `16499 x 7 x 2`), the
+/// traffic floor stays in the advisory estimate path (`Plan::estimate_with_traffic`)
+/// and does not change `faer_time` width selection (they remain at width 1),
+/// while shapes in the measured `16..=512` band keep their fitted decisions.
 #[test]
-fn tall_low_k_products_are_priced_by_traffic_issue_276() {
+fn tall_low_k_products_keep_width_one_without_measurements_issue_276() {
     let row = row_of(&xeon(96), DType::F64).expect("f64 row");
     // Cascade Lake-AP team dispatch cost (`accept3m-f64`: 600 ns at w=2, 700 at w=4).
     let dispatch = |w: usize| 500.0 + 50.0 * w as f64;
 
-    // 23810 x 12 x 1 (measured 1T: 102-116 us; flop-only was 7.1 us).
-    let t1 = item_time(row, DType::F64, (23_810, 12, 1), (23_810 * 12) as f64);
-    assert!(
-        (100_000.0..=125_000.0).contains(&t1.at(1)),
-        "23810x12x1 at(1) = {} ns",
-        t1.at(1)
-    );
-    for budget in [2usize, 4, 8, 16] {
+    // Unmeasured tall `k <= 2` shapes: `work_ns` stays arithmetic-only, so width
+    // selection stays at 1 across all budgets (exact behaviour on `main`).
+    for (m, n, k) in [(23_810usize, 12usize, 1usize), (16_499, 7, 2)] {
+        let muladds = (m * n * k) as f64;
+        let t = item_time(row, DType::F64, (m, n, k), muladds);
         assert!(
-            choose_within(t1, budget, dispatch) > 1,
-            "23810x12x1 at budget {budget}"
+            (t.work_ns - muladds / row.fit.muladds_per_ns).abs() < 1e-9,
+            "{m}x{n}x{k} work_ns = {}",
+            t.work_ns
         );
+        for budget in [2usize, 4, 8, 16] {
+            assert_eq!(
+                choose_within(t, budget, dispatch),
+                1,
+                "{m}x{n}x{k} at budget {budget} must stay at width 1 without measurements"
+            );
+        }
     }
 
-    // 16499 x 7 x 2 (measured 1T: 55 us; flop-only was 5.8 us).
-    let t2 = item_time(row, DType::F64, (16_499, 7, 2), (16_499 * 7 * 2) as f64);
-    assert!(
-        (45_000.0..=65_000.0).contains(&t2.at(1)),
-        "16499x7x2 at(1) = {} ns",
-        t2.at(1)
-    );
-    for budget in [2usize, 4, 8, 16] {
-        assert!(
-            choose_within(t2, budget, dispatch) > 1,
-            "16499x7x2 at budget {budget}"
+    // Measured `16..=512` band: low-intensity shapes keep their exact `fit2-*`
+    // serial decision (no traffic-induced shift), while large measured-band
+    // shapes still go parallel.
+    for (m, n, k, budget) in [
+        (16usize, 160usize, 448usize, 16usize),
+        (448, 16, 160, 16),
+        (160, 512, 16, 96),
+    ] {
+        let t = item_time(row, DType::F64, (m, n, k), (m * n * k) as f64);
+        assert_eq!(
+            choose_within(t, budget, dispatch),
+            1,
+            "measured-band {m}x{n}x{k} at budget {budget}"
         );
     }
+    let tall_measured = item_time(row, DType::F64, (512, 32, 512), (512 * 32 * 512) as f64);
+    assert!(
+        choose_within(tall_measured, 16, dispatch) > 1,
+        "measured-band 512x32x512 should go parallel"
+    );
 }

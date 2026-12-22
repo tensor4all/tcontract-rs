@@ -5,11 +5,11 @@
 //! re-exported here: one enum and one detection for the dispatch costs and the
 //! rates below.
 //!
-//! | class | ns per flop | multiply-adds per ns | source |
-//! | --- | --- | --- | --- |
-//! | `x86_64-avx512` | 0.032 | 15.6 | AMD Ryzen AI 9 HX 470 at 2.0 GHz (boost off): GEMM f64 0.0641 ns per MAC (`faer-benchmark` `data/probes/20261026-awake-team-linux/tables-consts-exec3.md`, `gemm_per_mac`; the `tc_matmul` seq times of `tables-confirm-exec3.md` agree: 0.0678, 0.0657, 0.0644 ns per MAC at n = 48, 64, 96), halved to a flop (a MAC is two flops), then 1 / (2 * 0.032) = 15.6 |
-//! | `aarch64-apple` | 0.0185 | 27 | Apple M5 Max, the serial GEMM rate (about 54 GFLOP/s, threadteam `docs/design/thresholds.md` section 3.2) |
-//! | every other class | 0.0185 | 27 | the `generic` row: the fastest known value of each column (the minimum of the ns per flop, the maximum of the multiply-adds per ns over the measured classes); it keeps work serial |
+//! | class | ns per flop | multiply-adds per ns | bytes per ns | source |
+//! | --- | --- | --- | --- | --- |
+//! | `x86_64-avx512` | 0.032 | 15.6 | 22.0 | AMD Ryzen AI 9 HX 470 at 2.0 GHz (boost off): GEMM f64 0.0641 ns per MAC (`faer-benchmark` `data/probes/20261026-awake-team-linux/tables-consts-exec3.md`, `gemm_per_mac`; the `tc_matmul` seq times of `tables-confirm-exec3.md` agree: 0.0678, 0.0657, 0.0644 ns per MAC at n = 48, 64, 96), halved to a flop (a MAC is two flops), then 1 / (2 * 0.032) = 15.6; `bytes_per_ns` from 2 × Xeon Platinum 9242 tall `k <= 2` f64 measurements (tensor4all/tcontract-rs#276: 21.3–24.3 and 21.6 B/ns) |
+//! | `aarch64-apple` | 0.0185 | 27 | 100.0 | Apple M5 Max, the serial GEMM rate (about 54 GFLOP/s, threadteam `docs/design/thresholds.md` section 3.2); `bytes_per_ns` from M5 Max single-thread streaming (~105 GB/s, tenferro-rs#2293) |
+//! | every other class | 0.0185 | 27 | 100.0 | the `generic` row: the fastest known value of each column (the minimum of the ns per flop, the maximum of the multiply-adds per ns and bytes per ns over the measured classes); it keeps work serial |
 //!
 //! The rate of a class and the dispatch costs of the same class in `threadteam`
 //! come from the same machine in the same clock state: boost on or off moves both

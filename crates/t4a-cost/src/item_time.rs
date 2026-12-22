@@ -11,7 +11,8 @@
 /// r     = ceil(split / w)
 /// ```
 ///
-/// `work_ns` is the item's serial compute time. It runs as `split` tasks that
+/// `work_ns` is the item's serial work time (compute or memory-traffic bound).
+/// It runs as `split` tasks that
 /// the `w` participants take in turn, so width `w` finishes after `r` rounds of
 /// at most the largest task, a share `task_share` of the work (`1 / split` when
 /// the tasks are equal); each round also adds `task_ns`, what one task costs
@@ -51,7 +52,7 @@
 pub struct ItemTime {
     /// Nanoseconds one item costs at every width.
     pub fixed_ns: f64,
-    /// Serial compute nanoseconds of one item, the part a width divides.
+    /// Serial work nanoseconds of one item (compute or traffic), the part a width divides.
     pub work_ns: f64,
     /// Nanoseconds a width above one adds once.
     pub parallel_ns: f64,

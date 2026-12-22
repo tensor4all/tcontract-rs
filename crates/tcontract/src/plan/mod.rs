@@ -861,8 +861,9 @@ impl<T: Scalar> Plan<T> {
     /// Logical operand and output bytes touched by one execution:
     /// `size_of::<T>() * (elems_A + elems_B + elems_D)` for a general
     /// contraction, or `size_of::<T>() * (n * k + n * (n + 1) / 2)` for a
-    /// rank-k triangle update (tensor4all/tcontract-rs#276). Zero when the
-    /// output or contraction is empty, matching [`Plan::muladds`].
+    /// rank-k triangle update (tensor4all/tcontract-rs#276). A separate `C`
+    /// accumulation operand ([`CSpec::Separate`]) is not included. Zero when
+    /// the output or contraction is empty, matching [`Plan::muladds`].
     ///
     /// # Examples
     ///
