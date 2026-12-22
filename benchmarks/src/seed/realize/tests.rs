@@ -273,7 +273,7 @@ fn a_generated_operand_is_its_parents_elements() {
         // here: the whole mesh at the Gamma point's channels.
         let mesh = &manifest.momentum.mesh;
         let mut at_reference = 0;
-        for row in manifest.rows.iter().filter(|row| row.tier == 1) {
+        for row in manifest.rows.iter().filter(|row| row.is_realized()) {
             let Some(Realization::Realized(realized)) = &row.realization else {
                 continue;
             };

@@ -1,11 +1,12 @@
 # ZQCBench: the 70-row seed-manifest corpus
 
 `zqcbench` has one active corpus and one normal command path. The corpus is the
-70-row ZQCBench seed manifest: 63 tier-1 rows at reference extents and 7 tier-2
-rows whose reference shapes are declared but never run. Only an explicit L2 control
-may run a transformed, smaller diagnostic of an ordinary tier-2 row. The old 105 fixed families
-are retired, not maintained as a compatibility suite. Historical campaign results
-remain immutable evidence only.
+70-row ZQCBench seed manifest: 55 tier-1 rows at reference extents and 15 tier-2
+rows outside routine Tier-1 runs. Ordinary tier-2 reference shapes run only under
+explicit `--tiers 2` (without a control) where `--max-gib` permits their reference
+footprint, or as transformed diagnostics under the existing L2 controls. The old
+105 fixed families are retired, not maintained as a compatibility suite.
+Historical campaign results remain immutable evidence only.
 
 The ordinary commands are:
 
@@ -65,12 +66,17 @@ conj(A)·B), and outputs are compared across engines, against the written-out
 conjugate and, for a reversed store, against the row-major one. Cancellation cases may use the contraction's
 documented rounding allowance rather than a plain relative-error threshold.
 
-A tier-2 reference shape is never generated, allocated or run, even when its cap is
-raised. In the default registry those seven rows are not run. A new `--control`
-diagnostic may transform an ordinary tier-2 row to solver-chosen extents and checks
-`--max-gib` against that realized footprint before allocation. Plan-only rows never
-run. A row whose tensors do not realize its equation is reported explicitly rather
-than generated with different extents.
+Tier 1 is the routine default. Reference tier-2 shapes run only when tier 2 is
+explicitly selected with `--tiers 2` and no control is given, and only where
+`--max-gib` permits their reference footprint; they are never shrunk. Without
+explicit `--tiers 2` those tier-2 rows are listed in the registry but not run.
+Plan-only tier-2 rows never run, with or without a control. A new `--control`
+diagnostic may still transform an ordinary tier-2 row to solver-chosen extents and
+checks `--max-gib` against that realized footprint before allocation: under any
+control (`--control` or legacy `--l2`) an ordinary tier-2 row keeps its reference
+Tier-2 blocker, and all L2 tier-2 control rules are unchanged. A row whose tensors do not
+realize its equation is reported explicitly rather than generated with different
+extents.
 
 The twelve periodic CCSD and CCSD(T) rows are **realized** rows: one call reads
 blocks of parent tensors at the k-points named by the manifest realization
@@ -96,7 +102,7 @@ says which rule held.
 | `--case SUBSTR` | Select manifest rows whose name contains `SUBSTR`. |
 | `--rows plan,tblis` | Standard commands: engines to run, in rotation order (also accepted as `--engines`). Experimental `seed-*` commands use `--rows` for manifest rows. |
 | `--dtype c64,f64` | Standard commands: declared dtype grid; the other-dtype cell of an intrinsic row is `skipped`. `seed-gen` takes a single `c64` or `f64`. |
-| `--tiers 1`, `2` or `1,2` | Tiers to execute (default 1). |
+| `--tiers 1`, `2` or `1,2` | Tiers to execute (routine default 1). Without a control, explicit tier 2 allows ordinary tier-2 reference shapes under `--max-gib`; with a control, tier-2 reference blockers are unchanged. |
 | `--max-gib N` | Do not run a call whose A+B+C at reference extents exceeds N GiB (default 48 for standard commands; experimental default 2). |
 | `--base-seed N` | Override the manifest's default base seed. |
 | `--call name=k,…` | Metadata for a realized periodic call; unspecified names use the Gamma point. |

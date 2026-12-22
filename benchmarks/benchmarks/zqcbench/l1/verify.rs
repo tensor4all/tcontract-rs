@@ -168,8 +168,8 @@ fn counts(manifest: &SeedManifest) -> String {
 /// extents other than the reference, to make it run.
 #[derive(Clone, Debug)]
 pub(super) enum Blocker {
-    /// Tier 2: its size at the reference extents is beyond one host of this
-    /// milestone.  `unplanned` says it has no plan there, on top.
+    /// Tier 2 is outside the default run and remains reference-blocked under
+    /// a control. `unplanned` says it has no plan at the reference extents.
     Tier2 {
         bytes: u64,
         unplanned: Option<String>,
@@ -275,7 +275,7 @@ pub(super) fn plan_and_blocker(
         );
     }
     let plan = manifest.plan(index);
-    if row.tier == 2 {
+    if row.tier == 2 && (opts.control.is_some() || !opts.tiers.contains(&2)) {
         let unplanned = match &plan {
             Ok(_) => None,
             Err(problems) => Some(problems[0].clone()),
@@ -980,9 +980,9 @@ fn registry(manifest: &SeedManifest, selection: &Selection<'_>) {
         let n = rows.len();
         match kind {
             0 => println!(
-                "   tier 2 ({n} rows): A+B+C at the reference extents is {} to {}, more than \
-                 one host of this milestone holds.  The rows are not shrunk, and timing away \
-                 from the reference extents is unverified",
+                "   tier 2 ({n} rows): outside default tier 1, with A+B+C at the reference \
+                 extents of {} to {}; ordinary rows may run explicitly with --tiers 2 \
+                 without a control where the host --max-gib cap permits, never shrunk",
                 bytes(false),
                 bytes(true)
             ),

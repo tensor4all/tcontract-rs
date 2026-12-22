@@ -282,7 +282,7 @@ pub struct Row {
     pub equation: Equation,
     /// The index domain of every label, for example `r:nk,P:naux,i:o,u:ao`.
     pub labels: Vec<(char, &'static str)>,
-    /// 1 or 2: tier 2 exceeds any single host.
+    /// 1 or 2: tier 2 is above the routine tier-1 footprint or compute load.
     pub tier: u8,
     /// The reference system of the row's extents: its operands'.
     pub system: String,
@@ -501,8 +501,8 @@ impl Gemm {
 pub enum Realization {
     /// The call's two operands are read from parent tensors ([`Realized`]).
     Realized(Box<Realized>),
-    /// The row states its call sites and is never generated: it is of
-    /// tier 2, beyond any one host.
+    /// The row states its call sites and is never generated: it is of tier 2,
+    /// outside the routine tier-1 run.
     PlanOnly {
         /// Why, in the manifest's words.
         reason: &'static str,
@@ -871,7 +871,7 @@ pub const BYTES_PER_ELEMENT: u64 = 16;
 /// what `CORPUS_SOURCE_SHA256` (the static corpus's own pin) names, held
 /// here as the runtime owner of the expected values.
 pub const SOURCE_MANIFEST_SHA256: &str =
-    "f8d3538622a9fdb21a5e921b91061a57b71057dfee955de7b7acb271312e5d34";
+    "67f214271b8fa1b5ad5171b6e4e20a51b679cd04de0f0df4cd1cb320945e5724";
 /// The scope-floats digest the corpus was accepted with: the package's own
 /// doubles, hashed through the tensors' scope tables.
 pub const SCOPE_FLOATS_SHA256: &str =
@@ -879,7 +879,7 @@ pub const SCOPE_FLOATS_SHA256: &str =
 /// The row-integers digest the corpus was accepted with: every derived
 /// integer, rows in order.
 pub const ROW_INTEGERS_SHA256: &str =
-    "1878270a6618c97fd83a623fe796ffdb0d5fc9d7c4ed3fdede7634e7159a1513";
+    "51b720754e9e21a4d576ea731cf8dce94b0a931178aa30440d5c40adde8e1ff9";
 
 impl Numbers {
     /// The numbers of an equation at the extents `labels` gives its labels:
@@ -1024,7 +1024,7 @@ impl SeedManifest {
         hex(&hash.finish())
     }
 
-    /// The counts of the accepted manifest: 70 rows (63 tier 1, 7 tier 2),
+    /// The counts of the accepted manifest: 70 rows (55 tier 1, 15 tier 2),
     /// 121 tensors (119 with index domains, 2 side files), 14 rows with a
     /// realization (12 realized, 2 stated only), 14 exactly-real tensors (8
     /// stored float64), and the 3x3x3 reference mesh of 27 k-points whose
@@ -1035,7 +1035,7 @@ impl SeedManifest {
             |test: fn(&Tensor) -> bool| self.tensors.values().filter(|tensor| test(tensor)).count();
         let counts = [
             ("rows", self.rows.len(), 70),
-            ("tier-1 rows", rows(|row| row.tier == 1), 63),
+            ("tier-1 rows", rows(|row| row.tier == 1), 55),
             ("realized rows", rows(Row::is_realized), 12),
             ("plan-only rows", rows(Row::is_plan_only), 2),
             ("tensors", self.tensors.len(), 121),
@@ -1752,11 +1752,6 @@ fn realization_of(
             kc,
         } => {
             check_metadata(names, &equation.to_string(), name, problems);
-            if tier != 1 {
-                problems.push(format!(
-                    "{name}: a realized row is of tier {tier}, not 1: tier 2 is never generated"
-                ));
-            }
             if r#loop.is_empty() || coefficient.is_empty() {
                 problems.push(format!("{name}: the realization says neither how the calls are made nor its coefficient"));
             }

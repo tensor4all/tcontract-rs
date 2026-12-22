@@ -52,23 +52,30 @@ valid evidence only with those fields; it is never presented as an exact hit.
 
 ## Tier 2 and caps
 
-Reference planning and reference blockers remain separate from the selected L2
-plan. The registry always shows reference tier, footprint and blocker. Without a
-control, tier-2 reference shapes are never generated, allocated, shrunk or run.
-Plan-only rows are rejected under every control.
+Tier 1 is the routine default (`--tiers` defaults to `1`). Without a control,
+ordinary tier-2 reference shapes run only when tier 2 is explicitly selected with
+`--tiers 2`; they run at their reference extents, are never shrunk, and
+`--max-gib` checks their reference A+B+C footprint. Plan-only rows never run, with
+or without a control, and are rejected before any tier/cap decision. Default
+execution stays tier 1. The corpus repin moves eight rows to tier 2, changing the
+tier census and registry/output tier split to 55 tier-1 and 15 tier-2 rows;
+campaign declarations and campaign cells are outside this change's scope.
 
-Only an explicit new `--control` may realize a non-plan-only tier-2 row at smaller
-extents. Its `--max-gib` checks the transformed plan's footprint in the selected
-storage width before any operand allocation. Above-cap, unsolvable and
-not-applicable rows produce named
-skipped cells and a nonzero incomplete/failed status. Every tier-2 diagnostic says
+Reference planning and reference blockers remain separate from the selected L2
+plan, and all L2 tier-2 control rules are unchanged. With any control (`--control`
+or `--l2`), an ordinary tier-2 row keeps its reference `Tier2` blocker in `plan_and_blocker`
+and in the registry; the registry always shows reference tier, footprint and
+blocker. Only an explicit new `--control` may realize a non-plan-only tier-2 row at
+smaller extents. Its `--max-gib` checks the transformed plan's footprint in the
+selected storage width before any operand allocation. Above-cap, unsolvable and
+not-applicable rows produce named skipped cells and a nonzero
+incomplete/failed status. Every tier-2 diagnostic says
 `reference_tier=2`, its reference blocker, realized extents/cap, and
 `away_from_reference_extents=unverified`; its cell id contains `@l2=…`, so it is
 not an L1 published cell.
 
 The compatibility `--l2 FACTOR` keeps its established reference-tier/reference-cap
 blocking behavior. This is a policy compatibility boundary, not another planner.
-Default L1 selection, campaign cells and output remain unchanged.
 
 ## Layout
 
