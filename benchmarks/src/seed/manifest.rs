@@ -501,8 +501,8 @@ impl Gemm {
 pub enum Realization {
     /// The call's two operands are read from parent tensors ([`Realized`]).
     Realized(Box<Realized>),
-    /// The row states its call sites and is never generated: it is of
-    /// tier 2, beyond any one host.
+    /// The row states its call sites and is never generated: it is of tier 2,
+    /// outside the routine tier-1 run.
     PlanOnly {
         /// Why, in the manifest's words.
         reason: &'static str,
