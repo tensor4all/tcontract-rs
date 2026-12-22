@@ -54,3 +54,32 @@ fn a_row_without_a_slow_band_stays_off_it() {
     assert_eq!(t.slow_below, 0);
     assert_eq!(t.at(4), 100.0 + 1_000.0 + 8_000.0 / 4.0 + 10.0 * 3.0);
 }
+
+/// `item_time_with_bounds` keeps the exact existing shape inside the
+/// small/medium band, caps `slow * work` above `slow_cap_ns` (#215), and lifts
+/// `work_ns` to `traffic_ns` when memory traffic dominates multiply-adds (#276).
+#[test]
+fn item_time_with_bounds_caps_slow_band_and_applies_traffic_floor() {
+    // Small/medium item: slow * work (4_000) <= cap (150_000), traffic below
+    // arithmetic -> identical to `item_time`.
+    let small_plain = ROW.item_time(4e5, 4, 0.4, 300.0, 6);
+    let small_bounded = ROW.item_time_with_bounds(4e5, 1_000.0, 4, 0.4, 300.0, 6, 150_000.0);
+    assert_eq!(small_bounded, small_plain);
+
+    // Large item: slow * work (500_000) exceeds cap (150_000), so `slow_ns`
+    // saturates at the cap instead of growing with work.
+    let large = ROW.item_time_with_bounds(5e7, 0.0, 16, 0.0625, 0.0, 8, 150_000.0);
+    assert_eq!(large.work_ns, 1_000_000.0);
+    assert_eq!(large.slow_ns, 150_000.0);
+    assert_eq!(
+        large.at(4),
+        100.0 + 1_000.0 + 250_000.0 + 10.0 * 3.0 + 150_000.0 + 2_000.0 * 3.0
+    );
+
+    // Tall low-intensity item: traffic_ns (100_000) exceeds arithmetic
+    // (200_000 / 50 = 4_000), so work_ns becomes 100_000 and divides over tasks.
+    let tall = ROW.item_time_with_bounds(2e5, 100_000.0, 4, 0.25, 0.0, 1, 150_000.0);
+    assert_eq!(tall.work_ns, 100_000.0);
+    assert_eq!(tall.at(1), 100_100.0);
+    assert_eq!(tall.at(4), 100.0 + 1_000.0 + 25_000.0 + 10.0 * 3.0);
+}

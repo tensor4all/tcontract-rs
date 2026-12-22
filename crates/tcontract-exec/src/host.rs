@@ -61,5 +61,35 @@ pub fn muladds_per_ns() -> f64 {
     muladds_per_ns_of(HostClass::detect())
 }
 
+/// Serial memory-traffic rate in bytes per nanosecond (GB/s) of one thread on a
+/// host class, used to price bandwidth-bound contractions whose operand and
+/// output traffic dominates multiply-adds (tensor4all/tcontract-rs#276).
+///
+/// Shape-blind scalar rate, mirroring [`muladds_per_ns_of`]:
+///
+/// * `x86_64-avx512`: `22.0` B/ns (measured on 2 × Xeon Platinum 9242 for tall
+///   `k <= 2` f64 products in #276: `21.3–24.3` B/ns on `23810 x 12 x 1` and
+///   `21.6` B/ns on `16499 x 7 x 2`);
+/// * `aarch64-apple` and every other class (`generic` conservative upper bound):
+///   `100.0` B/ns (M5 Max measured ~105 GB/s single-thread streaming in
+///   tenferro-rs#2293; keeping `generic` at the fastest known class keeps work
+///   serial unless traffic clearly dominates).
+pub const fn bytes_per_ns_of(class: HostClass) -> f64 {
+    match class {
+        HostClass::X86_64Avx512 => 22.0,
+        HostClass::Aarch64Apple
+        | HostClass::X86_64Avx2
+        | HostClass::X86_64Scalar
+        | HostClass::Aarch64
+        | HostClass::Generic => 100.0,
+    }
+}
+
+/// Serial memory-traffic rate in bytes per nanosecond on this host
+/// (`bytes_per_ns_of` of [`HostClass::detect`]).
+pub fn bytes_per_ns() -> f64 {
+    bytes_per_ns_of(HostClass::detect())
+}
+
 #[cfg(test)]
 mod tests;

@@ -97,11 +97,87 @@ impl ItemFit {
         task_ns: f64,
         slow_below: usize,
     ) -> ItemTime {
-        let work = muladds / self.muladds_per_ns;
+        self.item_time_with_bounds(
+            muladds,
+            0.0,
+            tasks,
+            largest_share,
+            task_ns,
+            slow_below,
+            f64::INFINITY,
+        )
+    }
+
+    /// Same row-to-time rule as [`ItemFit::item_time`], with a serial
+    /// memory-traffic floor (`traffic_ns`, in nanoseconds) and an upper bound
+    /// (`slow_cap_ns`, in nanoseconds) on the slow band's work-proportional
+    /// term.
+    ///
+    /// ```text
+    /// work    = max(W / muladds_per_ns, traffic_ns)
+    /// slow_ns = min(slow * work, slow_cap_ns)
+    /// ```
+    ///
+    /// * `traffic_ns` (tensor4all/tcontract-rs#276): when an item's arithmetic
+    ///   intensity is low (e.g. tall `k <= 2` products), memory traffic
+    ///   (`bytes / bytes_per_ns`) exceeds `W / muladds_per_ns`. Lifting `work`
+    ///   to `max(W / muladds_per_ns, traffic_ns)` prices both `at(1)` and the
+    ///   divided work `work * min(1, r * L)` at the traffic rate. Pass `0.0`
+    ///   for arithmetic-only pricing.
+    /// * `slow_cap_ns` (tensor4all/tcontract-rs#215): inside the small/medium
+    ///   band (`slow * work <= slow_cap_ns`) the slow-band term is unchanged
+    ///   (`slow * work`); for large products it saturates at `slow_cap_ns`
+    ///   instead of growing unboundedly with `W` and pricing narrow parallel
+    ///   widths worse than serial. Pass `f64::INFINITY` for an uncapped band.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use t4a_cost::ItemFit;
+    ///
+    /// let row = ItemFit {
+    ///     fixed_ns: 254.0,
+    ///     muladds_per_ns: 42.0,
+    ///     parallel_ns: 13_000.0,
+    ///     per_width_ns: 200.0,
+    ///     slow: 0.5,
+    ///     slow_per_width_ns: 6_000.0,
+    ///     gain_margin: 0.25,
+    /// };
+    /// // Low-intensity traffic floor lifts serial work above multiply-adds alone.
+    /// let tall = row.item_time_with_bounds(2.8e5, 112_000.0, 249, 0.004, 10.0, 1, 150_000.0);
+    /// assert_eq!(tall.work_ns, 112_000.0);
+    /// // Large compute-bound product caps the slow-band term at `slow_cap_ns`.
+    /// let large = row.item_time_with_bounds(8.4e9, 0.0, 1408, 7.3e-4, 26_000.0, 171, 150_000.0);
+    /// assert_eq!(large.slow_ns, 150_000.0);
+    /// ```
+    #[must_use]
+    pub fn item_time_with_bounds(
+        &self,
+        muladds: f64,
+        traffic_ns: f64,
+        tasks: usize,
+        largest_share: f64,
+        task_ns: f64,
+        slow_below: usize,
+        slow_cap_ns: f64,
+    ) -> ItemTime {
+        let arith = muladds / self.muladds_per_ns;
+        let work = if traffic_ns > arith {
+            traffic_ns
+        } else {
+            arith
+        };
+        let slow_raw = self.slow * work;
+        let slow_ns = if slow_cap_ns.is_finite() {
+            slow_raw.min(slow_cap_ns.max(0.0))
+        } else {
+            slow_raw
+        };
         ItemTime::new(self.fixed_ns, work)
             .with_parallel(self.parallel_ns, tasks, self.per_width_ns)
             .with_largest_task(largest_share, task_ns)
-            .with_slow_below(slow_below, self.slow * work, self.slow_per_width_ns)
+            .with_slow_below(slow_below, slow_ns, self.slow_per_width_ns)
             .with_gain_margin(self.gain_margin)
     }
 }

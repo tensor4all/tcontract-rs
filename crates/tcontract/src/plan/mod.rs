@@ -858,6 +858,133 @@ impl<T: Scalar> Plan<T> {
         share.checked_add(dispatch).unwrap_or(Duration::MAX)
     }
 
+    /// Logical operand and output bytes touched by one execution:
+    /// `size_of::<T>() * (elems_A + elems_B + elems_D)` for a general
+    /// contraction, or `size_of::<T>() * (n * k + n * (n + 1) / 2)` for a
+    /// rank-k triangle update (tensor4all/tcontract-rs#276). Zero when the
+    /// output or contraction is empty, matching [`Plan::muladds`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tcontract::api::{CSpec, DType, Labels, LayoutSpec, OperandSpec, Problem};
+    /// use tcontract::{Plan, PlanConfig};
+    /// let l = |d: &[usize], s: &[isize]| OperandSpec::new(LayoutSpec::new(d, s, 0).unwrap());
+    /// let problem = Problem::from_labels(
+    ///     DType::F64,
+    ///     l(&[23810, 1], &[1, 23810]),
+    ///     l(&[1, 12], &[1, 1]),
+    ///     CSpec::Absent,
+    ///     l(&[23810, 12], &[1, 23810]),
+    ///     &Labels::new(&[0, 2], &[2, 1], &[0, 1]),
+    /// ).unwrap();
+    /// let plan = Plan::<f64>::new(&problem, &PlanConfig::default()).unwrap();
+    /// assert_eq!(plan.traffic_bytes(), 8.0 * (23810.0 * 12.0 + 23810.0 + 12.0));
+    /// ```
+    pub fn traffic_bytes(&self) -> f64 {
+        let elem = core::mem::size_of::<T>() as f64;
+        match &self.strategy {
+            Strategy::RankK(r, _) => {
+                let (n, k) = (r.problem.n() as f64, r.problem.k() as f64);
+                if n == 0.0 || k == 0.0 {
+                    return 0.0;
+                }
+                elem * (n * k + n * (n + 1.0) * 0.5)
+            }
+            _ => {
+                if self.problem.out_empty() || self.problem.k_empty() {
+                    return 0.0;
+                }
+                let r = self.problem.roles();
+                let prod = |axes: &[crate::api::RoleAxis]| -> f64 {
+                    axes.iter().fold(1.0_f64, |acc, a| acc * a.extent() as f64)
+                };
+                let m = prod(r.m());
+                let n = prod(r.n());
+                let h = prod(r.h());
+                let ka = r
+                    .k()
+                    .iter()
+                    .filter(|a| a.in_a())
+                    .fold(1.0_f64, |acc, a| acc * a.extent() as f64);
+                let kb = r
+                    .k()
+                    .iter()
+                    .filter(|a| a.in_b())
+                    .fold(1.0_f64, |acc, a| acc * a.extent() as f64);
+                elem * h * (m * n + m * ka + kb * n)
+            }
+        }
+    }
+
+    /// Estimated wall time of one execution at `width` participants, combining
+    /// arithmetic (`muladds_per_ns`) and memory-traffic (`bytes_per_ns`)
+    /// ceilings (tensor4all/tcontract-rs#276):
+    ///
+    /// ```text
+    /// serial_ns = max(plan.muladds() / muladds_per_ns, plan.traffic_bytes() / bytes_per_ns)
+    /// time(w)   = serial_ns / w + (dispatch_cost(w) if w > 1)
+    /// ```
+    ///
+    /// For compute-bound shapes this equals [`Plan::estimate`]; for low-intensity
+    /// shapes such as tall `k <= 2` products where output traffic dominates
+    /// multiply-adds, the traffic term prevents under-pricing the item by an
+    /// order of magnitude. Passing [`tcontract_exec::host::muladds_per_ns`] and
+    /// [`tcontract_exec::host::bytes_per_ns`] uses the host-class table.
+    ///
+    /// A non-positive or non-finite rate returns [`Duration::MAX`], matching
+    /// [`Plan::estimate`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tcontract::api::{CSpec, DType, Labels, LayoutSpec, OperandSpec, Problem};
+    /// use tcontract::{Plan, PlanConfig};
+    /// use tcontract_exec::Exec;
+    /// let l = |d: &[usize], s: &[isize]| OperandSpec::new(LayoutSpec::new(d, s, 0).unwrap());
+    /// let problem = Problem::from_labels(
+    ///     DType::F64,
+    ///     l(&[23810, 1], &[1, 23810]),
+    ///     l(&[1, 12], &[1, 1]),
+    ///     CSpec::Absent,
+    ///     l(&[23810, 12], &[1, 23810]),
+    ///     &Labels::new(&[0, 2], &[2, 1], &[0, 1]),
+    /// ).unwrap();
+    /// let plan = Plan::<f64>::new(&problem, &PlanConfig::default()).unwrap();
+    /// let exec = Exec::serial();
+    /// let flop_only = plan.estimate(1, 41.994, &exec);
+    /// let with_traffic = plan.estimate_with_traffic(1, 41.994, 22.0, &exec);
+    /// assert!(with_traffic > flop_only * 10);
+    /// ```
+    pub fn estimate_with_traffic(
+        &self,
+        width: usize,
+        muladds_per_ns: f64,
+        bytes_per_ns: f64,
+        exec: &Exec<'_>,
+    ) -> Duration {
+        if !muladds_per_ns.is_finite()
+            || muladds_per_ns <= 0.0
+            || !bytes_per_ns.is_finite()
+            || bytes_per_ns <= 0.0
+        {
+            return Duration::MAX;
+        }
+        let width = match self.strategy {
+            Strategy::RankK(_, None) => 1,
+            _ => width.clamp(1, exec.budget()),
+        };
+        let serial_ns = (self.muladds() / muladds_per_ns).max(self.traffic_bytes() / bytes_per_ns);
+        let share = ns_duration(serial_ns / width as f64);
+        if width < 2 {
+            return share;
+        }
+        let dispatch = exec
+            .token_ref()
+            .dispatch_cost(NonZeroUsize::new(width).unwrap_or(NonZeroUsize::MIN));
+        share.checked_add(dispatch).unwrap_or(Duration::MAX)
+    }
+
     fn check_layout(&self, which: OperandId, dims: &[usize], strides: &[isize]) -> Result<()> {
         let planned = match which {
             OperandId::A => self.problem.a().layout(),

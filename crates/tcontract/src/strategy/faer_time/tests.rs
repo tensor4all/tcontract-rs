@@ -142,3 +142,93 @@ fn the_fitted_class_ships_rows_for_every_dtype() {
     let time = item_time(row, DType::C64, (16, 16, 16), 4.0 * 4096.0);
     assert_eq!(time.gain_margin, row.fit.gain_margin);
 }
+
+/// Helper: choose the width on `budget` slots under `ItemTime` with `gain_margin`
+/// and a conservative team dispatch cost (`dispatch_ns`).
+fn choose_within(time: ItemTime, budget: usize, dispatch_ns: impl Fn(usize) -> f64) -> usize {
+    let t1 = time.at(1);
+    let mut best = (1usize, t1);
+    for w in 2..=budget {
+        let t = time.at(w) + dispatch_ns(w);
+        if t < best.1 {
+            best = (w, t);
+        }
+    }
+    if best.1 * (1.0 + time.gain_margin) < t1 {
+        best.0
+    } else {
+        1
+    }
+}
+
+/// Regression for tensor4all/tcontract-rs#215: on `XEON_9242_2S`, large f64
+/// GEMMs (`256^3` at budgets 4/8, `512^3`/`1024^3` at budget 4, `2048^3` at
+/// budgets 2/3/4) no longer run serially because the slow-band work term is
+/// capped at `slow_cap_ns`, while small/medium shapes (`slow * work <= cap`)
+/// keep the exact fitted shape.
+#[test]
+fn large_f64_gemms_go_parallel_at_narrow_budgets_issue_215() {
+    let row = row_of(&xeon(96), DType::F64).expect("f64 row");
+    // Cascade Lake-AP team dispatch cost (`accept3m-f64`: 600 ns at w=2, 650 at w=3, 700 at w=4).
+    let dispatch = |w: usize| 500.0 + 50.0 * w as f64;
+    for (n, budget) in [
+        (256usize, 4usize),
+        (256, 8),
+        (512, 4),
+        (1024, 4),
+        (2048, 2),
+        (2048, 3),
+        (2048, 4),
+        (2048, 6),
+        (2048, 8),
+    ] {
+        let muladds = (n as f64).powi(3);
+        let t = item_time(row, DType::F64, (n, n, n), muladds);
+        assert_eq!(t.slow_ns, XEON_9242_2S_SLOW_CAP_NS, "N={n}");
+        let chosen = choose_within(t, budget, dispatch);
+        assert_eq!(chosen, budget, "f64 {n}^3 at budget {budget}");
+    }
+    // Small/medium shape inside the band (`80 x 448 x 160`, work ~136 us,
+    // `slow * work` ~68 us < 150 us cap): keeps the exact uncapped `slow * work`.
+    let med = item_time(row, DType::F64, (80, 448, 160), (80 * 448 * 160) as f64);
+    assert!((med.slow_ns - row.fit.slow * med.work_ns).abs() < 1e-9);
+}
+
+/// Regression for tensor4all/tcontract-rs#276: tall low-k f64 products
+/// (`23810 x 12 x 1`, `16499 x 7 x 2`) are priced by operand/output traffic
+/// rather than multiply-adds alone, matching the Xeon 9242 serial measurements
+/// (102-116 us and 55 us) and unlocking parallel widths at budgets >= 2.
+#[test]
+fn tall_low_k_products_are_priced_by_traffic_issue_276() {
+    let row = row_of(&xeon(96), DType::F64).expect("f64 row");
+    // Cascade Lake-AP team dispatch cost (`accept3m-f64`: 600 ns at w=2, 700 at w=4).
+    let dispatch = |w: usize| 500.0 + 50.0 * w as f64;
+
+    // 23810 x 12 x 1 (measured 1T: 102-116 us; flop-only was 7.1 us).
+    let t1 = item_time(row, DType::F64, (23_810, 12, 1), (23_810 * 12) as f64);
+    assert!(
+        (100_000.0..=125_000.0).contains(&t1.at(1)),
+        "23810x12x1 at(1) = {} ns",
+        t1.at(1)
+    );
+    for budget in [2usize, 4, 8, 16] {
+        assert!(
+            choose_within(t1, budget, dispatch) > 1,
+            "23810x12x1 at budget {budget}"
+        );
+    }
+
+    // 16499 x 7 x 2 (measured 1T: 55 us; flop-only was 5.8 us).
+    let t2 = item_time(row, DType::F64, (16_499, 7, 2), (16_499 * 7 * 2) as f64);
+    assert!(
+        (45_000.0..=65_000.0).contains(&t2.at(1)),
+        "16499x7x2 at(1) = {} ns",
+        t2.at(1)
+    );
+    for budget in [2usize, 4, 8, 16] {
+        assert!(
+            choose_within(t2, budget, dispatch) > 1,
+            "16499x7x2 at budget {budget}"
+        );
+    }
+}

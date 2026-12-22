@@ -10,13 +10,14 @@
 //! like `tcontract_exec::host::muladds_per_ns`; nothing is measured at run time.
 //!
 //! For a product of `W` multiply-adds (four per complex one) on an `m x n x k`
-//! GEMM, a row gives
+//! GEMM with element size `elem`, a row gives
 //!
 //! ```text
-//! at(1) = fixed_ns + work,  work = W / muladds_per_ns
+//! at(1) = fixed_ns + work,  work = max(W / muladds_per_ns, bytes / bytes_per_ns)
+//! bytes = elem * (m n + m k + k n)
 //! at(w) = fixed_ns + parallel_ns + work * min(1, r * L) + r * task_elem_ns * (rows_t + cols_t) * k
 //!         + per_width_ns * (w - 1)
-//!         + (slow * work + slow_per_width_ns * (w - 1)  if n > 3 * nr * w)
+//!         + (min(slow * work, slow_cap_ns) + slow_per_width_ns * (w - 1)  if n > 3 * nr * w)
 //! r     = ceil(P / w),  P = ceil(m / (2 mr)) * ceil(n / 32)
 //! L     = rows_t * cols_t / (m n),  rows_t = min(m, 2 mr),  cols_t = min(n, 32)
 //! ```
@@ -38,12 +39,19 @@
 //! of a row block waits on the participant packing it (`claim_pack`); measured,
 //! it costs about the same 2-5 us per participant whatever the work (f64
 //! `80 x 512 x 40`, 16 tasks: 0.82-0.90x width 1 at widths 5 to 11, 2.3x at 16,
-//! 0.44x at 43, out of the band). The fitted `muladds_per_ns` and `fixed_ns` are
-//! faer's own serial rate and per-call cost on that class; they replace the
-//! host table's rate for this decision only. `gain_margin` is the row's median
-//! relative error at the widths it chooses on the fit grid, derived after the
-//! fit (`item_fit.py`, `margin`): a width above one has to beat width one by
-//! more than it.
+//! 0.44x at 43, out of the band). Its work-proportional share `slow * work` is
+//! capped at `slow_cap_ns` (tensor4all/tcontract-rs#215): inside the
+//! small/mid-size band (`work <= slow_cap_ns / slow`) the model keeps its exact
+//! fitted shape, while for large products (`N >= 256`) the band penalty no
+//! longer grows linearly with `m n k` and forces narrow budgets (2-4) serial.
+//! The `bytes / bytes_per_ns` floor (tensor4all/tcontract-rs#276) prices
+//! operand and output traffic when low arithmetic intensity (e.g. tall `k <= 2`
+//! products) makes memory traffic dominate multiply-adds. The fitted
+//! `muladds_per_ns` and `fixed_ns` are faer's own serial rate and per-call cost
+//! on that class; they replace the host table's rate for this decision only.
+//! `gain_margin` is the row's median relative error at the widths it chooses on
+//! the fit grid, derived after the fit (`item_fit.py`, `margin`): a width above
+//! one has to beat width one by more than it.
 //!
 //! The class is `t4a_cost::CpuClass`: the CPU vendor, family, model and logical CPU count read from
 //! `/proc/cpuinfo` (Linux), so two SKUs of one microarchitecture with different
@@ -59,14 +67,31 @@ use t4a_cost::{CpuClass, ItemFit, ItemTime};
 use crate::api::DType;
 
 /// One fitted row (see the module documentation): the fit's parameters in an
-/// `ItemFit`, and faer's one fitted feature beside them, the cost per element of
-/// moving a task's operands. The task partition and the slow band are faer's own
-/// rule ([`item_time`]), not data.
+/// `ItemFit`, and faer's fitted features beside them — the cost per element of
+/// moving a task's operands, the cap on the slow-band work term (#215), and the
+/// serial memory-traffic rate in bytes per nanosecond (#276). The task
+/// partition and the slow band are faer's own rule ([`item_time`]), not data.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Row {
     fit: ItemFit,
     task_elem_ns: f64,
+    slow_cap_ns: f64,
+    bytes_per_ns: f64,
 }
+
+/// Upper bound on the slow-band work term `slow * work` for `XEON_9242_2S`
+/// (tensor4all/tcontract-rs#215): 150 µs keeps every small/medium product
+/// (`work <= 300 µs` at `slow = 0.5`) bit-identical to the uncapped fit while
+/// stopping `slow * work` from growing linearly into tens of milliseconds on
+/// `512^3`–`2048^3` products.
+const XEON_9242_2S_SLOW_CAP_NS: f64 = 150_000.0;
+
+/// Single-core memory-traffic rate in bytes per nanosecond for `XEON_9242_2S`
+/// (tensor4all/tcontract-rs#276): matches the measured 1-thread times of
+/// `23810 x 12 x 1` (2.48 MB in 102–116 µs -> 21.3–24.3 B/ns) and
+/// `16499 x 7 x 2` (1.19 MB in 55 µs -> 21.6 B/ns) while improving width-1
+/// error across `accept3m-*` with zero new regressions.
+const XEON_9242_2S_BYTES_PER_NS: f64 = 22.0;
 
 /// `GenuineIntel` family 6 model 85 with 96 logical CPUs: 2 x Xeon Platinum 9242
 /// (Cascade Lake-AP, 4 NUMA nodes of 24 cores, no SMT), `lg` cluster nodes,
@@ -88,6 +113,8 @@ const XEON_9242_2S: [(DType, Row); 4] = [
                 gain_margin: 0.202,
             },
             task_elem_ns: 0.0,
+            slow_cap_ns: XEON_9242_2S_SLOW_CAP_NS,
+            bytes_per_ns: XEON_9242_2S_BYTES_PER_NS,
         },
     ),
     (
@@ -103,6 +130,8 @@ const XEON_9242_2S: [(DType, Row); 4] = [
                 gain_margin: 0.264,
             },
             task_elem_ns: 0.1,
+            slow_cap_ns: XEON_9242_2S_SLOW_CAP_NS,
+            bytes_per_ns: XEON_9242_2S_BYTES_PER_NS,
         },
     ),
     (
@@ -118,6 +147,8 @@ const XEON_9242_2S: [(DType, Row); 4] = [
                 gain_margin: 0.254,
             },
             task_elem_ns: 0.2,
+            slow_cap_ns: XEON_9242_2S_SLOW_CAP_NS,
+            bytes_per_ns: XEON_9242_2S_BYTES_PER_NS,
         },
     ),
     (
@@ -133,6 +164,8 @@ const XEON_9242_2S: [(DType, Row); 4] = [
                 gain_margin: 0.287,
             },
             task_elem_ns: 0.6,
+            slow_cap_ns: XEON_9242_2S_SLOW_CAP_NS,
+            bytes_per_ns: XEON_9242_2S_BYTES_PER_NS,
         },
     ),
 ];
@@ -178,6 +211,17 @@ fn kernel_tile(dtype: DType, m: usize) -> Option<(usize, usize)> {
     }
 }
 
+/// Element size in bytes of `dtype`, for the operand/output traffic term (#276).
+fn dtype_bytes(dtype: DType) -> usize {
+    match dtype {
+        DType::F32 => 4,
+        DType::F64 | DType::C32 => 8,
+        DType::C64 => 16,
+        #[cfg(feature = "xprec")]
+        DType::F64x2 => 16,
+    }
+}
+
 /// faer's time under `row` for one `m x n x k` product of `dtype` of
 /// `muladds` multiply-adds.
 pub(crate) fn item_time(
@@ -186,19 +230,34 @@ pub(crate) fn item_time(
     (m, n, k): (usize, usize, usize),
     muladds: f64,
 ) -> ItemTime {
+    let traffic_ns = if m == 0 || n == 0 || k == 0 || row.bytes_per_ns <= 0.0 {
+        0.0
+    } else {
+        let (mf, nf, kf) = (m as f64, n as f64, k as f64);
+        let bytes = dtype_bytes(dtype) as f64 * (mf * nf + mf * kf + kf * nf);
+        bytes / row.bytes_per_ns
+    };
     // faer's features: the task partition of `MilliPar::call` and the slow
     // band of the kernel's left-operand packing. Only `row_of` dtypes reach
     // here; a dtype without a faer kernel gets a serial estimate.
     let Some((mr, nr)) = kernel_tile(dtype, m) else {
-        return ItemTime::new(row.fit.fixed_ns, muladds / row.fit.muladds_per_ns);
+        let work = (muladds / row.fit.muladds_per_ns).max(traffic_ns);
+        return ItemTime::new(row.fit.fixed_ns, work);
     };
     let (m, n) = (m.max(1), n.max(1));
     let (task_rows, task_cols) = (m.min(2 * mr), n.min(32));
     let tasks = m.div_ceil(2 * mr).saturating_mul(n.div_ceil(32));
     let share = (task_rows * task_cols) as f64 / (m as f64 * n as f64);
     let task_ns = row.task_elem_ns * ((task_rows + task_cols) * k) as f64;
-    row.fit
-        .item_time(muladds, tasks, share, task_ns, n.div_ceil(3 * nr))
+    row.fit.item_time_with_bounds(
+        muladds,
+        traffic_ns,
+        tasks,
+        share,
+        task_ns,
+        n.div_ceil(3 * nr),
+        row.slow_cap_ns,
+    )
 }
 
 #[cfg(test)]

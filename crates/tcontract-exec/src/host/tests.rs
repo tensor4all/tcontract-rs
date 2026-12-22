@@ -37,7 +37,11 @@ fn rows_per_class() {
     let g = HostClass::Generic;
     assert!(ns_per_flop_of(g) <= ns_per_flop_of(HostClass::X86_64Avx512));
     assert!(muladds_per_ns_of(g) >= muladds_per_ns_of(HostClass::X86_64Avx512));
+    assert!(bytes_per_ns_of(g) >= bytes_per_ns_of(HostClass::X86_64Avx512));
+    assert_eq!(bytes_per_ns_of(HostClass::X86_64Avx512), 22.0);
+    assert_eq!(bytes_per_ns_of(HostClass::Aarch64Apple), 100.0);
     assert_eq!(HostClass::detect(), HostClass::detect());
     assert_eq!(ns_per_flop(), ns_per_flop_of(HostClass::detect()));
     assert_eq!(muladds_per_ns(), muladds_per_ns_of(HostClass::detect()));
+    assert_eq!(bytes_per_ns(), bytes_per_ns_of(HostClass::detect()));
 }
