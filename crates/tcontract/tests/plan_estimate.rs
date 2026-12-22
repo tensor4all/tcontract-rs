@@ -190,3 +190,51 @@ fn the_estimate_is_in_the_unit_the_width_rule_prices() {
     assert_eq!(token.width_for(nanos(&small), 1), 1);
     assert!(token.width_for(nanos(&big), 1) > 1);
 }
+
+#[test]
+fn estimate_with_traffic_prices_tall_low_k_products_by_bytes_moved() {
+    let exec = Exec::serial();
+    // Xeon 9242 rates from #276: 41.994 muladds/ns, 22.0 bytes/ns.
+    let tall1 =
+        Plan::<f64>::new(&matmul(23_810, 12, 1, DType::F64), &PlanConfig::default()).unwrap();
+    assert_eq!(
+        tall1.traffic_bytes(),
+        8.0 * (23_810.0 * 12.0 + 23_810.0 + 12.0)
+    );
+    let flop1 = tall1.estimate(1, 41.994, &exec);
+    let traf1 = tall1.estimate_with_traffic(1, 41.994, 22.0, &exec);
+    assert!(nanoseconds(flop1) < 10_000.0);
+    assert!((100_000.0..=125_000.0).contains(&nanoseconds(traf1)));
+
+    let tall2 =
+        Plan::<f64>::new(&matmul(16_499, 7, 2, DType::F64), &PlanConfig::default()).unwrap();
+    let flop2 = tall2.estimate(1, 41.994, &exec);
+    let traf2 = tall2.estimate_with_traffic(1, 41.994, 22.0, &exec);
+    assert!(nanoseconds(flop2) < 10_000.0);
+    assert!((45_000.0..=65_000.0).contains(&nanoseconds(traf2)));
+
+    // Compute-bound GEMM keeps the arithmetic estimate unchanged.
+    let big = Plan::<f64>::new(&matmul(256, 256, 256, DType::F64), &PlanConfig::default()).unwrap();
+    assert_eq!(
+        big.estimate_with_traffic(1, 41.994, 22.0, &exec),
+        big.estimate(1, 41.994, &exec)
+    );
+
+    // Empty / invalid-rate boundaries match `estimate`.
+    let empty = Plan::<f64>::new(&matmul(0, 8, 8, DType::F64), &PlanConfig::default()).unwrap();
+    assert_eq!(empty.traffic_bytes(), 0.0);
+    assert_eq!(
+        empty.estimate_with_traffic(1, 41.994, 22.0, &exec),
+        Duration::ZERO
+    );
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(
+            tall1.estimate_with_traffic(1, 41.994, bad, &exec),
+            Duration::MAX
+        );
+        assert_eq!(
+            tall1.estimate_with_traffic(1, bad, 22.0, &exec),
+            Duration::MAX
+        );
+    }
+}

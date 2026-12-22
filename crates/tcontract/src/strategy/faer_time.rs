@@ -38,12 +38,20 @@
 //! of a row block waits on the participant packing it (`claim_pack`); measured,
 //! it costs about the same 2-5 us per participant whatever the work (f64
 //! `80 x 512 x 40`, 16 tasks: 0.82-0.90x width 1 at widths 5 to 11, 2.3x at 16,
-//! 0.44x at 43, out of the band). The fitted `muladds_per_ns` and `fixed_ns` are
-//! faer's own serial rate and per-call cost on that class; they replace the
-//! host table's rate for this decision only. `gain_margin` is the row's median
-//! relative error at the widths it chooses on the fit grid, derived after the
-//! fit (`item_fit.py`, `margin`): a width above one has to beat width one by
-//! more than it.
+//! 0.44x at 43, out of the band). The band's work-proportional share `slow * work`
+//! is not capped: large products extrapolate it and can stay serial at narrow
+//! budgets (tensor4all/tcontract-rs#215, open until a clean reverse-order sweep).
+//! The memory-traffic floor (tensor4all/tcontract-rs#276) lives in the advisory
+//! estimate path (`Plan::estimate_with_traffic`, `tcontract_exec::host::bytes_per_ns`)
+//! and is intentionally not fed into `work` for width selection here: forced
+//! widths above one have not been measured for tall `k <= 2` shapes, so those
+//! shapes stay at their previous width (1) until multi-width measurements exist.
+//! The fitted `muladds_per_ns` and `fixed_ns` are faer's own serial rate and
+//! per-call cost on that class; they replace the host table's rate for this
+//! decision only.
+//! `gain_margin` is the row's median relative error at the widths it chooses on
+//! the fit grid, derived after the fit (`item_fit.py`, `margin`): a width above
+//! one has to beat width one by more than it.
 //!
 //! The class is `t4a_cost::CpuClass`: the CPU vendor, family, model and logical CPU count read from
 //! `/proc/cpuinfo` (Linux), so two SKUs of one microarchitecture with different
@@ -197,6 +205,13 @@ pub(crate) fn item_time(
     let tasks = m.div_ceil(2 * mr).saturating_mul(n.div_ceil(32));
     let share = (task_rows * task_cols) as f64 / (m as f64 * n as f64);
     let task_ns = row.task_elem_ns * ((task_rows + task_cols) * k) as f64;
+    // Keep `traffic_ns = 0.0` for width selection (#276): forced widths > 1
+    // have not been measured for tall `k <= 2` shapes (e.g. `23810x12x1`,
+    // `16499x7x2`), and adding a traffic floor inside the fitted `16..=512`
+    // band shifts `f64` decisions off the `fit2-*` fit. Tall `k <= 2` shapes
+    // therefore stay at the previous width (1) until multi-width measurements
+    // exist; the traffic floor remains active in the estimate path
+    // (`Plan::estimate_with_traffic` and `tcontract_exec::host::bytes_per_ns`).
     row.fit
         .item_time(muladds, tasks, share, task_ns, n.div_ceil(3 * nr))
 }

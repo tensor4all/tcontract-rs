@@ -201,13 +201,13 @@ impl FaerPlan {
     /// a GEMM dispatches and, on a host class with a fitted row, faer's time at a
     /// width ([`super::faer_time`]; without one, ideal division). Only a team gives faer internal parallelism; a
     /// token without one runs every item `Par::Seq`, which the query says.
-    fn query<T: Scalar>(&self, exec: &Exec<'_>) -> BatchQuery {
+    fn query<T: Scalar>(&self, exec: &Exec<'_>, row: Option<faer_time::Row>) -> BatchQuery {
         let muladds = self.item_muladds::<T>();
         let query = BatchQuery::new(self.h.extent, muladds)
             .with_item_parallel(exec.token_ref().carries_team())
             .with_outer_only_when_item_serial(true)
             .with_item_sections(FAER_GEMM_SECTIONS);
-        match faer_time::host_row(T::STORAGE) {
+        match row {
             Some(row) => query.with_item_time(faer_time::item_time(
                 row,
                 T::STORAGE,
@@ -220,14 +220,41 @@ impl FaerPlan {
 
     /// The one decision [`FaerPlan::run`] resolves, on `budget` slots of `exec`.
     fn decision<T: Scalar>(&self, exec: &Exec<'_>, budget: usize) -> BatchDecision {
-        batch_decision_within(exec.batch_policy(), exec, budget, &self.query::<T>(exec))
+        self.decision_with_row::<T>(exec, budget, faer_time::host_row(T::STORAGE))
+    }
+
+    /// [`FaerPlan::decision`] under a given fitted row instead of this host's,
+    /// so a test runs the same path on any host.
+    fn decision_with_row<T: Scalar>(
+        &self,
+        exec: &Exec<'_>,
+        budget: usize,
+        row: Option<faer_time::Row>,
+    ) -> BatchDecision {
+        let query = self.query::<T>(exec, row);
+        batch_decision_within(exec.batch_policy(), exec, budget, &query)
     }
 
     /// Participants one execution occupies on `budget` slots of `exec`: the
     /// lanes and the item threads faer actually receives ([`FaerPlan::run`]'s
     /// `item_threads` gate included), for [`crate::Plan::execution_width`].
     pub(crate) fn width_within<T: Scalar>(&self, exec: &Exec<'_>, budget: usize) -> usize {
-        let decision = self.decision::<T>(exec, budget);
+        Self::participants(exec, self.decision::<T>(exec, budget))
+    }
+
+    /// [`FaerPlan::width_within`] under a given fitted row.
+    #[cfg(test)]
+    pub(crate) fn width_within_row<T: Scalar>(
+        &self,
+        exec: &Exec<'_>,
+        budget: usize,
+        row: faer_time::Row,
+    ) -> usize {
+        Self::participants(exec, self.decision_with_row::<T>(exec, budget, Some(row)))
+    }
+
+    /// Participants `decision` occupies on `exec`.
+    fn participants(exec: &Exec<'_>, decision: BatchDecision) -> usize {
         // Without a team every item runs `Par::Seq`, so its item threads would
         // only reserve slots nothing uses.
         let item_threads = if exec.token_ref().carries_team() {

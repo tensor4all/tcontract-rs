@@ -142,3 +142,76 @@ fn the_fitted_class_ships_rows_for_every_dtype() {
     let time = item_time(row, DType::C64, (16, 16, 16), 4.0 * 4096.0);
     assert_eq!(time.gain_margin, row.fit.gain_margin);
 }
+
+/// The width the production Faer decision (`batch_decision_within`) gives a
+/// column-major f64 `m x n x k` product under `row`, on `budget` slots of `exec`.
+fn decided_width(
+    exec: &tcontract_exec::Exec<'_>,
+    row: Row,
+    (m, n, k): (usize, usize, usize),
+    budget: usize,
+) -> usize {
+    use crate::api::{CSpec, Labels, LayoutSpec, OperandSpec, Problem};
+
+    let l = |d: &[usize]| OperandSpec::new(LayoutSpec::new(d, &[1, d[0] as isize], 0).unwrap());
+    let problem = Problem::from_labels(
+        DType::F64,
+        l(&[m, k]),
+        l(&[k, n]),
+        CSpec::Absent,
+        l(&[m, n]),
+        &Labels::new(&[0, 2], &[2, 1], &[0, 1]),
+    )
+    .unwrap();
+    crate::strategy::faer::plan(&problem)
+        .expect("faer plan")
+        .width_within_row::<f64>(exec, budget, row)
+}
+
+/// The slow band's work term is `slow * work` at every size: no cap overrides
+/// the measured band on large products (tensor4all/tcontract-rs#215).
+#[test]
+fn slow_band_work_term_is_not_capped_issue_215() {
+    for dtype in [DType::F32, DType::F64, DType::C32, DType::C64] {
+        let row = row_of(&xeon(96), dtype).expect("row");
+        let muladds = 2048.0_f64.powi(3);
+        let t = item_time(row, dtype, (2048, 2048, 2048), muladds);
+        assert_eq!(t.slow_ns, row.fit.slow * t.work_ns, "{dtype:?}");
+    }
+}
+
+/// Regression for tensor4all/tcontract-rs#276: forced widths above one are not
+/// measured for tall low-k products (`23810 x 12 x 1`, `16499 x 7 x 2`), so the
+/// traffic floor stays in the advisory estimate (`Plan::estimate_with_traffic`)
+/// and the production decision keeps them at width 1.
+#[test]
+fn tall_low_k_products_keep_width_one_without_measurements_issue_276() {
+    let row = row_of(&xeon(96), DType::F64).expect("f64 row");
+    let pool = threadteam::Pool::builder()
+        .threads(4)
+        .acquire_timeout(std::time::Duration::from_secs(10))
+        .build()
+        .expect("pool");
+    let team = pool.into_team(4).expect("team");
+    let exec = tcontract_exec::Exec::from_token(
+        team.exec(4),
+        None,
+        tcontract_exec::BatchPolicy::default(),
+    );
+
+    // Control: the same path goes parallel on a product that pays.
+    assert!(decided_width(&exec, row, (512, 32, 512), 4) > 1);
+    for shape in [(23_810, 12, 1), (16_499, 7, 2)] {
+        for budget in [2, 4] {
+            assert_eq!(
+                decided_width(&exec, row, shape, budget),
+                1,
+                "{shape:?} at budget {budget}"
+            );
+        }
+    }
+    // Low-intensity shapes inside the fitted `16..=512` band stay serial.
+    for shape in [(16, 160, 448), (448, 16, 160), (160, 512, 16)] {
+        assert_eq!(decided_width(&exec, row, shape, 4), 1, "{shape:?}");
+    }
+}
