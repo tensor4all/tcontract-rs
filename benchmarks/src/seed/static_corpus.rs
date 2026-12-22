@@ -5,8 +5,8 @@
 //! the JSON: a change to the corpus is a new commit there and a
 //! regenerated copy of this file.
 //!
-//! Source: corpus commit 3ef447c1591ba60eec887eed10c4929e03554a04;
-//! source manifest SHA-256 f8d3538622a9fdb21a5e921b91061a57b71057dfee955de7b7acb271312e5d34;
+//! Source: corpus commit ccb5d4bdddb8c4799e53ecbe89ab0b915550d4b4;
+//! source manifest SHA-256 67f214271b8fa1b5ad5171b6e4e20a51b679cd04de0f0df4cd1cb320945e5724;
 //! the provenance evidence and the anchor bundle stay in the corpus
 //! repository, which alone owns them.  Every scope float is the exact
 //! IEEE-754 double of the source (`f64::from_bits` of these bits), and
@@ -18,12 +18,12 @@ use super::manifest::SpecExpr::{Name, K};
 use super::manifest::View;
 
 /// The corpus commit this corpus was generated from.
-pub const CORPUS_SOURCE_COMMIT: &str = "3ef447c1591ba60eec887eed10c4929e03554a04";
+pub const CORPUS_SOURCE_COMMIT: &str = "ccb5d4bdddb8c4799e53ecbe89ab0b915550d4b4";
 
 /// The SHA-256 of the source manifest's bytes: the fingerprint a
 /// reference-vector file must name to be compared with this corpus.
 pub const CORPUS_SOURCE_SHA256: &str =
-    "f8d3538622a9fdb21a5e921b91061a57b71057dfee955de7b7acb271312e5d34";
+    "67f214271b8fa1b5ad5171b6e4e20a51b679cd04de0f0df4cd1cb320945e5724";
 
 /// The default base seed.
 pub const BASE_SEED_DEFAULT: u64 = 20261128;
@@ -3949,7 +3949,7 @@ pub const ROWS: &[S::RowSpec] = &[
         name: "pbc_rccsd_corpus/t2.wvoov_exchange",
         equation: "rsakic,stkjbc->rtijab",
         domains: "r:nk,s:nk,a:v,k:o,i:o,c:v,t:nk,j:o,b:v",
-        tier: 1,
+        tier: 2,
         operands: [Some(S::SpecOperand { tensor: "periodic:ccsd.w_voov", view: None }), Some(S::SpecOperand { tensor: "periodic:ccsd.t2", view: None }), None],
         realization: Some(S::SpecRealization::Realized {
             metadata: &["q"],
@@ -4362,7 +4362,7 @@ pub const ROWS: &[S::RowSpec] = &[
         name: "cd_x2camf_ccsd_corpus/t1.cd_inner",
         equation: "imef,Pme->ifP",
         domains: "i:o,m:o,e:v,f:v,P:naux",
-        tier: 1,
+        tier: 2,
         operands: [Some(S::SpecOperand { tensor: "x2camf:t2", view: None }), Some(S::SpecOperand { tensor: "x2camf:l_pov", view: None }), Some(S::SpecOperand { tensor: "x2camf:y_ifp", view: None })],
         realization: None,
     },
@@ -4370,7 +4370,7 @@ pub const ROWS: &[S::RowSpec] = &[
         name: "cd_x2camf_ccsd_corpus/wmbej.cd_outer_m",
         equation: "jmP,Pbe->mbej",
         domains: "j:o,m:o,P:naux,b:v,e:v",
-        tier: 1,
+        tier: 2,
         operands: [Some(S::SpecOperand { tensor: "x2camf:y_jmp", view: None }), Some(S::SpecOperand { tensor: "x2camf:l_pvv", view: None }), Some(S::SpecOperand { tensor: "x2camf:out.wmbej_cd_outer_m", view: None })],
         realization: None,
     },
@@ -4434,7 +4434,7 @@ pub const ROWS: &[S::RowSpec] = &[
         name: "cd_x2camf_ccsd_corpus/ao.ladder",
         equation: "uvsr,ijsr->ijuv",
         domains: "u:ao,v:ao,s:ao,r:ao,i:o,j:o",
-        tier: 1,
+        tier: 2,
         operands: [Some(S::SpecOperand { tensor: "x2camf:ao.g", view: None }), Some(S::SpecOperand { tensor: "x2camf:ao.amp", view: None }), None],
         realization: None,
     },
@@ -4442,7 +4442,7 @@ pub const ROWS: &[S::RowSpec] = &[
         name: "cd_x2camf_ccsd_corpus/ao.eri_direct",
         equation: "Pus,Pvr->uvsr",
         domains: "P:naux,u:ao,s:ao,v:ao,r:ao",
-        tier: 1,
+        tier: 2,
         operands: [Some(S::SpecOperand { tensor: "x2camf:l_ao", view: None }), Some(S::SpecOperand { tensor: "x2camf:l_ao", view: None }), None],
         realization: None,
     },
@@ -4466,7 +4466,7 @@ pub const ROWS: &[S::RowSpec] = &[
         name: "cd_x2camf_eom_ccsd_corpus/sigma2.wovvo",
         equation: "mbej,imae->ijab",
         domains: "m:o,b:v,e:v,j:o,i:o,a:v",
-        tier: 1,
+        tier: 2,
         operands: [Some(S::SpecOperand { tensor: "x2camf:eom.w_mbej", view: None }), Some(S::SpecOperand { tensor: "x2camf:eom.r2", view: None }), None],
         realization: None,
     },
@@ -4474,7 +4474,7 @@ pub const ROWS: &[S::RowSpec] = &[
         name: "cd_x2camf_eom_ccsd_corpus/quartic.response_oovv",
         equation: "ijef,mnef->ijmn",
         domains: "i:o,j:o,e:v,f:v,m:o,n:o",
-        tier: 1,
+        tier: 2,
         operands: [Some(S::SpecOperand { tensor: "x2camf:eom.r2", view: None }), Some(S::SpecOperand { tensor: "x2camf:eris_oovv", view: None }), None],
         realization: None,
     },
@@ -4482,7 +4482,7 @@ pub const ROWS: &[S::RowSpec] = &[
         name: "cd_x2camf_eom_ccsd_corpus/quartic.tau",
         equation: "mnab,ijmn->ijab",
         domains: "m:o,n:o,a:v,b:v,i:o,j:o",
-        tier: 1,
+        tier: 2,
         operands: [Some(S::SpecOperand { tensor: "x2camf:tau", view: None }), Some(S::SpecOperand { tensor: "x2camf:eom.response_oovv", view: None }), None],
         realization: None,
     },

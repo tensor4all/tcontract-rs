@@ -14,7 +14,7 @@ package now holds only the tcontract benchmarks.
 | `tcbench` | [49-case TCCG comparison](benchmarks/tcbench/README.md): `run`, `verify`, `info`, `--threads`, `--stress`; optional `blas` baseline |
 | `lukbench` | [per-shape corpus of tcontract-rs#61](benchmarks/lukbench/README.md): the same `run`/`verify`/`info` shape over fixed extents; optional `tblis` baseline |
 | `qcbench` | [24-case QC binary contractions](benchmarks/qcbench/README.md): fixed occupied/virtual/auxiliary extents at three basis-rung aspect ratios, f64 only; optional `tblis` baseline |
-| `zqcbench` | [70-row ZQCBench seed-manifest corpus](benchmarks/zqcbench/README.md): standard `run` and `verify` over 63 tier-1 rows and 7 declared non-running tier-2 rows, every row on operands the seed generator makes (`tcontract_bench::seed`), with optional `tblis` baseline. Experimental tools `seed-accept` and `seed-gen` sit beside the normal path |
+| `zqcbench` | [70-row ZQCBench seed-manifest corpus](benchmarks/zqcbench/README.md): standard `run` and `verify` over 55 tier-1 rows and 15 tier-2 rows outside routine Tier-1 runs, every row on operands the seed generator makes (`tcontract_bench::seed`), with optional `tblis` baseline. Experimental tools `seed-accept` and `seed-gen` sit beside the normal path |
 | `contract` | [contract](benchmarks/tcontract/contract/README.md) |
 | `capi_rust` | [C ABI comparison](c/README.md) |
 

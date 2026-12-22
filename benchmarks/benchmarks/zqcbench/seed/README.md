@@ -4,8 +4,8 @@
 from `corpus/seed_generator/` of the corpus repository
 <https://github.com/chenningyuan/tcontract-qcbench>, and
 `call_realizations.json` is bound there by digest and kept, not copied,
-at commit `3ef447c1591ba60eec887eed10c4929e03554a04` ("corpus: keep only
-delta provenance evidence"). `tcontract_bench::seed` embeds the two vendored
+at commit `ccb5d4bdddb8c4799e53ecbe89ab0b915550d4b4` ("corpus: add
+ZQCBench compute-load tier rule"). `tcontract_bench::seed` embeds the two vendored
 files (`benchmarks/src/seed/vendored.rs`) and compiles the corpus itself in:
 `benchmarks/src/seed/static_corpus.rs` is the runtime manifest as generated,
 reviewed Rust, written mechanically by the sync script below — every
@@ -70,7 +70,7 @@ stay outside the binary: only the tests read them.
 
 ```sh
 git clone https://github.com/chenningyuan/tcontract-qcbench
-git -C tcontract-qcbench checkout 3ef447c1591ba60eec887eed10c4929e03554a04
+git -C tcontract-qcbench checkout ccb5d4bdddb8c4799e53ecbe89ab0b915550d4b4
 ZQCBENCH_CALL_REALIZATIONS=$PWD/tcontract-qcbench/corpus/seed_generator/call_realizations.json cargo test -p tcontract-bench
 ```
 

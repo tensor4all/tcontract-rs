@@ -832,6 +832,263 @@ fn control_options(control: &str, family: &str, max_gib: &str) -> crate::l1::See
 }
 
 #[test]
+fn default_tiers_keep_ordinary_tier_two_blocked_as_tier_two() {
+    let manifest = SeedManifest::corpus();
+    let family = "cd_x2camf_ccsd_t_corpus/T.connected.cd_direct_inner";
+    let index = manifest
+        .rows
+        .iter()
+        .position(|row| row.name() == family)
+        .expect("a row of the manifest");
+    let row = &manifest.rows[index];
+    let opts = crate::l1::standard_options(&[], 1);
+    assert_eq!(opts.tiers, [1]);
+    assert!(opts.control.is_none());
+
+    let (plan, blocker) = super::plan_and_blocker(manifest, index, row, &opts);
+    assert!(plan.is_some(), "the reference shape still plans");
+    assert!(matches!(
+        blocker.as_ref(),
+        Some(super::Blocker::Tier2 { bytes, .. }) if *bytes == row.numbers.footprint
+    ));
+    assert_eq!(
+        blocker.as_ref().map(super::Blocker::short),
+        Some("NOT RUN: tier 2")
+    );
+
+    with_exec(|exec| {
+        let selection = super::Selection::new(manifest, &opts, exec, true);
+        assert!(selection.calls.iter().all(|call| call.row.tier == 1));
+        assert!(matches!(
+            selection.shapes()[index].1,
+            Some(super::Blocker::Tier2 { .. })
+        ));
+    });
+}
+
+#[test]
+fn explicit_tiers_two_without_control_passes_tier_two_to_normal_above_cap() {
+    let manifest = SeedManifest::corpus();
+    let family = "cd_x2camf_ccsd_t_corpus/T.connected.cd_direct_inner";
+    let index = manifest
+        .rows
+        .iter()
+        .position(|row| row.name() == family)
+        .expect("a row of the manifest");
+    let row = &manifest.rows[index];
+    let reference = manifest.plan(index).expect("the reference plan");
+    let reference_gib = row.numbers.footprint as f64 / (1u64 << 30) as f64;
+    assert!(
+        reference_gib > 48.0 && reference_gib < 4096.0,
+        "the fixture's reference footprint straddles the caps used below: {reference_gib} GiB"
+    );
+
+    for tiers in ["2", "1,2"] {
+        let opts = crate::l1::standard_options(
+            &[
+                "--tiers".to_string(),
+                tiers.to_string(),
+                "--family".to_string(),
+                family.to_string(),
+            ],
+            1,
+        );
+        assert!(opts.control.is_none());
+        let (plan, blocker) = super::plan_and_blocker(manifest, index, row, &opts);
+        assert_eq!(plan.as_ref(), Some(&reference), "reference extents kept");
+        assert!(matches!(
+            blocker.as_ref(),
+            Some(super::Blocker::AboveCap { bytes, cap_gib })
+                if *bytes == row.numbers.footprint && *cap_gib == opts.max_gib
+        ));
+        assert_eq!(
+            blocker.as_ref().map(super::Blocker::short),
+            Some("NOT RUN: above --max-gib")
+        );
+
+        with_exec(|exec| {
+            let selection = super::Selection::new(manifest, &opts, exec, true);
+            let selected = selection
+                .calls
+                .iter()
+                .find(|call| call.row.name() == family)
+                .expect("the ordinary tier-2 row is selected");
+            assert!(selected.reference_plan.is_some());
+            assert_eq!(selected.plan.as_ref(), selected.reference_plan.as_ref());
+            assert!(matches!(
+                selected.blocker.as_ref(),
+                Some(super::Blocker::AboveCap { bytes, cap_gib })
+                    if *bytes == row.numbers.footprint && *cap_gib == 48.0
+            ));
+            assert!(matches!(
+                selected.reference_blocker.as_ref(),
+                Some(super::Blocker::AboveCap { .. })
+            ));
+            assert!(matches!(
+                selection.shapes()[index].1,
+                Some(super::Blocker::AboveCap { .. })
+            ));
+        });
+    }
+
+    let roomy = crate::l1::standard_options(
+        &[
+            "--tiers".to_string(),
+            "2".to_string(),
+            "--family".to_string(),
+            family.to_string(),
+            "--max-gib".to_string(),
+            "4096".to_string(),
+        ],
+        1,
+    );
+    let (plan, blocker) = super::plan_and_blocker(manifest, index, row, &roomy);
+    assert_eq!(plan.as_ref(), Some(&reference));
+    assert!(blocker.is_none(), "{blocker:?}");
+    with_exec(|exec| {
+        let selection = super::Selection::new(manifest, &roomy, exec, false);
+        assert_eq!(selection.calls.len(), 1);
+        assert!(selection.calls[0].blocker.is_none());
+    });
+}
+
+#[test]
+fn explicit_tiers_two_with_control_keeps_tier_two_reference_blocker() {
+    let manifest = SeedManifest::corpus();
+    let family = "cd_x2camf_ccsd_t_corpus/T.energy.w_v";
+    let index = manifest
+        .rows
+        .iter()
+        .position(|row| row.name() == family)
+        .expect("a row of the manifest");
+    let row = &manifest.rows[index];
+
+    let controlled = control_options("work=1", family, "2");
+    let (plan, blocker) = super::plan_and_blocker(manifest, index, row, &controlled);
+    assert_eq!(
+        plan.as_ref(),
+        manifest.plan(index).ok().as_ref(),
+        "reference plan, not the L2 plan"
+    );
+    assert!(matches!(
+        blocker.as_ref(),
+        Some(super::Blocker::Tier2 { .. })
+    ));
+    assert_eq!(
+        blocker.as_ref().map(super::Blocker::short),
+        Some("NOT RUN: tier 2")
+    );
+    with_exec(|exec| {
+        let selection = super::Selection::new(manifest, &controlled, exec, true);
+        assert!(matches!(
+            selection.shapes()[index].1,
+            Some(super::Blocker::Tier2 { .. })
+        ));
+        let selected = &selection.calls[0];
+        assert!(matches!(
+            selected.reference_blocker.as_ref(),
+            Some(super::Blocker::Tier2 { .. })
+        ));
+        assert!(
+            selected.blocker.is_none(),
+            "a realized L2 control still clears it"
+        );
+        assert_ne!(selected.plan, selected.reference_plan);
+    });
+
+    let capped = control_options("work=1", family, "1e-12");
+    let (_, blocker) = super::plan_and_blocker(manifest, index, row, &capped);
+    assert!(matches!(
+        blocker.as_ref(),
+        Some(super::Blocker::Tier2 { .. })
+    ));
+    with_exec(|exec| {
+        let selection = super::Selection::new(manifest, &capped, exec, false);
+        let selected = &selection.calls[0];
+        match selected.blocker.as_ref() {
+            Some(super::Blocker::AboveCap { bytes, cap_gib }) => {
+                assert_eq!(*bytes, selected.plan.as_ref().unwrap().numbers.footprint);
+                assert_eq!(*cap_gib, 1e-12);
+            }
+            _ => panic!("the L2 realized-footprint cap still applies"),
+        }
+    });
+
+    let legacy = crate::l1::standard_options(
+        &[
+            "--l2".to_string(),
+            "0.5".to_string(),
+            "--tiers".to_string(),
+            "2".to_string(),
+            "--family".to_string(),
+            family.to_string(),
+        ],
+        1,
+    );
+    let (_, blocker) = super::plan_and_blocker(manifest, index, row, &legacy);
+    assert!(matches!(
+        blocker.as_ref(),
+        Some(super::Blocker::Tier2 { .. })
+    ));
+    with_exec(|exec| {
+        let selection = super::Selection::new(manifest, &legacy, exec, false);
+        assert!(matches!(
+            selection.calls[0].blocker,
+            Some(super::Blocker::Tier2 { .. })
+        ));
+    });
+}
+
+#[test]
+fn plan_only_tier_two_is_refused_under_explicit_tiers_with_and_without_control() {
+    let manifest = SeedManifest::corpus();
+    for family in ["pbc_rccsd_corpus/t2.vvvv", "pbc_rccsd_corpus/wvvvv.t1"] {
+        let index = manifest
+            .rows
+            .iter()
+            .position(|row| row.name() == family)
+            .expect("a row of the manifest");
+        let row = &manifest.rows[index];
+        for control_args in [
+            Vec::new(),
+            vec!["--control".to_string(), "work=1".to_string()],
+        ] {
+            let mut args = vec![
+                "--tiers".to_string(),
+                "2".to_string(),
+                "--family".to_string(),
+                family.to_string(),
+                "--max-gib".to_string(),
+                "1024".to_string(),
+            ];
+            args.extend(control_args);
+            let opts = crate::l1::standard_options(&args, 1);
+            let (plan, blocker) = super::plan_and_blocker(manifest, index, row, &opts);
+            assert!(plan.is_none());
+            assert!(matches!(
+                blocker.as_ref(),
+                Some(super::Blocker::PlanOnly { bytes, .. }) if *bytes == row.numbers.footprint
+            ));
+            assert_eq!(
+                blocker.as_ref().map(super::Blocker::short),
+                Some("NOT RUN: plan only (tier 2)")
+            );
+
+            with_exec(|exec| {
+                let selection = super::Selection::new(manifest, &opts, exec, false);
+                let selected = &selection.calls[0];
+                assert!(selected.plan.is_none());
+                assert!(selected.solution.is_none());
+                assert!(matches!(
+                    selected.blocker,
+                    Some(super::Blocker::PlanOnly { .. })
+                ));
+            });
+        }
+    }
+}
+
+#[test]
 fn only_a_new_explicit_control_realizes_an_ordinary_tier_two_row() {
     let manifest = SeedManifest::corpus();
     let family = "cd_x2camf_ccsd_t_corpus/T.energy.w_v";
@@ -1120,7 +1377,7 @@ fn default_selection_has_only_the_original_l1_cells() {
     let opts = crate::l1::standard_options(&[], 1);
     with_exec(|exec| {
         let selection = super::Selection::new(manifest, &opts, exec, false);
-        assert_eq!(selection.calls.len(), 63);
+        assert_eq!(selection.calls.len(), 55);
         assert!(selection.calls.iter().all(|call| call.control.is_none()));
         assert!(selection
             .calls

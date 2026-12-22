@@ -429,7 +429,8 @@ pub(crate) fn argument_error(cmd: &str, args: &[String], threads: usize) -> Opti
         .rows
         .iter()
         .filter(|row| {
-            opts.tiers.contains(&row.tier) && opts.bench.case_selected(row.name(), row.name())
+            (cmd == "verify" || opts.tiers.contains(&row.tier))
+                && opts.bench.case_selected(row.name(), row.name())
         })
         .count();
     (asked && selected == 0).then(|| {
@@ -521,8 +522,8 @@ pub fn usage() -> String {
          \x20 --csv <path>        write machine-readable results\n\
          \n\
          exit status: 0 as asked; 1 a check failed; 2 a bad option; {} a selected call \
-         was not run (a row without a plan, above --max-gib, or of tier 2 \
-         under --tiers 2)",
+         was not run (a row without a plan, above --max-gib, or a tier-2 reference \
+         row not explicitly selected without a control)",
         INCOMPLETE
     )
 }
@@ -640,32 +641,40 @@ mod tests {
         assert!(report.contains("0x7"), "{report}");
     }
 
-    /// A family that only declares tier-2 rows is refused under tiers 1,
-    /// and matches under the tier it declares.
+    /// `verify` accepts a declared tier-2 family under tiers 1 for registry
+    /// reporting, while `run` still refuses an empty tier-1 selection.
     #[test]
-    fn a_tier_two_only_selection_follows_the_tiers() {
+    fn verify_accepts_tier_two_families_under_default_tiers_while_run_refuses_them() {
         let args = |tiers: &str| -> Vec<String> {
             [
                 "--family".to_string(),
-                "pbc_rccsd_corpus/t2.vvvv".to_string(),
+                "pbc_rccsd_corpus/t2.wvoov_exchange".to_string(),
                 "--tiers".to_string(),
                 tiers.to_string(),
             ]
             .to_vec()
         };
+        let default_tiers = [
+            "--family".to_string(),
+            "pbc_rccsd_corpus/t2.wvoov_exchange".to_string(),
+        ];
+        assert_eq!(
+            argument_error("verify", &args("1"), 1),
+            None,
+            "verify --tiers 1 keeps a declared tier-2 family for the registry"
+        );
+        assert_eq!(argument_error("verify", &default_tiers, 1), None);
+        assert_eq!(argument_error("verify", &args("2"), 1), None);
+        assert_eq!(argument_error("verify", &args("1,2"), 1), None);
         assert!(
-            argument_error("verify", &args("1"), 1).is_some(),
-            "tier 2 only, tiers 1: selects nothing, and is refused"
+            argument_error("run", &args("1"), 1).is_some(),
+            "run --tiers 1: selects nothing, and is refused"
         );
-        assert_eq!(
-            argument_error("verify", &args("2"), 1),
-            None,
-            "tier 2 only, tiers 2: the family matches"
-        );
-        assert_eq!(
-            argument_error("verify", &args("1,2"), 1),
-            None,
-            "tier 2 only, tiers 1,2: the family matches"
-        );
+        assert!(argument_error("run", &default_tiers, 1).is_some());
+        let unknown = [
+            "--family".to_string(),
+            "pbc_rccsd_corpus/no_such_case".to_string(),
+        ];
+        assert!(argument_error("verify", &unknown, 1).is_some());
     }
 }

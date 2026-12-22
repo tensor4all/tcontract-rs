@@ -33,8 +33,8 @@ fn the_static_corpus_is_the_accepted_one() {
     assert_eq!(manifest.base_seed_default, 20261128);
     assert_eq!((manifest.rows.len(), manifest.tensors.len()), (70, 121));
     let count = |test: fn(&Row) -> bool| manifest.rows.iter().filter(|row| test(row)).count();
-    assert_eq!(count(|row| row.tier == 1), 63);
-    assert_eq!(count(|row| row.tier == 2), 7);
+    assert_eq!(count(|row| row.tier == 1), 55);
+    assert_eq!(count(|row| row.tier == 2), 15);
     assert!(manifest.rows.iter().all(|row| row.numbers.footprint > 0));
     let smallest_tier2 = manifest
         .rows
@@ -43,7 +43,7 @@ fn the_static_corpus_is_the_accepted_one() {
         .map(|row| row.numbers.footprint)
         .min()
         .unwrap();
-    assert_eq!(smallest_tier2, 100_268_036_352);
+    assert_eq!(smallest_tier2, 1_632_586_752);
     manifest.check_accepted().expect("the accepted counts");
     let status = |status: &'static str| {
         manifest
