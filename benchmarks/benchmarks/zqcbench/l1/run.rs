@@ -51,15 +51,12 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
             .dtype
             .expect("a row without a blocker has its dtype");
         if !opts.bench.dtypes.iter().any(|requested| requested == dtype) {
-            selection.skip(
-                &selected,
-                opts,
-                &format!("not the row's storage type ({dtype})"),
-            );
+            let reason = format!("not the row's storage type ({dtype})");
+            if selected.control.is_some() {
+                not_run += 1;
+            }
+            selection.skip(&selected, opts, &reason);
             continue;
-        }
-        if selected.control.is_some() {
-            println!("L2: {name}: {}", selected.evidence(opts));
         }
         let measured = if dtype == "f64" {
             measure_row::<f64>(manifest, &selected, &metadata, &name, opts, exec)
@@ -68,6 +65,17 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
         };
         match measured {
             Ok((rows, failed, route)) => {
+                if selected.control.is_some() {
+                    let status = if failed.is_empty() {
+                        verify::ExecutionStatus::Ok
+                    } else {
+                        verify::ExecutionStatus::Failed
+                    };
+                    println!(
+                        "L2: {name}: {}",
+                        selected.evidence_with_status(opts, status)
+                    );
+                }
                 let id = selected.id();
                 let successful: Vec<_> = rows
                     .iter()
@@ -85,7 +93,12 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
                 for (engine, reason) in &failed {
                     println!("FAILED: {name}: {engine}: {reason}");
                     mismatches += 1;
-                    let note = verify::Selection::note(&selected, opts, reason);
+                    let note = verify::Selection::note_with_status(
+                        &selected,
+                        opts,
+                        verify::ExecutionStatus::Failed,
+                        reason,
+                    );
                     for asked in &opts.bench.dtypes {
                         selection.census.mark_skipped(&id, asked, engine, &note);
                     }
@@ -98,7 +111,13 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
             Err(why) => {
                 not_run += 1;
                 println!("NOT RUN: {}: {why}", name);
-                selection.skip(&selected, opts, &why);
+                if selected.control.is_some() {
+                    println!(
+                        "L2: {name}: {}",
+                        selected.evidence_with_status(opts, verify::ExecutionStatus::Failed)
+                    );
+                }
+                selection.skip_with_status(&selected, opts, verify::ExecutionStatus::Failed, &why);
             }
         }
     }
@@ -118,7 +137,7 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
     }
     if mismatches > 0 {
         ExitCode::from(FAILED)
-    } else if not_run > 0 {
+    } else if not_run > 0 || (opts.control.is_some() && results.rows.is_empty()) {
         ExitCode::from(INCOMPLETE)
     } else {
         ExitCode::SUCCESS

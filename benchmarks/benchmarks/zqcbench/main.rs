@@ -83,7 +83,8 @@ fn main() -> ExitCode {
                  \x20 --batch 1         declared unit batch (the only supported value)\n\
                  \x20 --regime <label>  evidence regime (default zqcbench)\n\
                  \x20 --engines <list>  plan,tblis, subject to build features\n\
-                 \x20 --rows <list>     engine rows for run/verify; manifest rows for seed-*\n\
+                 \x20 --rows <list>     compatibility alias of --engines for run/verify;\n\
+                 \x20                     manifest rows for seed-*\n\
                  \x20 --rotate-rows <k> rotate engine execution order (default 0)\n\
                  \x20 --statistic <s>   best|median of the timed samples (default best)\n\
                  \x20 --csv <path>      write machine-readable results\n\

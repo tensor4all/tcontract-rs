@@ -45,6 +45,23 @@ fn standard_defaults_cover_the_whole_manifest_at_tier_one() {
 }
 
 #[test]
+fn timing_csv_header_is_stable_without_running_a_measurement() {
+    let csv = output("header-only");
+    let results = crate::report::Results::default();
+    let census = crate::report::Census::declared("zqcbench", "1", "1", 1, &[], &[], &[]);
+    results
+        .write_csv(&csv.to_string_lossy(), &census)
+        .expect("header-only CSV");
+    let text = std::fs::read_to_string(&csv).unwrap();
+    let _ = std::fs::remove_file(csv);
+    assert_eq!(text.lines().count(), 1);
+    assert_eq!(
+        text,
+        "case,group,dtype,engine,threads,m,n,k,macs,seconds,spread,prepare_s,gflops,regular_a,regular_b,notes,regime,family,order,batch,row,status,note,total_ms,per_item_us,samples_ms,rayon_threads,vendor_threads,case_m,case_n,case_k,layout,base_case\n"
+    );
+}
+
+#[test]
 fn standard_options_follow_the_timing_v2_recorder_contract() {
     // The recorder's rows, as a binary with this binary's engines takes them.
     let rows = crate::ENGINE_ORDER.join(",");

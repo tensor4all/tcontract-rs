@@ -308,7 +308,8 @@ impl Row {
         matches!(self.realization, Some(Realization::Realized(_)))
     }
 
-    /// Whether the row states its call sites and is never generated.
+    /// Whether the row states route call sites whose reference shape `plan()`
+    /// refuses to generate.
     pub fn is_plan_only(&self) -> bool {
         matches!(self.realization, Some(Realization::PlanOnly { .. }))
     }
@@ -501,8 +502,8 @@ impl Gemm {
 pub enum Realization {
     /// The call's two operands are read from parent tensors ([`Realized`]).
     Realized(Box<Realized>),
-    /// The row states its call sites and is never generated: it is of tier 2,
-    /// outside the routine tier-1 run.
+    /// The row states its route call sites and `plan()` refuses its reference
+    /// shape: it is of tier 2, outside routine tier 1.
     PlanOnly {
         /// Why, in the manifest's words.
         reason: &'static str,

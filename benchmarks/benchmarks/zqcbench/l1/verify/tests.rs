@@ -781,7 +781,7 @@ fn a_failed_engine_s_note_survives_the_census_finalization() {
             .expect("the capped row is selected")
             .clone();
         let failed = [("plan".to_string(), "planning failed".to_string())];
-        selection.finish_call_census(&blocked, &opts, blocked.dtype, &[], &failed, None);
+        selection.finish_call_census(&blocked, &opts, blocked.dtype, &[], &failed, None, None);
         assert_eq!(
             selection.census.note_of(blocked.row.name(), "c64", "plan"),
             Some(("skipped", "planning failed")),
@@ -806,7 +806,7 @@ fn a_failed_engine_s_note_survives_the_census_finalization() {
             .find(|call| call.row.name() == "pbc_rccsd_corpus/t1.svovv")
             .expect("the capped row is selected")
             .clone();
-        selection.finish_call_census(&blocked, &opts, blocked.dtype, &[], &[], None);
+        selection.finish_call_census(&blocked, &opts, blocked.dtype, &[], &[], None, None);
         assert_eq!(
             selection.census.note_of(blocked.row.name(), "c64", "plan"),
             Some(("skipped", "no call went through the engines")),
@@ -1040,19 +1040,10 @@ fn explicit_tiers_two_with_control_keeps_tier_two_reference_blocker() {
 }
 
 #[test]
-fn plan_only_tier_two_is_refused_under_explicit_tiers_with_and_without_control() {
+fn plan_only_reference_rows_stay_blocked_without_an_abstract_extent_diagnostic() {
     let manifest = SeedManifest::corpus();
     for family in ["pbc_rccsd_corpus/t2.vvvv", "pbc_rccsd_corpus/wvvvv.t1"] {
-        let index = manifest
-            .rows
-            .iter()
-            .position(|row| row.name() == family)
-            .expect("a row of the manifest");
-        let row = &manifest.rows[index];
-        for control_args in [
-            Vec::new(),
-            vec!["--control".to_string(), "work=1".to_string()],
-        ] {
+        for control in [None, Some("scale=1"), Some("layout=reverse")] {
             let mut args = vec![
                 "--tiers".to_string(),
                 "2".to_string(),
@@ -1061,30 +1052,60 @@ fn plan_only_tier_two_is_refused_under_explicit_tiers_with_and_without_control()
                 "--max-gib".to_string(),
                 "1024".to_string(),
             ];
-            args.extend(control_args);
+            if let Some(control) = control {
+                args.extend(["--control".to_string(), control.to_string()]);
+            }
             let opts = crate::l1::standard_options(&args, 1);
-            let (plan, blocker) = super::plan_and_blocker(manifest, index, row, &opts);
-            assert!(plan.is_none());
-            assert!(matches!(
-                blocker.as_ref(),
-                Some(super::Blocker::PlanOnly { bytes, .. }) if *bytes == row.numbers.footprint
-            ));
-            assert_eq!(
-                blocker.as_ref().map(super::Blocker::short),
-                Some("NOT RUN: plan only (tier 2)")
-            );
-
             with_exec(|exec| {
-                let selection = super::Selection::new(manifest, &opts, exec, false);
-                let selected = &selection.calls[0];
-                assert!(selected.plan.is_none());
-                assert!(selected.solution.is_none());
+                let selected = &super::Selection::new(manifest, &opts, exec, false).calls[0];
                 assert!(matches!(
                     selected.blocker,
                     Some(super::Blocker::PlanOnly { .. })
                 ));
+                if control.is_none() {
+                    assert!(selected.plan.is_none());
+                    assert!(selected.solution.is_none());
+                } else {
+                    assert_eq!(selected.plan, selected.reference_plan);
+                    assert!(selected
+                        .evidence(&opts)
+                        .contains("away_from_reference_extents=no"));
+                    assert_eq!(selected.solution.is_some(), control == Some("scale=1"));
+                }
             });
         }
+    }
+}
+
+#[test]
+fn explicit_plan_only_work_is_an_abstract_equation_diagnostic() {
+    let manifest = SeedManifest::corpus();
+    for family in ["pbc_rccsd_corpus/t2.vvvv", "pbc_rccsd_corpus/wvvvv.t1"] {
+        let opts = control_options("work=1", family, "2");
+        with_exec(|exec| {
+            let selection = super::Selection::new(manifest, &opts, exec, false);
+            let selected = &selection.calls[0];
+            assert!(selected.blocker.is_none(), "{:?}", selected.blocker);
+            let reference = selected
+                .reference_plan
+                .as_ref()
+                .expect("abstract reference");
+            let plan = selected.plan.as_ref().expect("abstract unit plan");
+            assert_ne!(plan.labels, reference.labels);
+            assert!(plan.labels.iter().all(|&(_, extent)| extent == 1));
+            assert_eq!(plan.numbers.macs, 1);
+            let evidence = selected.evidence(&opts);
+            for fact in [
+                "diagnostic_basis=abstract_equation_not_route_slice",
+                "away_from_reference_extents=yes",
+                "value_source=seeded",
+                "mac=1",
+            ] {
+                assert!(evidence.contains(fact), "{family}: {fact}: {evidence}");
+            }
+        });
+        let status = with_exec(|exec| super::run(&opts, manifest, exec));
+        assert_eq!(status, ExitCode::SUCCESS, "{family}");
     }
 }
 
@@ -1111,13 +1132,16 @@ fn only_a_new_explicit_control_realizes_an_ordinary_tier_two_row() {
         assert!(selected.id().contains("@l2=work:1"));
         let evidence = selected.evidence(&opts);
         for fact in [
-            "l2_evidence=1",
+            "l2_evidence=2",
+            "diagnostic_basis=whole_tensor",
+            "execution_status=ok",
             "control=work",
             "target=1",
             "reference_tier=2",
             "reference_blocker=NOT RUN: tier 2",
             "cap_policy=realized",
-            "away_from_reference_extents=unverified",
+            "cap_basis=operand_footprint_ABC",
+            "away_from_reference_extents=yes",
             "realized_extents=",
             "footprint=",
             "peak=",
@@ -1147,6 +1171,25 @@ fn only_a_new_explicit_control_realizes_an_ordinary_tier_two_row() {
             "the registry retains its reference shape"
         );
     });
+}
+
+#[test]
+fn plan_only_scale_accepts_an_integer_nk_without_a_mesh_factor_rule() {
+    let manifest = SeedManifest::corpus();
+    let opts = control_options("scale=0.2", "pbc_rccsd_corpus/t2.vvvv", "2");
+    with_exec(|exec| {
+        let selected = &super::Selection::new(manifest, &opts, exec, false).calls[0];
+        assert!(selected.blocker.is_none(), "{:?}", selected.blocker);
+        let labels = &selected.plan.as_ref().unwrap().labels;
+        for label in ['r', 's', 't'] {
+            assert_eq!(
+                labels.iter().find(|&&(seen, _)| seen == label),
+                Some(&(label, 5))
+            );
+        }
+    });
+    let status = with_exec(|exec| super::run(&opts, manifest, exec));
+    assert_eq!(status, ExitCode::SUCCESS);
 }
 
 #[test]
@@ -1181,7 +1224,17 @@ fn legacy_l2_and_plan_only_keep_their_reference_tier_two_blockers() {
         );
     });
 
-    let plan_only = control_options("work=1", "pbc_rccsd_corpus/t2.vvvv", "2");
+    let plan_only = crate::l1::standard_options(
+        &[
+            "--l2".to_string(),
+            "0.5".to_string(),
+            "--family".to_string(),
+            "pbc_rccsd_corpus/t2.vvvv".to_string(),
+            "--tiers".to_string(),
+            "2".to_string(),
+        ],
+        1,
+    );
     with_exec(|exec| {
         let selection = super::Selection::new(manifest, &plan_only, exec, false);
         let selected = selection
@@ -1195,28 +1248,29 @@ fn legacy_l2_and_plan_only_keep_their_reference_tier_two_blockers() {
             selected.blocker,
             Some(super::Blocker::PlanOnly { .. })
         ));
+        let evidence = selected.evidence(&plan_only);
+        assert!(evidence.contains("diagnostic_basis=reference_declaration"));
+        assert!(evidence.contains("away_from_reference_extents=unavailable"));
     });
 }
 
 #[test]
-fn a_tier_two_control_never_runs_the_reference_shape_and_checks_realized_cap() {
+fn tier_two_reference_scale_is_refused_and_realized_cap_is_checked() {
     let manifest = SeedManifest::corpus();
     let family = "cd_x2camf_ccsd_t_corpus/T.energy.w_v";
-    for control in ["scale=1", "layout=reverse"] {
-        let opts = control_options(control, family, "1024");
-        with_exec(|exec| {
-            let selection = super::Selection::new(manifest, &opts, exec, false);
-            let selected = selection
-                .calls
-                .iter()
-                .find(|call| call.row.name() == family)
-                .unwrap();
-            assert!(
-                selected.blocker.is_some(),
-                "{control} must not run reference tier 2"
-            );
-        });
-    }
+    let reference_scale = control_options("scale=1", family, "1024");
+    with_exec(|exec| {
+        let selection = super::Selection::new(manifest, &reference_scale, exec, false);
+        let selected = selection
+            .calls
+            .iter()
+            .find(|call| call.row.name() == family)
+            .unwrap();
+        assert!(
+            selected.blocker.is_some(),
+            "scale=1 must not run reference tier 2"
+        );
+    });
     let capped = control_options("work=1", family, "1e-12");
     with_exec(|exec| {
         let selection = super::Selection::new(manifest, &capped, exec, false);
@@ -1236,6 +1290,30 @@ fn a_tier_two_control_never_runs_the_reference_shape_and_checks_realized_cap() {
 }
 
 #[test]
+fn explicit_tier_two_reference_layout_uses_the_realized_cap() {
+    let manifest = SeedManifest::corpus();
+    let family = "cd_x2camf_ccsd_t_corpus/T.energy.w_v";
+    let admitted = control_options("layout=reverse", family, "200000");
+    with_exec(|exec| {
+        let selected = &super::Selection::new(manifest, &admitted, exec, false).calls[0];
+        assert!(selected.blocker.is_none(), "{:?}", selected.blocker);
+        assert_eq!(selected.plan, selected.reference_plan);
+        assert!(selected
+            .evidence(&admitted)
+            .contains("away_from_reference_extents=no"));
+    });
+    let capped = control_options("layout=reverse", family, "2");
+    with_exec(|exec| {
+        let selected = &super::Selection::new(manifest, &capped, exec, false).calls[0];
+        assert!(matches!(
+            selected.blocker.as_ref(),
+            Some(super::Blocker::AboveCap { bytes, .. })
+                if *bytes == selected.reference_plan.as_ref().unwrap().numbers.footprint
+        ));
+    });
+}
+
+#[test]
 fn an_unsolvable_or_unclassified_control_is_a_named_blocker() {
     let manifest = SeedManifest::corpus();
     let family = "cd_x2camf_ccsd_t_corpus/T.energy.w_v";
@@ -1249,7 +1327,7 @@ fn an_unsolvable_or_unclassified_control_is_a_named_blocker() {
             .unwrap();
         assert!(matches!(
             selected.blocker.as_ref(),
-            Some(super::Blocker::Control(_))
+            Some(super::Blocker::Control { .. })
         ));
         assert!(selected.plan.is_none());
         assert!(selected.evidence(&opts).contains("reference_tier=2"));
@@ -1283,7 +1361,6 @@ fn dtype_condition_promotes_only_an_exactly_real_row() {
         let selected = &selection.calls[0];
         assert!(selected.blocker.is_none());
         assert_eq!(selected.dtype, Some("c64"));
-        assert_eq!(selected.source, Source::Seeded);
         assert_eq!(selected.plan, selected.reference_plan);
         let evidence = selected.evidence(&promoted);
         assert!(evidence.contains("control=dtype"));
@@ -1310,7 +1387,7 @@ fn dtype_condition_promotes_only_an_exactly_real_row() {
             let selected = &selection.calls[0];
             assert!(matches!(
                 selected.blocker.as_ref(),
-                Some(super::Blocker::Control(_))
+                Some(super::Blocker::Control { .. })
             ));
             assert_eq!(selected.dtype, Some("c64"), "keep the intrinsic dtype");
             let evidence = selected.evidence(&opts);
@@ -1369,6 +1446,128 @@ fn an_explicit_tier_two_work_diagnostic_verifies_at_unit_extents() {
     let opts = control_options("work=1", "cd_x2camf_ccsd_t_corpus/T.energy.w_v", "2");
     let status = with_exec(|exec| super::run(&opts, manifest, exec));
     assert_eq!(status, ExitCode::SUCCESS);
+}
+
+#[test]
+fn a_diagnostic_with_no_executable_dtype_is_incomplete() {
+    let manifest = SeedManifest::corpus();
+    let opts = crate::l1::standard_options(
+        &[
+            "--control".to_string(),
+            "layout=base".to_string(),
+            "--family".to_string(),
+            "complex_ri_ghf_gks_corpus/coulomb.metric".to_string(),
+            "--dtype".to_string(),
+            "c64".to_string(),
+        ],
+        1,
+    );
+    let status = with_exec(|exec| super::run(&opts, manifest, exec));
+    assert_eq!(status, ExitCode::from(crate::l1::INCOMPLETE));
+}
+
+#[test]
+fn abstract_plan_only_diagnostics_still_check_the_realized_cap() {
+    let manifest = SeedManifest::corpus();
+    let opts = control_options("work=1", "pbc_rccsd_corpus/t2.vvvv", "1e-12");
+    with_exec(|exec| {
+        let selected = &super::Selection::new(manifest, &opts, exec, false).calls[0];
+        let footprint = selected.storage_numbers().unwrap().unwrap().footprint;
+        assert!(matches!(
+            selected.blocker.as_ref(),
+            Some(super::Blocker::AboveCap { bytes, .. }) if *bytes == footprint
+        ));
+        let evidence = selected.evidence(&opts);
+        assert!(
+            evidence.contains("execution_status=above_cap"),
+            "{evidence}"
+        );
+        assert!(evidence.contains("cap_basis=operand_footprint_ABC"));
+        assert!(!evidence.contains("verdict="));
+    });
+}
+
+#[test]
+fn realized_rule_2a_reference_layout_remains_not_applicable() {
+    let manifest = SeedManifest::corpus();
+    let opts = control_options("layout=reverse", "pbc_rccsd_corpus/t2.wvoov_exchange", "2");
+    with_exec(|exec| {
+        let selected = &super::Selection::new(manifest, &opts, exec, false).calls[0];
+        assert!(matches!(
+            selected.blocker.as_ref(),
+            Some(super::Blocker::Control {
+                status: super::ExecutionStatus::NotApplicable,
+                reason,
+            }) if reason.contains("realized Rule 2A")
+        ));
+        assert!(selected.solution.is_none());
+    });
+}
+
+#[test]
+fn footprint_guard_uses_the_selected_dtype_width() {
+    let manifest = SeedManifest::corpus();
+    let family = "complex_ri_ghf_gks_corpus/coulomb.metric";
+    let mut footprints = Vec::new();
+    for dtype in ["f64", "c64"] {
+        let opts = crate::l1::standard_options(
+            &[
+                "--control".to_string(),
+                format!("dtype={dtype}"),
+                "--base".to_string(),
+                "work=1000".to_string(),
+                "--family".to_string(),
+                family.to_string(),
+                "--max-gib".to_string(),
+                "1e-12".to_string(),
+            ],
+            1,
+        );
+        with_exec(|exec| {
+            let selected = &super::Selection::new(manifest, &opts, exec, false).calls[0];
+            let footprint = selected.storage_numbers().unwrap().unwrap().footprint;
+            assert!(matches!(
+                selected.blocker.as_ref(),
+                Some(super::Blocker::AboveCap { bytes, .. }) if *bytes == footprint
+            ));
+            assert!(selected
+                .evidence(&opts)
+                .contains("cap_basis=operand_footprint_ABC"));
+            footprints.push(footprint);
+        });
+    }
+    assert_eq!(footprints[1], 2 * footprints[0]);
+}
+
+#[test]
+fn default_reference_representatives_keep_their_l1_selection_contract() {
+    let manifest = SeedManifest::corpus();
+    let opts = crate::l1::standard_options(&[], 1);
+    with_exec(|exec| {
+        let selection = super::Selection::new(manifest, &opts, exec, false);
+        for (family, dtype) in [
+            ("pbc_r_ri_gdf_hf_corpus/coulomb.matrix", "c64"),
+            ("complex_ri_ghf_gks_corpus/coulomb.metric", "f64"),
+            ("pbc_rccsd_corpus/energy.w", "c64"),
+        ] {
+            let selected = selection
+                .calls
+                .iter()
+                .find(|call| call.row.name() == family)
+                .unwrap();
+            assert_eq!(selected.id(), family);
+            assert_eq!(selected.dtype, Some(dtype));
+            assert_eq!(selected.plan, selected.reference_plan);
+            assert!(selected.blocker.is_none());
+            assert!(selected.evidence(&opts).is_empty());
+            assert_eq!(
+                selected.layout,
+                Some(crate::l1::control::base_order(&call::row_case(
+                    selected.row
+                )))
+            );
+        }
+    });
 }
 
 #[test]
@@ -1464,10 +1663,11 @@ fn successful_and_failed_diagnostic_census_cells_both_carry_evidence() {
             &["plan".to_string()],
             &[],
             Some(&route),
+            None,
         );
         let (status, note) = selection.census.note_of(&id, "c64", "plan").unwrap();
         assert_eq!(status, "ok");
-        assert!(note.contains("l2_evidence=1"), "{note}");
+        assert!(note.contains("l2_evidence=2"), "{note}");
         assert!(note.contains("reference_tier=2"), "{note}");
         assert!(note.contains("realized_extents="), "{note}");
 
@@ -1478,10 +1678,12 @@ fn successful_and_failed_diagnostic_census_cells_both_carry_evidence() {
             &[],
             &[("plan".to_string(), "synthetic engine failure".to_string())],
             None,
+            None,
         );
         let (status, note) = selection.census.note_of(&id, "c64", "plan").unwrap();
         assert_eq!(status, "skipped");
-        assert!(note.contains("l2_evidence=1"), "{note}");
+        assert!(note.contains("l2_evidence=2"), "{note}");
+        assert!(note.contains("execution_status=failed"), "{note}");
         assert!(note.contains("reason=synthetic engine failure"), "{note}");
     });
 }
@@ -1573,6 +1775,11 @@ fn unresolved_layouts_have_distinct_ids_and_no_false_layout_evidence() {
     );
     for evidence in [grouped_evidence, canonical_evidence] {
         assert!(evidence.contains("layout=not_applicable"), "{evidence}");
+        assert!(
+            evidence.contains("execution_status=not_applicable"),
+            "{evidence}"
+        );
+        assert!(!evidence.contains("verdict="), "{evidence}");
         assert!(!evidence.contains("layout=A="), "{evidence}");
         assert!(
             evidence.contains("realized_extents=unavailable"),
@@ -1593,6 +1800,81 @@ fn unresolved_layouts_have_distinct_ids_and_no_false_layout_evidence() {
         Some("scale=0.25"),
     );
     assert_ne!(x_id, y_id, "distinct invalid declarations remain distinct");
+}
+
+#[test]
+fn duplicate_layout_cells_remain_declared_with_an_explicit_relation() {
+    for family in [
+        "pbc_r_ri_bse_corpus/screened.left",
+        "complex_ri_ghf_gks_corpus/coulomb.metric",
+    ] {
+        let (base_id, _) = selected_cell(family, "layout=base", None);
+        let (duplicate_id, evidence) = selected_cell(family, "layout=grouped:7", None);
+        assert_ne!(base_id, duplicate_id);
+        assert!(
+            evidence.contains("layout_relation=same_as_base"),
+            "{evidence}"
+        );
+        assert!(evidence.contains("execution_status=ok"), "{evidence}");
+        assert!(!evidence.contains("verdict="), "{evidence}");
+    }
+}
+
+#[test]
+fn value_source_and_extent_departure_are_independent_facts() {
+    let family = "pbc_r_ri_gdf_hf_corpus/coulomb.matrix";
+    for (control, base, away) in [
+        ("work=15259104", None, "no"),
+        ("layout=reverse", None, "no"),
+        ("layout=reverse", Some("work=1000"), "yes"),
+    ] {
+        let (_, evidence) = selected_cell(family, control, base);
+        assert!(evidence.contains("value_source=seeded"), "{evidence}");
+        assert!(
+            evidence.contains(&format!("away_from_reference_extents={away}")),
+            "{control} {base:?}: {evidence}"
+        );
+        assert!(!evidence.contains("seeded at other extents"), "{evidence}");
+        assert!(!evidence.contains("verdict="), "{evidence}");
+    }
+}
+
+#[test]
+fn blocked_diagnostics_have_an_execution_status_and_no_verdict() {
+    for (family, control, status) in [
+        (
+            "cd_x2camf_ccsd_t_corpus/T.energy.w_v",
+            "work=1",
+            "above_cap",
+        ),
+        (
+            "pbc_r_ri_gw_corpus/sigma.contract",
+            "layout=canonical",
+            "not_applicable",
+        ),
+        (
+            "pbc_r_ri_gdf_hf_corpus/coulomb.matrix",
+            "work=0",
+            "unsolvable",
+        ),
+    ] {
+        let mut opts = control_options(control, family, "2");
+        if status == "above_cap" {
+            opts.max_gib = 1e-12;
+        } else {
+            opts.tiers = vec![1];
+        }
+        with_exec(|exec| {
+            let selected =
+                &super::Selection::new(SeedManifest::corpus(), &opts, exec, false).calls[0];
+            let evidence = selected.evidence(&opts);
+            assert!(
+                evidence.contains(&format!("execution_status={status}")),
+                "{evidence}"
+            );
+            assert!(!evidence.contains("verdict="), "{evidence}");
+        });
+    }
 }
 
 #[test]
@@ -1686,7 +1968,7 @@ fn legacy_realized_rows_are_incomplete_with_matching_or_filtered_dtype() {
             let selected = &selection.calls[0];
             assert!(matches!(
                 selected.blocker.as_ref(),
-                Some(super::Blocker::Control(reason)) if reason.contains("realized Rule 2A")
+                Some(super::Blocker::Control { reason, .. }) if reason.contains("realized Rule 2A")
             ));
             assert!(selected.solution.is_none());
             assert_eq!(selected.plan.as_ref().unwrap().labels, reference.labels);
