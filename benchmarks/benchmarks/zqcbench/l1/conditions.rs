@@ -5,7 +5,7 @@
 //! expanding the default campaign.
 
 use tcontract_bench::seed::manifest::SeedManifest;
-use tcontract_bench::seed::solver::{self, ExtentTarget, NauxPolicy};
+use tcontract_bench::seed::solver::{self, ExtentTarget};
 
 use super::call;
 use super::control::{ControlKind, LayoutRequest, ZQC_POLICY};
@@ -41,10 +41,7 @@ impl TargetPoint {
         match self {
             TargetPoint::Work(target) => ExtentTarget::Work(target),
             TargetPoint::Footprint(target) => ExtentTarget::Footprint(target),
-            TargetPoint::Aspect(ratio) => ExtentTarget::Aspect {
-                ratio,
-                naux: NauxPolicy::Fixed,
-            },
+            TargetPoint::Aspect(ratio) => ExtentTarget::Aspect { ratio },
         }
     }
 
@@ -94,7 +91,6 @@ pub struct Condition {
     pub control: ControlKind,
     pub applicability: Applicability,
     pub targets: &'static [TargetPoint],
-    pub aspect_naux: Option<NauxPolicy>,
     pub layout_orders: &'static [LayoutPoint],
     pub dtype: DTypeApplicability,
     pub threads: &'static [usize],
@@ -131,7 +127,6 @@ pub const CONDITIONS: &[Condition] = &[
         control: ControlKind::Work,
         applicability: Applicability::Ordinary,
         targets: WORK_TARGETS,
-        aspect_naux: None,
         layout_orders: &[],
         dtype: DTypeApplicability::Intrinsic,
         threads: THREAD_LADDER,
@@ -142,7 +137,6 @@ pub const CONDITIONS: &[Condition] = &[
         control: ControlKind::Footprint,
         applicability: Applicability::Ordinary,
         targets: FOOTPRINT_TARGETS,
-        aspect_naux: None,
         layout_orders: &[],
         dtype: DTypeApplicability::Intrinsic,
         threads: THREAD_LADDER,
@@ -153,7 +147,6 @@ pub const CONDITIONS: &[Condition] = &[
         control: ControlKind::Aspect,
         applicability: Applicability::AspectRoles,
         targets: ASPECT_TARGETS,
-        aspect_naux: Some(NauxPolicy::Fixed),
         layout_orders: &[],
         dtype: DTypeApplicability::Intrinsic,
         threads: THREAD_LADDER,
@@ -164,7 +157,6 @@ pub const CONDITIONS: &[Condition] = &[
         control: ControlKind::Layout,
         applicability: Applicability::Ordinary,
         targets: &[],
-        aspect_naux: None,
         layout_orders: GENERAL_LAYOUTS,
         dtype: DTypeApplicability::Intrinsic,
         threads: THREAD_LADDER,
@@ -175,7 +167,6 @@ pub const CONDITIONS: &[Condition] = &[
         control: ControlKind::Layout,
         applicability: Applicability::Ordinary,
         targets: &[],
-        aspect_naux: None,
         layout_orders: ALIAS_LAYOUT,
         dtype: DTypeApplicability::Intrinsic,
         threads: THREAD_LADDER,
@@ -186,7 +177,6 @@ pub const CONDITIONS: &[Condition] = &[
         control: ControlKind::DType,
         applicability: Applicability::ExactlyReal,
         targets: &[],
-        aspect_naux: None,
         layout_orders: &[],
         dtype: DTypeApplicability::ExactlyRealPair,
         threads: THREAD_LADDER,

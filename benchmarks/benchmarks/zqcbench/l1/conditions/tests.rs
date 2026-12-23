@@ -1,7 +1,6 @@
 use super::{validate, Applicability, DTypeApplicability, CONDITIONS, CONDITION_SCHEMA};
 use crate::l1::control::ControlKind;
 use tcontract_bench::seed::manifest::SeedManifest;
-use tcontract_bench::seed::solver::NauxPolicy;
 
 #[test]
 fn the_candidate_table_is_small_versioned_and_mechanically_applicable() {
@@ -41,7 +40,6 @@ fn scientific_policies_are_explicit_not_inferred() {
         .find(|condition| condition.control == ControlKind::Aspect)
         .unwrap();
     assert_eq!(aspect.applicability, Applicability::AspectRoles);
-    assert_eq!(aspect.aspect_naux, Some(NauxPolicy::Fixed));
     let dtype = CONDITIONS
         .iter()
         .find(|condition| condition.control == ControlKind::DType)

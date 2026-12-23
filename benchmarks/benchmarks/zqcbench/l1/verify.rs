@@ -564,8 +564,8 @@ impl<'a> Selected<'a> {
                 "target_difference={}",
                 solution.difference_evidence()
             ));
-            if let ExtentTarget::Aspect { naux, .. } = solution.target {
-                fields.push(format!("naux_policy={}", naux.name()));
+            if let ExtentTarget::Aspect { .. } = solution.target {
+                fields.push("naux_policy=fixed".to_string());
             }
         } else {
             fields.push("requested_extents=reference".to_string());

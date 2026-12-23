@@ -5,7 +5,7 @@
 //! and translates explicit per-operand orders; it has no second layout taxonomy.
 
 use tcontract_bench::seed::generator::DType;
-use tcontract_bench::seed::solver::{DomainPolicy, ExtentTarget, NauxPolicy};
+use tcontract_bench::seed::solver::{DomainPolicy, ExtentTarget};
 
 use crate::corpus::Case;
 use crate::layout::{self, LayoutOrder, Permute};
@@ -306,10 +306,7 @@ impl Control {
             }
             "aspect" | "ov" => {
                 control.kind = ControlKind::Aspect;
-                control.extent = Some(ExtentTarget::Aspect {
-                    ratio: number()?,
-                    naux: NauxPolicy::Fixed,
-                });
+                control.extent = Some(ExtentTarget::Aspect { ratio: number()? });
             }
             "layout" => {
                 control.kind = ControlKind::Layout;
