@@ -651,6 +651,13 @@ impl<'a> Selection<'a> {
         }
         let shapes: Vec<(Option<SitePlan>, Option<Blocker>)> = if registry {
             (0..manifest.rows.len())
+        fields.push(format!(
+            "layout_relation={}",
+            self.layout.as_ref().map_or_else(
+                || "unavailable".to_string(),
+                |order| control.layout.relation(order, &call::row_case(self.row)),
+            )
+        ));
                 .map(|index| plan_and_blocker(manifest, index, &manifest.rows[index], opts))
                 .collect()
         } else {
