@@ -1,4 +1,4 @@
-use super::{solve, Difference, DomainPolicy, ExtentTarget, NauxPolicy, SolveError};
+use super::{solve, solve_legacy_scale, Difference, DomainPolicy, ExtentTarget, SolveError};
 use crate::seed::manifest::{Equation, Numbers, PlannedOperand, Role, SitePlan, View};
 
 const POLICY: DomainPolicy = DomainPolicy {
@@ -65,31 +65,71 @@ fn dense_domains() -> Vec<(char, &'static str)> {
 }
 
 #[test]
-fn legacy_scale_is_a_label_preserving_plan_transform() {
-    let mut plan = dense_plan();
-    plan.operands[1] = operand("a", Some(View::Conj), &[8, 3]);
-    let solved = solve(
-        &plan,
-        &dense_domains(),
-        &POLICY,
-        16,
-        ExtentTarget::Scale(0.5),
-    )
-    .expect("legacy scale");
-    assert_eq!(solved.plan.labels, [('i', 1), ('a', 4), ('P', 2)]);
+fn legacy_scale_scales_fixed_components_and_preserves_plan() {
+    let mut plan = plan_of(
+        "ix,xi->",
+        &[('i', 2), ('x', 3)],
+        [
+            operand("a", None, &[2, 3]),
+            operand("b", None, &[3, 2]),
+            None,
+        ],
+    );
+    plan.operands[1] = operand("b", Some(View::Conj), &[3, 2]);
+    let solved = solve_legacy_scale(&plan, 16, 0.5).expect("legacy scale");
+    assert_eq!(solved.plan.labels, [('i', 1), ('x', 2)]);
     assert_eq!(solved.plan.operands[0].as_ref().unwrap().extents, [1, 2]);
-    assert_eq!(solved.plan.operands[1].as_ref().unwrap().extents, [4, 2]);
-    assert_eq!(solved.plan.operands[1].as_ref().unwrap().tensor, "a");
+    assert_eq!(solved.plan.operands[1].as_ref().unwrap().extents, [2, 1]);
+    assert_eq!(solved.plan.operands[1].as_ref().unwrap().tensor, "b");
     assert_eq!(
         solved.plan.operands[1].as_ref().unwrap().view,
         Some(View::Conj)
     );
     assert_eq!(solved.plan.equation, plan.equation);
-    assert_eq!(
-        solved.requested_extents,
-        [('i', 1.0), ('a', 4.0), ('P', 1.5)]
-    );
+    assert_eq!(solved.requested_extents, [('i', 1.0), ('x', 1.5)]);
     assert!(matches!(solved.difference, Difference::Scale));
+}
+
+#[test]
+fn new_scale_respects_the_domain_policy() {
+    let plan = plan_of(
+        "ix,xi->",
+        &[('i', 2), ('x', 3)],
+        [
+            operand("a", None, &[2, 3]),
+            operand("b", None, &[3, 2]),
+            None,
+        ],
+    );
+    let solved = solve(
+        &plan,
+        &domains(&[('i', "o"), ('x', "component")]),
+        &POLICY,
+        16,
+        ExtentTarget::Scale(0.5),
+    )
+    .expect("policy-aware scale");
+    assert_eq!(solved.plan.labels, [('i', 1), ('x', 3)]);
+}
+
+#[test]
+fn new_scale_rejects_an_unknown_domain() {
+    let error = solve(
+        &dense_plan(),
+        &domains(&[('i', "o"), ('a', "unclassified"), ('P', "naux")]),
+        &POLICY,
+        16,
+        ExtentTarget::Scale(0.5),
+    )
+    .expect_err("scale must not guess an unclassified domain");
+    assert!(matches!(
+        error,
+        SolveError::UnknownDomain {
+            label: 'a',
+            domain: "unclassified",
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -183,10 +223,7 @@ fn aspect_hits_equal_work_and_keeps_naux_fixed() {
         &dense_domains(),
         &POLICY,
         16,
-        ExtentTarget::Aspect {
-            ratio: 1.0,
-            naux: NauxPolicy::Fixed,
-        },
+        ExtentTarget::Aspect { ratio: 1.0 },
     )
     .expect("aspect");
     assert_eq!(solved.plan.labels, [('i', 4), ('a', 4), ('P', 3)]);
@@ -212,10 +249,7 @@ fn aspect_requires_explicit_occupied_and_virtual_roles() {
         &domains(&[('P', "naux"), ('Q', "naux")]),
         &POLICY,
         16,
-        ExtentTarget::Aspect {
-            ratio: 2.0,
-            naux: NauxPolicy::Fixed,
-        },
+        ExtentTarget::Aspect { ratio: 2.0 },
     )
     .expect_err("no occupied or virtual role");
     assert!(matches!(error, SolveError::MissingRole { .. }));

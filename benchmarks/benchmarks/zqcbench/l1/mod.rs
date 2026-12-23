@@ -18,11 +18,11 @@
 //!   memory.
 //!
 //! Tier 1 is the routine default. An ordinary tier-2 reference shape runs at
-//! reference extents only under explicit `--tiers 2` without a control, and only
-//! where `--max-gib` permits its reference footprint. Existing L2 controls keep
-//! their smaller diagnostics and reference tier/cap rules, and plan-only rows
-//! never run. A row whose tensors do not fit its equation at the reference extents
-//! is listed with that reason and not generated with any extents.
+//! reference extents under explicit `--tiers 2`, including a layout or applicable
+//! dtype diagnostic, where the operand footprint guard permits it. A plan-only
+//! reference row never runs; an explicit non-legacy extent diagnostic may instead
+//! exercise its abstract manifest equation at transformed extents. A row whose
+//! tensors do not fit its equation is listed with that reason and not generated.
 
 pub mod call;
 #[cfg(test)]
@@ -43,20 +43,23 @@ use tcontract_exec::Exec;
 use crate::{die, Options, Statistic, ENGINE_ORDER};
 use control::Control;
 
-/// A check failed, or something selected was not run.
+/// A correctness check or engine execution failed.
 pub const FAILED: u8 = 1;
-/// A required input was not given, so the acceptance is incomplete.
+/// A selected diagnostic was refused or no selected diagnostic executed.
 pub const INCOMPLETE: u8 = 3;
 
 /// The options of the standard and experimental ZQCBench commands.
 pub struct SeedOptions {
     /// What the engines are asked: repetitions, priming, statistic, engines.
     pub bench: Options,
-    /// The rows `--rows` names, exactly; empty for the command's own set.
+    /// Manifest rows for experimental `seed-*`; standard commands select all rows
+    /// in their tiers and read engines from `bench.engines` instead.
     pub rows: Vec<String>,
     /// The tiers a row may run at (`--tiers`, 1 by default).
     pub tiers: Vec<u8>,
-    /// A call whose A+B+C is above `--max-gib` is listed and not run.
+    /// Operand footprint guard: logical A+B+C. Non-control/legacy reference caps
+    /// use canonical c64 numbers; new controls use the selected storage width.
+    /// It limits neither planner scratch nor peak process RSS.
     pub max_gib: f64,
     /// `--base-seed`: the manifest's default when `None`.
     pub base_seed: Option<u64>,
@@ -156,6 +159,8 @@ impl SeedOptions {
                     i += 1;
                 }
                 "--size" => die("the seed corpus's extents come from its manifest, not --size"),
+                // campaign-toolkit record_run.py passes engines as --rows.
+                // Keep that alias; new L2 callers and documentation use --engines.
                 "--rows" if standard => {
                     o.bench.engines = split_list(&next(i));
                     i += 1;
@@ -399,6 +404,15 @@ pub(crate) fn argument_error(cmd: &str, args: &[String], threads: usize) -> Opti
         return None;
     }
     let opts = SeedOptions::parse_mode(args, threads, true);
+    if (args.iter().any(|arg| arg == "--family") && opts.bench.families.is_empty())
+        || opts
+            .bench
+            .case_filter
+            .as_deref()
+            .is_some_and(|case| case.trim().is_empty())
+    {
+        return Some("zqcbench: an explicit --family/--case must not be empty".to_string());
+    }
     let manifest = SeedManifest::corpus();
     let unmatched: Vec<String> = opts
         .bench
@@ -418,6 +432,24 @@ pub(crate) fn argument_error(cmd: &str, args: &[String], threads: usize) -> Opti
             unmatched.join(", ")
         ));
     }
+    let wrong_tier: Vec<String> = opts
+        .bench
+        .families
+        .iter()
+        .filter(|family| {
+            manifest
+                .rows
+                .iter()
+                .any(|row| row.name() == family.as_str() && !opts.tiers.contains(&row.tier))
+        })
+        .cloned()
+        .collect();
+    if !wrong_tier.is_empty() {
+        return Some(format!(
+            "zqcbench: --family rows are outside the selected tiers: {}",
+            wrong_tier.join(", ")
+        ));
+    }
     if cmd == "run" && opts.bench.reps == 0 {
         return Some(
             "zqcbench: --reps 0 leaves nothing to time and skips priming for every arm; \
@@ -430,14 +462,11 @@ pub(crate) fn argument_error(cmd: &str, args: &[String], threads: usize) -> Opti
         .rows
         .iter()
         .filter(|row| {
-            ((cmd == "verify" && row.tier == 2 && opts.control.is_none())
-                || opts.tiers.contains(&row.tier))
-                && opts.bench.case_selected(row.name(), row.name())
+            opts.tiers.contains(&row.tier) && opts.bench.case_selected(row.name(), row.name())
         })
         .count();
     (asked && selected == 0).then(|| {
-        "zqcbench: --family/--case selects no declared case; name a case this corpus declares"
-            .to_string()
+        "zqcbench: --family/--case selects no declared case in the selected tiers".to_string()
     })
 }
 
@@ -501,9 +530,12 @@ pub fn usage() -> String {
          \n\
          options:\n\
          \x20 --family <list>     standard commands: manifest rows `corpus/case`\n\
-         \x20 --rows <list>       engines for run/verify; manifest rows for seed-* commands\n\
-         \x20 --tiers <list>      run/verify: 1 (default), 2 or 1,2; explicit 2 without control runs tier 2 under --max-gib\n\
-         \x20 --max-gib <n>       do not run a call above this A+B+C (standard 48, seed-* 2)\n\
+         \x20 --engines <list>    engines for run/verify: plan,tblis, subject to features\n\
+         \x20 --rows <list>       compatibility alias of --engines for run/verify;\n\
+         \x20                       manifest rows for seed-* commands\n\
+         \x20 --tiers <list>      run/verify: 1 (default), 2 or 1,2; explicit 2 admits tier 2\n\
+         \x20 --max-gib <n>       A+B+C operand guard: reference c64 / realized dtype\n\
+         \x20                       (standard 48, seed-gen 2); not scratch or peak RSS\n\
          \x20 --base-seed <n>     the manifest's default when omitted\n\
          \x20 --call <name=k,...> the k-points of a realized call's metadata;\n\
          \x20                       a name not given is the Gamma point (default)\n\
@@ -516,16 +548,14 @@ pub fn usage() -> String {
          \x20 --layout <list>     (seed-gen) the axes slowest first in memory\n\
          \x20 --dtype c64|f64     (seed-gen) storage type (default c64)\n\
          \x20 --threads <n>       host/provider thread budget (default 1)\n\
-         \x20 --engines <list>    plan,tblis, subject to build features\n\
          \x20 --rotate-rows <k>   rotate the engine execution order (default 0)\n\
          \x20 --reps <n>          timed repetitions per measurement (default 5)\n\
          \x20 --prime-ms <n>      untimed time-based priming per arm (default 1500)\n\
          \x20 --statistic <s>     best|median of the timed samples (default best)\n\
          \x20 --csv <path>        write machine-readable results\n\
          \n\
-         exit status: 0 as asked; 1 a check failed; 2 a bad option; {} a selected call \
-         was not run (a row without a plan, above --max-gib, or a tier-2 reference \
-         row not explicitly selected without a control)",
+         exit status: 0 as asked; 1 a check failed; 2 a bad option or empty selection; \
+         {} a selected diagnostic was refused or no diagnostic executed",
         INCOMPLETE
     )
 }
@@ -643,10 +673,9 @@ mod tests {
         assert!(report.contains("0x7"), "{report}");
     }
 
-    /// `verify` accepts a declared tier-2 family under tiers 1 for registry
-    /// reporting, while `run` still refuses an empty tier-1 selection.
+    /// Both standard commands refuse a selection empty under the requested tiers.
     #[test]
-    fn verify_accepts_tier_two_families_under_default_tiers_while_run_refuses_them() {
+    fn standard_commands_refuse_tier_mismatched_empty_selections() {
         let args = |tiers: &str| -> Vec<String> {
             [
                 "--family".to_string(),
@@ -660,12 +689,11 @@ mod tests {
             "--family".to_string(),
             "pbc_rccsd_corpus/t2.wvoov_exchange".to_string(),
         ];
-        assert_eq!(
-            argument_error("verify", &args("1"), 1),
-            None,
-            "verify --tiers 1 keeps a declared tier-2 family for the registry"
+        assert!(
+            argument_error("verify", &args("1"), 1).is_some(),
+            "verify --tiers 1 refuses an empty tier-2-only selection"
         );
-        assert_eq!(argument_error("verify", &default_tiers, 1), None);
+        assert!(argument_error("verify", &default_tiers, 1).is_some());
         assert_eq!(argument_error("verify", &args("2"), 1), None);
         assert_eq!(argument_error("verify", &args("1,2"), 1), None);
         assert!(
@@ -722,5 +750,23 @@ mod tests {
             None,
             "verify --tiers 2 accepts a controlled tier-2 family"
         );
+    }
+
+    #[test]
+    fn explicit_families_cannot_silently_lose_tier_mismatched_rows() {
+        let mixed = [
+            "--family".to_string(),
+            "pbc_r_ri_gdf_hf_corpus/coulomb.matrix,pbc_rccsd_corpus/t2.wvoov_exchange".to_string(),
+        ];
+        assert!(argument_error("verify", &mixed, 1).is_some());
+        assert!(argument_error("run", &mixed, 1).is_some());
+
+        for args in [
+            vec!["--family".to_string(), String::new()],
+            vec!["--family".to_string(), ",".to_string()],
+            vec!["--case".to_string(), String::new()],
+        ] {
+            assert!(argument_error("verify", &args, 1).is_some(), "{args:?}");
+        }
     }
 }

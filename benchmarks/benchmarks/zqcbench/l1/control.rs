@@ -5,7 +5,7 @@
 //! and translates explicit per-operand orders; it has no second layout taxonomy.
 
 use tcontract_bench::seed::generator::DType;
-use tcontract_bench::seed::solver::{DomainPolicy, ExtentTarget, NauxPolicy};
+use tcontract_bench::seed::solver::{DomainPolicy, ExtentTarget};
 
 use crate::corpus::Case;
 use crate::layout::{self, LayoutOrder, Permute};
@@ -61,7 +61,8 @@ pub enum LayoutRequest {
     Reverse,
     /// Rotate all operands once through the shared interleaved family.
     Interleaved,
-    /// One zero-based non-base member of the shared grouped family.
+    /// One raw zero-based member of the shared grouped family, rebased to ZQCBench.
+    /// Indices are row-local compatibility labels, not stable cross-row probes.
     Grouped(usize),
     Canonical,
     Explicit {
@@ -159,28 +160,32 @@ impl LayoutRequest {
                 c: base.c,
             },
             LayoutRequest::Reverse => LayoutOrder::base(case),
-            LayoutRequest::Interleaved => layout::variants(case, Permute::Interleaved)
-                .last()
-                .cloned()
-                .ok_or_else(|| ControlError::Invalid("interleaved family is empty".to_string()))?,
+            LayoutRequest::Interleaved => {
+                let variant = layout::variants(case, Permute::Interleaved)
+                    .last()
+                    .cloned()
+                    .ok_or_else(|| {
+                        ControlError::Invalid("interleaved family is empty".to_string())
+                    })?;
+                relative_to_base(&base, &variant)
+            }
             LayoutRequest::Grouped(index) => {
-                if layout::role_variants(case, Permute::Grouped).is_none() {
-                    return Err(taxonomy_not_applicable(case, "grouped"));
-                }
-                let grouped: Vec<LayoutOrder> = layout::variants(case, Permute::Grouped)
-                    .into_iter()
-                    .filter(|order| !order.is_base(case))
-                    .collect();
-                grouped.get(*index).cloned().ok_or_else(|| {
+                let grouped = layout::role_variants(case, Permute::Grouped)
+                    .ok_or_else(|| taxonomy_not_applicable(case, "grouped"))?;
+                let variant = grouped.get(*index).ok_or_else(|| {
                     ControlError::Invalid(format!(
-                        "grouped index {index} is outside the {} non-base orders",
+                        "grouped index {index} is outside the {} raw role-group combinations",
                         grouped.len()
                     ))
-                })?
+                })?;
+                relative_to_base(&base, variant)
             }
-            LayoutRequest::Canonical => layout::role_variants(case, Permute::Canonical)
-                .and_then(|orders| orders.into_iter().next())
-                .ok_or_else(|| taxonomy_not_applicable(case, "canonical"))?,
+            LayoutRequest::Canonical => {
+                let variant = layout::role_variants(case, Permute::Canonical)
+                    .and_then(|orders| orders.into_iter().next())
+                    .ok_or_else(|| taxonomy_not_applicable(case, "canonical"))?;
+                relative_to_base(&base, &variant)
+            }
             LayoutRequest::Explicit { a, b, c } => {
                 let positions =
                     |text: &str, labels: &str, role: &str| -> Result<Vec<usize>, ControlError> {
@@ -215,6 +220,34 @@ impl LayoutRequest {
         }
         Ok(order)
     }
+
+    /// How this named request relates to the first named preset with the same
+    /// realized order. The request remains a declared cell even when duplicated.
+    pub fn relation(&self, order: &LayoutOrder, case: &Case) -> String {
+        if *self == LayoutRequest::Base {
+            return "base".to_string();
+        }
+        if *order == base_order(case) {
+            return "same_as_base".to_string();
+        }
+        let mut presets = vec![
+            LayoutRequest::Reverse,
+            LayoutRequest::Interleaved,
+            LayoutRequest::Canonical,
+        ];
+        if let Some(grouped) = layout::role_variants(case, Permute::Grouped) {
+            presets.extend((0..grouped.len()).map(LayoutRequest::Grouped));
+        }
+        for preset in presets.into_iter().take_while(|preset| preset != self) {
+            if preset
+                .resolve(case)
+                .is_ok_and(|candidate| candidate == *order)
+            {
+                return format!("duplicate_of:{}", preset.name());
+            }
+        }
+        "distinct".to_string()
+    }
 }
 
 fn taxonomy_not_applicable(case: &Case, layout: &str) -> ControlError {
@@ -234,6 +267,19 @@ pub fn base_order(case: &Case) -> LayoutOrder {
         a: order(case.a),
         b: order(case.b),
         c: order(case.c),
+    }
+}
+
+/// Shared variants permute an identity base. Compose one with ZQCBench's real
+/// base so position `k` holds base position `variant[k]`.
+fn relative_to_base(base: &LayoutOrder, variant: &LayoutOrder) -> LayoutOrder {
+    let apply = |base: &[usize], variant: &[usize]| {
+        variant.iter().map(|&position| base[position]).collect()
+    };
+    LayoutOrder {
+        a: apply(&base.a, &variant.a),
+        b: apply(&base.b, &variant.b),
+        c: apply(&base.c, &variant.c),
     }
 }
 
@@ -306,10 +352,7 @@ impl Control {
             }
             "aspect" | "ov" => {
                 control.kind = ControlKind::Aspect;
-                control.extent = Some(ExtentTarget::Aspect {
-                    ratio: number()?,
-                    naux: NauxPolicy::Fixed,
-                });
+                control.extent = Some(ExtentTarget::Aspect { ratio: number()? });
             }
             "layout" => {
                 control.kind = ControlKind::Layout;

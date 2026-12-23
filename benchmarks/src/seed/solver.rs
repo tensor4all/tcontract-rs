@@ -20,34 +20,19 @@ pub struct DomainPolicy {
     pub fixed: &'static [&'static str],
 }
 
-/// How an aspect transform treats the auxiliary dimension.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum NauxPolicy {
-    /// `naux`, like every domain other than `o` and `v`, stays fixed.
-    #[default]
-    Fixed,
-}
-
-impl NauxPolicy {
-    pub fn name(self) -> &'static str {
-        match self {
-            NauxPolicy::Fixed => "fixed",
-        }
-    }
-}
-
 /// One requested extent constraint.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ExtentTarget {
-    /// Compatibility transform: round every extent times this positive factor,
-    /// with a minimum of one.
+    /// Scale `policy.scalable` extents by this positive factor (minimum one);
+    /// `policy.fixed` extents stay unchanged. Legacy all-label scaling is
+    /// [`solve_legacy_scale`].
     Scale(f64),
     /// Realized MAC count, at unchanged aspect.
     Work(u64),
     /// Realized A+B+C bytes, with MAC left as an output.
     Footprint(u64),
     /// `v/o`, at the reference plan's work.
-    Aspect { ratio: f64, naux: NauxPolicy },
+    Aspect { ratio: f64 },
 }
 
 impl ExtentTarget {
@@ -65,7 +50,7 @@ impl ExtentTarget {
         match self {
             ExtentTarget::Scale(factor) => factor.to_string(),
             ExtentTarget::Work(target) | ExtentTarget::Footprint(target) => target.to_string(),
-            ExtentTarget::Aspect { ratio, .. } => ratio.to_string(),
+            ExtentTarget::Aspect { ratio } => ratio.to_string(),
         }
     }
 }
@@ -222,10 +207,10 @@ pub fn storage_numbers(plan: &SitePlan, element_bytes: u64) -> Result<Numbers, S
 ///
 /// `domains` is the row's explicit label-to-domain metadata. `element_bytes` is
 /// the selected storage width, shared by footprint search, difference and costs;
-/// the plan's canonical `Numbers` remain c64. Uniform work and
-/// footprint accept only domains classified by `policy`; legacy scale transforms
-/// every label for compatibility. Aspect uses only the policy's exact `o`/`v`
-/// names and keeps every other domain fixed.
+/// the plan's canonical `Numbers` remain c64. Scale, work and footprint classify
+/// every label's domain through `policy`, scaling `policy.scalable` and keeping
+/// `policy.fixed` unchanged. Aspect uses only the policy's exact `o`/`v` names and
+/// keeps every other domain fixed.
 ///
 /// # Errors
 ///
@@ -241,13 +226,7 @@ pub fn solve(
 ) -> Result<Solution, SolveError> {
     match target {
         ExtentTarget::Scale(factor) => {
-            if !factor.is_finite() || factor <= 0.0 {
-                return Err(SolveError::InvalidTarget {
-                    control: "scale",
-                    reason: format!("factor {factor} is not positive and finite"),
-                });
-            }
-            scale_solution(reference, element_bytes, factor, target)
+            policy_scale_solution(reference, domains, policy, element_bytes, factor)
         }
         ExtentTarget::Work(target) => uniform_solution(
             reference,
@@ -265,10 +244,78 @@ pub fn solve(
             target,
             ExtentTarget::Footprint(target),
         ),
-        ExtentTarget::Aspect { ratio, .. } => {
+        ExtentTarget::Aspect { ratio } => {
             aspect_solution(reference, domains, policy, element_bytes, ratio, target)
         }
     }
+}
+
+/// Scale every label's extent by `factor` for the legacy `--l2` compatibility
+/// frontend, ignoring `DomainPolicy`.
+///
+/// # Errors
+///
+/// Returns [`SolveError`] for a non-positive or non-finite factor, overflow, or
+/// invalid transformed plan numbers.
+pub fn solve_legacy_scale(
+    reference: &SitePlan,
+    element_bytes: u64,
+    factor: f64,
+) -> Result<Solution, SolveError> {
+    validate_scale_factor(factor)?;
+    scale_solution(
+        reference,
+        element_bytes,
+        factor,
+        ExtentTarget::Scale(factor),
+    )
+}
+
+fn validate_scale_factor(factor: f64) -> Result<(), SolveError> {
+    if !factor.is_finite() || factor <= 0.0 {
+        return Err(SolveError::InvalidTarget {
+            control: "scale",
+            reason: format!("factor {factor} is not positive and finite"),
+        });
+    }
+    Ok(())
+}
+
+fn policy_scale_solution(
+    reference: &SitePlan,
+    domains: &[(char, &'static str)],
+    policy: &DomainPolicy,
+    element_bytes: u64,
+    factor: f64,
+) -> Result<Solution, SolveError> {
+    validate_scale_factor(factor)?;
+    let mut realized = Vec::with_capacity(reference.labels.len());
+    let mut requested = Vec::with_capacity(reference.labels.len());
+    for &(label, extent) in &reference.labels {
+        let domain = domain_of(reference, domains, label)?;
+        if policy.scalable.contains(&domain) {
+            let ideal = extent as f64 * factor;
+            realized.push((label, rounded_extent(reference.name, label, ideal)?));
+            requested.push((label, ideal));
+        } else if policy.fixed.contains(&domain) {
+            realized.push((label, extent));
+            requested.push((label, extent as f64));
+        } else {
+            return Err(SolveError::UnknownDomain {
+                case: reference.name,
+                label,
+                domain,
+            });
+        }
+    }
+    solution(
+        reference,
+        element_bytes,
+        ExtentTarget::Scale(factor),
+        realized,
+        requested,
+        |_, _| Ok(Difference::Scale),
+    )
 }
 
 fn scale_solution(

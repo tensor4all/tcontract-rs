@@ -18,10 +18,10 @@
 //! ([`Call::with_rounding_bound`]); the report says which of the two held,
 //! and how much of the allowance was used.
 //!
-//! Every call's report ends with the process's peak resident size so far
-//! (`VmHWM`; `peak_rss_bytes` in the CSV).  It is the high-water mark of the
-//! whole process: one process per call makes it the call's own, and a process
-//! that ran several reports the largest of them.
+//! Every call's stdout report ends with the process's peak resident size so far
+//! (`VmHWM`). It is the high-water mark of the whole process: one process per call
+//! makes it the call's own, and a process that ran several reports the largest of
+//! them. The CSV has no RSS column; the operand footprint guard is not an RSS cap.
 
 use std::borrow::Cow;
 use std::process::ExitCode;
@@ -32,11 +32,11 @@ use tcontract_bench::seed::contract;
 use tcontract_bench::seed::generator::SeedElem;
 use tcontract_bench::seed::golden::Golden;
 use tcontract_bench::seed::manifest::{Numbers, Realization, Row, SeedManifest, SitePlan};
-use tcontract_bench::seed::solver::{self, ExtentTarget, Solution};
+use tcontract_bench::seed::solver::{self, ExtentTarget, Solution, SolveError};
 use tcontract_exec::Exec;
 
 use super::call::{self, call_name, conjugate_view_plans, Call, CallSpec, Source};
-use super::control::{base_order, Control, ControlKind, ZQC_POLICY};
+use super::control::{base_order, Control, ControlError, ControlKind, ZQC_POLICY};
 use super::{peak_rss_bytes, print_environment, size, SeedOptions, FAILED, INCOMPLETE};
 use crate::engines::run::run_operands;
 use crate::engines::{distance, problem_with, BenchElem, Distance, Measured};
@@ -164,8 +164,32 @@ fn counts(manifest: &SeedManifest) -> String {
     )
 }
 
-/// What keeps a row from running here.  A row is never shrunk, nor given
-/// extents other than the reference, to make it run.
+/// The execution fact of a diagnostic cell, separate from its scientific verdict.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ExecutionStatus {
+    Ok,
+    NotApplicable,
+    Unsolvable,
+    AboveCap,
+    RefusedByPolicy,
+    Failed,
+}
+
+impl ExecutionStatus {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            ExecutionStatus::Ok => "ok",
+            ExecutionStatus::NotApplicable => "not_applicable",
+            ExecutionStatus::Unsolvable => "unsolvable",
+            ExecutionStatus::AboveCap => "above_cap",
+            ExecutionStatus::RefusedByPolicy => "refused_by_policy",
+            ExecutionStatus::Failed => "failed",
+        }
+    }
+}
+
+/// What keeps a row's reference plan from running here. Explicit diagnostics
+/// transform that plan separately; no reference row is silently shrunk.
 #[derive(Clone, Debug)]
 pub(super) enum Blocker {
     /// Tier 2 is outside the default run and remains reference-blocked under
@@ -174,9 +198,9 @@ pub(super) enum Blocker {
         bytes: u64,
         unplanned: Option<String>,
     },
-    /// Tier 2, with its call sites stated: what one call would read is said,
-    /// and checked against the route, and the row is never generated,
-    /// allocated or shrunk.
+    /// Tier 2, with its route call sites stated. The reference shape is never
+    /// generated, allocated or shrunk; only a separate transformed abstract L2
+    /// diagnostic can pass this blocker.
     PlanOnly {
         bytes: u64,
         sites: usize,
@@ -187,7 +211,10 @@ pub(super) enum Blocker {
     /// Above the caller's `--max-gib` (reference or realized, as the control says).
     AboveCap { bytes: u64, cap_gib: f64 },
     /// An L2 control is unsolvable or not applicable; the text is its typed error.
-    Control(String),
+    Control {
+        status: ExecutionStatus,
+        reason: String,
+    },
 }
 
 impl Blocker {
@@ -198,7 +225,7 @@ impl Blocker {
             Blocker::PlanOnly { .. } => "NOT RUN: plan only (tier 2)",
             Blocker::NoPlan(_) => "NOT RUN: no plan",
             Blocker::AboveCap { .. } => "NOT RUN: above --max-gib",
-            Blocker::Control(_) => "NOT RUN: control not applicable or unsolvable",
+            Blocker::Control { .. } => "NOT RUN: control not applicable or unsolvable",
         }
     }
 
@@ -208,7 +235,7 @@ impl Blocker {
             Blocker::Tier2 { .. } | Blocker::PlanOnly { .. } => 0,
             Blocker::NoPlan(_) => 1,
             Blocker::AboveCap { .. } => 2,
-            Blocker::Control(_) => 1,
+            Blocker::Control { .. } => 1,
         }
     }
 
@@ -232,7 +259,16 @@ impl Blocker {
             ),
             Blocker::NoPlan(why) => why.clone(),
             Blocker::AboveCap { bytes, .. } => format!("A+B+C {}", size(*bytes)),
-            Blocker::Control(reason) => reason.clone(),
+            Blocker::Control { reason, .. } => reason.clone(),
+        }
+    }
+
+    fn execution_status(&self) -> ExecutionStatus {
+        match self {
+            Blocker::Tier2 { .. } | Blocker::PlanOnly { .. } => ExecutionStatus::RefusedByPolicy,
+            Blocker::NoPlan(_) => ExecutionStatus::NotApplicable,
+            Blocker::AboveCap { .. } => ExecutionStatus::AboveCap,
+            Blocker::Control { status, .. } => *status,
         }
     }
 
@@ -243,7 +279,7 @@ impl Blocker {
             Blocker::Tier2 { bytes, .. }
             | Blocker::PlanOnly { bytes, .. }
             | Blocker::AboveCap { bytes, .. } => *bytes,
-            Blocker::NoPlan(_) | Blocker::Control(_) => 0,
+            Blocker::NoPlan(_) | Blocker::Control { .. } => 0,
         }
     }
 
@@ -312,7 +348,6 @@ pub(super) struct Selected<'a> {
     pub row: &'a Row,
     pub index: usize,
     pub base_seed: u64,
-    pub source: Source,
     pub control: Option<Control>,
     pub solution: Option<Solution>,
     /// The diagnostic's plan, or the reference plan for an ordinary L1 call.
@@ -322,8 +357,9 @@ pub(super) struct Selected<'a> {
     /// `None` means the diagnostic has no resolved layout; never borrow the base tag.
     pub layout: Option<LayoutOrder>,
     pub reference_blocker: Option<Blocker>,
-    /// What actually blocks this selected cell. A new control may clear only a
-    /// tier/cap reference blocker, never a plan-only or no-plan condition.
+    /// What actually blocks this selected cell. A new control may clear tier/cap
+    /// blockers and admit a transformed plan-only abstract equation, never a
+    /// realized route slice or a reference no-plan condition.
     pub blocker: Option<Blocker>,
     pub dtype: Option<&'static str>,
 }
@@ -349,7 +385,6 @@ impl<'a> Selected<'a> {
             row,
             index,
             base_seed,
-            source: Source::Seeded,
             control: None,
             solution: None,
             plan: reference_plan.clone(),
@@ -361,8 +396,24 @@ impl<'a> Selected<'a> {
         }
     }
 
-    fn control_error(&mut self, error: impl ToString) {
-        self.blocker = Some(Blocker::Control(error.to_string()));
+    fn control_error(&mut self, status: ExecutionStatus, error: impl ToString) {
+        self.blocker = Some(Blocker::Control {
+            status,
+            reason: error.to_string(),
+        });
+    }
+
+    fn solve_error(&mut self, error: SolveError) {
+        let status = match error {
+            SolveError::NotApplicable { .. }
+            | SolveError::UnknownDomain { .. }
+            | SolveError::MissingRole { .. } => ExecutionStatus::NotApplicable,
+            SolveError::InvalidTarget { .. }
+            | SolveError::Unsolvable { .. }
+            | SolveError::Overflow { .. }
+            | SolveError::Plan { .. } => ExecutionStatus::Unsolvable,
+        };
+        self.control_error(status, error);
     }
 
     fn apply_control(&mut self, manifest: &SeedManifest, opts: &SeedOptions, control: Control) {
@@ -375,29 +426,52 @@ impl<'a> Selected<'a> {
             Err(error) => {
                 self.plan = None;
                 self.solution = None;
-                self.control_error(error);
+                let status = match error {
+                    ControlError::NotApplicable { .. } | ControlError::InvalidLayout { .. } => {
+                        ExecutionStatus::NotApplicable
+                    }
+                    ControlError::Invalid(_) => ExecutionStatus::Unsolvable,
+                };
+                self.control_error(status, error);
                 return;
             }
         }
-        if self.row.is_plan_only() {
+        if self.row.is_plan_only() && control.is_legacy() {
             return;
         }
         if self.row.is_realized() {
-            self.control_error(format!(
+            self.control_error(ExecutionStatus::NotApplicable, format!(
                 "{}: a realized Rule 2A call has the route's reference shape; L2 controls are not applicable",
                 self.row.name()
             ));
             return;
         }
-        let Some(reference) = self.reference_plan.clone() else {
-            return;
+        let reference = if self.row.is_plan_only() {
+            let system = &manifest.systems[&self.row.system];
+            match self.row.at(|domain| system.get(domain).copied()) {
+                Ok(reference) => {
+                    self.plan = Some(reference.clone());
+                    self.reference_plan = Some(reference.clone());
+                    reference
+                }
+                Err(problems) => {
+                    self.plan = None;
+                    self.control_error(ExecutionStatus::NotApplicable, problems.join("; "));
+                    return;
+                }
+            }
+        } else {
+            let Some(reference) = self.reference_plan.clone() else {
+                return;
+            };
+            reference
         };
         // Storage applicability is decided before solving, so footprint targets,
         // caps and evidence all use the same selected width.
         let intrinsic_real = call::all_real(manifest, &reference);
         let intrinsic = if intrinsic_real { "f64" } else { "c64" };
         if control.kind == ControlKind::DType && !intrinsic_real {
-            self.control_error(format!(
+            self.control_error(ExecutionStatus::NotApplicable, format!(
                 "{}: dtype condition requires exactly-real operands; complex values are never demoted and mixed rows are not promoted",
                 self.row.name()
             ));
@@ -406,22 +480,37 @@ impl<'a> Selected<'a> {
         self.dtype = Some(control.dtype_name().unwrap_or(intrinsic));
         let element_bytes = if self.dtype == Some("f64") { 8 } else { 16 };
         if let Some(target) = control.extent_target() {
-            match solver::solve(
-                &reference,
-                &self.row.labels,
-                &ZQC_POLICY,
-                element_bytes,
-                target,
-            ) {
+            let solved = if control.is_legacy() {
+                match target {
+                    ExtentTarget::Scale(factor) => {
+                        solver::solve_legacy_scale(&reference, element_bytes, factor)
+                    }
+                    _ => solver::solve(
+                        &reference,
+                        &self.row.labels,
+                        &ZQC_POLICY,
+                        element_bytes,
+                        target,
+                    ),
+                }
+            } else {
+                solver::solve(
+                    &reference,
+                    &self.row.labels,
+                    &ZQC_POLICY,
+                    element_bytes,
+                    target,
+                )
+            };
+            match solved {
                 Ok(solution) => {
-                    self.source = Source::OtherExtents;
                     self.plan = Some(solution.plan.clone());
                     self.solution = Some(solution);
                 }
                 Err(error) => {
                     self.plan = None;
                     self.solution = None;
-                    self.control_error(error);
+                    self.solve_error(error);
                     return;
                 }
             }
@@ -434,9 +523,12 @@ impl<'a> Selected<'a> {
             self.blocker = self.reference_blocker.clone();
             return;
         }
-        if self.row.tier == 2 && plan.labels == reference.labels {
-            // A diagnostic never turns the reference tier-2 shape into a run,
-            // even when scale=1 or a layout control has no explicit L2 base.
+        let unchanged_extents = plan.labels == reference.labels;
+        if self.row.is_plan_only() && unchanged_extents {
+            self.blocker = self.reference_blocker.clone();
+            return;
+        }
+        if self.row.tier == 2 && control.kind == ControlKind::Scale && unchanged_extents {
             self.blocker = self.reference_blocker.clone();
             return;
         }
@@ -451,8 +543,11 @@ impl<'a> Selected<'a> {
                     self.blocker = None;
                 }
             }
-            Some(Err(error)) => self.control_error(error),
-            None => self.control_error("the control has no realized plan"),
+            Some(Err(error)) => self.solve_error(error),
+            None => self.control_error(
+                ExecutionStatus::Unsolvable,
+                "the control has no realized plan",
+            ),
         }
     }
 
@@ -498,6 +593,18 @@ impl<'a> Selected<'a> {
     }
 
     pub(super) fn evidence(&self, opts: &SeedOptions) -> String {
+        let status = self
+            .blocker
+            .as_ref()
+            .map_or(ExecutionStatus::Ok, Blocker::execution_status);
+        self.evidence_with_status(opts, status)
+    }
+
+    pub(super) fn evidence_with_status(
+        &self,
+        opts: &SeedOptions,
+        status: ExecutionStatus,
+    ) -> String {
         let Some(control) = &self.control else {
             return String::new();
         };
@@ -511,8 +618,19 @@ impl<'a> Selected<'a> {
             .map_or_else(|| "none".to_string(), |blocker| blocker.detail());
         let layout_evidence =
             control.layout_evidence(self.layout.as_ref(), &call::row_case(self.row));
+        let diagnostic_basis = if self.row.is_plan_only() && !control.is_legacy() {
+            "abstract_equation_not_route_slice"
+        } else if self.row.is_plan_only() {
+            "reference_declaration"
+        } else if self.row.is_realized() {
+            "route_slice"
+        } else {
+            "whole_tensor"
+        };
         let mut fields = vec![
-            "l2_evidence=1".to_string(),
+            "l2_evidence=2".to_string(),
+            format!("execution_status={}", status.name()),
+            format!("diagnostic_basis={diagnostic_basis}"),
             format!("control={}", control.kind.name()),
             format!("target={}", control.target()),
             format!("base_control={}", control.base_evidence()),
@@ -528,10 +646,18 @@ impl<'a> Selected<'a> {
                 }
             ),
             format!("max_gib={}", opts.max_gib),
+            "cap_basis=operand_footprint_ABC".to_string(),
             format!("layout={layout_evidence}"),
             format!("dtype={}", self.dtype.unwrap_or("unavailable")),
-            format!("value_source={}", self.source.name()),
+            format!("value_source={}", Source::Seeded.name()),
         ];
+        fields.push(format!(
+            "layout_relation={}",
+            self.layout.as_ref().map_or_else(
+                || "unavailable".to_string(),
+                |order| control.layout.relation(order, &call::row_case(self.row)),
+            )
+        ));
         if let Some(reference) = &self.reference_plan {
             fields.push(format!(
                 "reference_extents={}",
@@ -546,17 +672,19 @@ impl<'a> Selected<'a> {
                 "reference_c64_footprint={}",
                 reference.numbers.footprint
             ));
-            let away = self
-                .plan
-                .as_ref()
-                .is_some_and(|plan| plan.labels != reference.labels)
-                || (control.is_legacy() && self.plan.is_some());
+            let away = self.plan.as_ref().map(|plan| {
+                if plan.labels != reference.labels {
+                    "yes"
+                } else {
+                    "no"
+                }
+            });
             fields.push(format!(
                 "away_from_reference_extents={}",
-                if away { "unverified" } else { "no" }
+                away.unwrap_or("unavailable")
             ));
         } else {
-            fields.push("away_from_reference_extents=unverified".to_string());
+            fields.push("away_from_reference_extents=unavailable".to_string());
         }
         if let Some(solution) = &self.solution {
             fields.push(format!("requested_extents={}", solution.extent_evidence()));
@@ -564,8 +692,8 @@ impl<'a> Selected<'a> {
                 "target_difference={}",
                 solution.difference_evidence()
             ));
-            if let ExtentTarget::Aspect { naux, .. } = solution.target {
-                fields.push(format!("naux_policy={}", naux.name()));
+            if let ExtentTarget::Aspect { .. } = solution.target {
+                fields.push("naux_policy=fixed".to_string());
             }
         } else {
             fields.push("requested_extents=reference".to_string());
@@ -707,9 +835,17 @@ impl<'a> Selection<'a> {
         &self.shapes
     }
 
-    pub(super) fn note(call: &Selected<'_>, opts: &SeedOptions, reason: &str) -> String {
+    pub(super) fn note_with_status(
+        call: &Selected<'_>,
+        opts: &SeedOptions,
+        status: ExecutionStatus,
+        reason: &str,
+    ) -> String {
         if call.control.is_some() {
-            format!("{}; reason={reason}", call.evidence(opts))
+            format!(
+                "{}; reason={reason}",
+                call.evidence_with_status(opts, status)
+            )
         } else {
             reason.to_string()
         }
@@ -717,8 +853,22 @@ impl<'a> Selection<'a> {
 
     /// Marks every declared cell of `call`'s row skipped with `note`.
     pub fn skip(&mut self, call: &Selected<'_>, opts: &SeedOptions, note: &str) {
+        let status = call
+            .blocker
+            .as_ref()
+            .map_or(ExecutionStatus::NotApplicable, Blocker::execution_status);
+        self.skip_with_status(call, opts, status, note);
+    }
+
+    pub(super) fn skip_with_status(
+        &mut self,
+        call: &Selected<'_>,
+        opts: &SeedOptions,
+        status: ExecutionStatus,
+        reason: &str,
+    ) {
         let id = call.id();
-        let note = Self::note(call, opts, note);
+        let note = Self::note_with_status(call, opts, status, reason);
         for dtype in &opts.bench.dtypes {
             for engine in opts.bench.exec_order() {
                 self.census.mark_skipped(&id, dtype, &engine, &note);
@@ -739,7 +889,7 @@ impl<'a> Selection<'a> {
             format!("not the row's storage type ({own})")
         };
         let id = call.id();
-        let note = Self::note(call, opts, &reason);
+        let note = Self::note_with_status(call, opts, ExecutionStatus::NotApplicable, &reason);
         for dtype in &opts.bench.dtypes {
             if dtype != own {
                 for engine in opts.bench.exec_order() {
@@ -762,6 +912,7 @@ impl<'a> Selection<'a> {
         engines_ok: &[String],
         engines_failed: &[(String, String)],
         route: Option<&call::RouteEvidence>,
+        early_error: Option<&str>,
     ) {
         let Some(dtype) = dtype else { return };
         let id = call.id();
@@ -779,7 +930,7 @@ impl<'a> Selection<'a> {
             }
         }
         for (engine, reason) in engines_failed {
-            let note = Self::note(call, opts, reason);
+            let note = Self::note_with_status(call, opts, ExecutionStatus::Failed, reason);
             for asked in &opts.bench.dtypes {
                 self.census.mark_skipped(&id, asked, engine, &note);
             }
@@ -788,7 +939,11 @@ impl<'a> Selection<'a> {
             self.skip_other_dtypes(call, opts, dtype);
         }
         if engines_ok.is_empty() && engines_failed.is_empty() {
-            self.skip(call, opts, "no call went through the engines");
+            if let Some(reason) = early_error {
+                self.skip_with_status(call, opts, ExecutionStatus::Failed, reason);
+            } else {
+                self.skip(call, opts, "no call went through the engines");
+            }
         }
     }
 
@@ -830,6 +985,7 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
         let mut engines_ok = Vec::new();
         let mut engines_failed: Vec<(String, String)> = Vec::new();
         let mut route = None;
+        outcome.early_error = None;
         {
             println!("\n== {name}: ");
             if let Some(blocker) = &selected.blocker {
@@ -849,15 +1005,10 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
             }
             if selected.control.is_some() && selected.dtype.is_some() && !dtype_requested {
                 let dtype = selected.dtype.unwrap_or("unavailable");
-                selection.skip(
-                    &selected,
-                    opts,
-                    &format!("not the control's selected storage type ({dtype})"),
-                );
+                let reason = format!("not the control's selected storage type ({dtype})");
+                outcome.not_run(&name, &reason);
+                selection.skip(&selected, opts, &reason);
                 continue;
-            }
-            if selected.control.is_some() {
-                println!("   {}", selected.evidence(opts));
             }
             // The row's storage type, decided with its plan in
             // `Selection::new`, dispatches the call's element type.
@@ -889,6 +1040,16 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
                 );
             }
         }
+        if selected.control.is_some() {
+            let status = if outcome.early_error.is_some() || !engines_failed.is_empty() {
+                ExecutionStatus::Failed
+            } else if engines_ok.is_empty() {
+                ExecutionStatus::NotApplicable
+            } else {
+                ExecutionStatus::Ok
+            };
+            println!("   {}", selected.evidence_with_status(opts, status));
+        }
         selection.finish_call_census(
             &selected,
             opts,
@@ -896,10 +1057,17 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
             &engines_ok,
             &engines_failed,
             route.as_ref(),
+            outcome.early_error.as_deref(),
         );
     }
     outcome.report();
-    if outcome.mismatches == 0 {
+    let no_diagnostic_executed = opts.control.is_some() && outcome.calls == 0;
+    if no_diagnostic_executed && outcome.not_run == 0 {
+        println!("   no diagnostic cell executed");
+    }
+    if outcome.mismatches == 0
+        && (opts.control.is_none() || (outcome.not_run == 0 && outcome.calls > 0))
+    {
         println!("\nall comparisons within tolerance");
     }
     if let Some(path) = &opts.csv {
@@ -918,7 +1086,7 @@ pub fn run(opts: &SeedOptions, manifest: &SeedManifest, exec: &mut Exec<'_>) -> 
     }
     if outcome.mismatches > 0 {
         ExitCode::from(FAILED)
-    } else if outcome.not_run > 0 {
+    } else if outcome.not_run > 0 || no_diagnostic_executed {
         ExitCode::from(INCOMPLETE)
     } else {
         ExitCode::SUCCESS
@@ -1022,6 +1190,8 @@ struct Outcome {
     no_conj_view: Vec<String>,
     not_run: usize,
     not_run_calls: Vec<String>,
+    /// The current call's generation/planning error, retained for its census cells.
+    early_error: Option<String>,
     /// The largest peak resident size a call ended at.
     peak: u64,
 }
@@ -1097,6 +1267,7 @@ fn kept<T>(outcome: &mut Outcome, call: &str, made: Result<T, String>) -> Option
     match made {
         Ok(made) => Some(made),
         Err(error) => {
+            outcome.early_error = Some(error.to_string());
             outcome.not_run(call, &error);
             None
         }
@@ -1226,7 +1397,16 @@ fn run_call<T>(
                 return;
             };
             let plain: Call<T> = plain;
-            Some(measure(&plain, bench, exec))
+            let compared = measure(&plain, bench, exec);
+            outcome.arms += compared.rows.len();
+            for (engine, reason) in &compared.failed {
+                outcome.disagreements.push(format!(
+                    "{name}: {engine} row-major comparison arm did not run: {reason}"
+                ));
+                outcome.mismatches += 1;
+                engines_failed.push((engine.clone(), reason.clone()));
+            }
+            Some(compared)
         } else {
             None
         };
@@ -1241,7 +1421,7 @@ fn run_call<T>(
     };
     println!(
         "   {} operands ({}): {} x {} x {} batch {}, {} MACs; A+B {}{alias}",
-        selected.source.name(),
+        Source::Seeded.name(),
         dtype,
         gemm.m,
         gemm.n,
@@ -1285,6 +1465,7 @@ fn run_call<T>(
         Op::Identity
     };
     if let Err(error) = problem_with::<T>(&call.sized, view_a, view_b) {
+        outcome.early_error = Some(error.to_string());
         outcome
             .disagreements
             .push(format!("{name}: the engines cannot take the call: {error}"));

@@ -243,6 +243,75 @@ fn an_empty_selection_is_refused_before_a_pool_is_built() {
     }
 }
 
+#[test]
+fn zqcbench_engine_aliases_verify_and_empty_diagnostics_are_loud() {
+    let bin = env!("CARGO_BIN_EXE_zqcbench");
+    let family = "cd_x2camf_ccsd_t_corpus/T.energy.w_v";
+    for flag in ["--rows", "--engines"] {
+        let (code, stdout, stderr) = bench(
+            bin,
+            &[
+                "verify",
+                "--threads",
+                "1",
+                flag,
+                "plan",
+                "--dtype",
+                "c64",
+                "--tiers",
+                "2",
+                "--control",
+                "work=1",
+                "--max-gib",
+                "2",
+                "--family",
+                family,
+            ],
+        );
+        assert_eq!(code, Some(0), "{flag}: {stdout}\n{stderr}");
+        assert!(stdout.contains("all comparisons within tolerance"));
+        assert!(stdout.contains("execution_status=ok"));
+    }
+
+    for cmd in ["run", "verify"] {
+        let (code, stdout, stderr) = bench(
+            bin,
+            &[
+                cmd,
+                "--threads",
+                "2",
+                "--control",
+                "work=1",
+                "--family",
+                family,
+            ],
+        );
+        assert_eq!(code, Some(2), "{cmd}: {stdout}\n{stderr}");
+        assert!(stdout.is_empty(), "{cmd}: refused before pool construction");
+        assert!(stderr.contains("outside the selected tiers"), "{stderr}");
+    }
+
+    let (code, stdout, stderr) = bench(
+        bin,
+        &[
+            "verify",
+            "--threads",
+            "1",
+            "--engines",
+            "plan",
+            "--control",
+            "layout=base",
+            "--dtype",
+            "c64",
+            "--family",
+            "complex_ri_ghf_gks_corpus/coulomb.metric",
+        ],
+    );
+    assert_eq!(code, Some(3), "{stdout}\n{stderr}");
+    assert!(!stdout.contains("all comparisons within tolerance"));
+    assert!(stdout.contains("1 selected call(s) not run"), "{stdout}");
+}
+
 /// One row of a `tcbench verify` invariance table, by column.
 #[derive(Debug)]
 struct Invariance<'a> {
