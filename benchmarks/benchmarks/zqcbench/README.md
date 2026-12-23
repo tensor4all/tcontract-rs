@@ -2,9 +2,9 @@
 
 `zqcbench` has one active corpus and one normal command path. The corpus is the
 70-row ZQCBench seed manifest: 55 tier-1 rows at reference extents and 15 tier-2
-rows outside routine Tier-1 runs. Ordinary tier-2 reference shapes run only under
-explicit `--tiers 2` (without a control) where `--max-gib` permits their reference
-footprint, or as transformed diagnostics under the existing L2 controls. The old
+rows outside routine Tier-1 runs. Ordinary tier-2 rows run only under explicit
+`--tiers 2`, at reference extents without a control or under the applicable L2
+admission and operand-footprint rules. The old
 105 fixed families are retired, not maintained as a compatibility suite.
 Historical campaign results remain immutable evidence only.
 
@@ -66,17 +66,16 @@ conj(A)·B), and outputs are compared across engines, against the written-out
 conjugate and, for a reversed store, against the row-major one. Cancellation cases may use the contraction's
 documented rounding allowance rather than a plain relative-error threshold.
 
-Tier 1 is the routine default. Reference tier-2 shapes run only when tier 2 is
-explicitly selected with `--tiers 2` and no control is given, and only where
-`--max-gib` permits their reference footprint; they are never shrunk. Without
-explicit `--tiers 2` those tier-2 rows are listed in the registry but not run.
-Plan-only tier-2 rows never run, with or without a control. A new `--control`
-diagnostic may still transform an ordinary tier-2 row to solver-chosen extents and
-checks `--max-gib` against that realized footprint before allocation: under any
-control (`--control` or legacy `--l2`) an ordinary tier-2 row keeps its reference
-Tier-2 blocker, and all L2 tier-2 control rules are unchanged. A row whose tensors do not
-realize its equation is reported explicitly rather than generated with different
-extents.
+Tier 1 is the routine default. Ordinary tier-2 reference shapes run under explicit
+`--tiers 2`, without a control or as a layout/applicable-dtype
+diagnostic, where `--max-gib` permits their actual-dtype operand footprint. A
+reference-realizing tier-2 scale control remains refused. Plan-only reference rows
+never run, including under legacy `--l2`; an explicit new extent diagnostic may
+instead transform their abstract manifest equation through `Row::at`, the common
+solver, and the common whole-tensor seed path. Such a cell is labelled
+`diagnostic_basis=abstract_equation_not_route_slice` and makes no route-slice claim.
+Realized Rule 2A rows refuse every L2 control. A row whose tensors do not realize
+its equation is reported explicitly rather than generated with different extents.
 
 The twelve periodic CCSD and CCSD(T) rows are **realized** rows: one call reads
 blocks of parent tensors at the k-points named by the manifest realization
@@ -100,20 +99,21 @@ says which rule held.
 |---|---|
 | `--family corpus/case,…` | Select exact manifest rows. Standard `run` and `verify` default to every row in the selected tiers (tier 1 by default). |
 | `--case SUBSTR` | Select manifest rows whose name contains `SUBSTR`. |
-| `--rows plan,tblis` | Standard commands: engines to run, in rotation order (also accepted as `--engines`). Experimental `seed-*` commands use `--rows` for manifest rows. |
+| `--engines plan,tblis` | Standard commands: engines to run, in rotation order. This is the recommended spelling. |
+| `--rows plan,tblis` | Compatibility alias of `--engines` for standard commands; campaign `record_run.py` uses it. Experimental `seed-*` commands use `--rows` for manifest rows. |
 | `--dtype c64,f64` | Standard commands: declared dtype grid; the other-dtype cell of an intrinsic row is `skipped`. `seed-gen` takes a single `c64` or `f64`. |
-| `--tiers 1`, `2` or `1,2` | Tiers to execute (routine default 1). Without a control, explicit tier 2 allows ordinary tier-2 reference shapes under `--max-gib`; with a control, tier-2 reference blockers are unchanged. |
-| `--max-gib N` | Do not run a call whose A+B+C at reference extents exceeds N GiB (default 48 for standard commands; experimental default 2). |
+| `--tiers 1`, `2` or `1,2` | Tiers to execute (routine default 1). Explicit tier 2 admits ordinary reference shapes and reference-shape layout/applicable-dtype diagnostics under the guard. |
+| `--max-gib N` | Operand footprint guard for logical A+B+C (default 48 for standard commands; `seed-gen` default 2). Non-control and legacy reference caps retain canonical c64 `Numbers`; new controls use selected-dtype realized bytes. It does not limit planner scratch, temporaries, logical A+B+2C peak, or process RSS; external host limits do that. |
 | `--base-seed N` | Override the manifest's default base seed. |
 | `--call name=k,…` | Metadata for a realized periodic call; unspecified names use the Gamma point. |
-| `--l2 FACTOR` | Compatibility control: scale each label's extent and store B with reversed axes. It retains reference-tier/reference-cap blocking; timing away from reference extents is `unverified`. |
-| `--control scale=F` | New uniform-scale diagnostic with realized-footprint cap and no implicit layout change. |
+| `--l2 FACTOR` | Compatibility control: scale every label's extent and store B with reversed axes. It retains reference-tier/reference-cap blocking and never runs plan-only rows. |
+| `--control scale=F` | Scale only policy-scalable domains with realized-footprint cap and no implicit layout change; fixed domains stay unchanged. |
 | `--control work=N` | Target integer MACs at unchanged aspect. |
 | `--control footprint=N` | Target realized A+B+C bytes directly; MAC remains an output. |
 | `--control aspect=R` | Target `v/o` near reference work, using explicit domain metadata and `naux=fixed`. |
-| `--control layout=ORDER` | Change only layout: `reverse`, `reverse-b`, `interleaved`, `grouped:N`, `canonical`, or quoted `a=…;b=…;c=…` (labels fastest first). Grouped/canonical report why an unclassifiable case is not applicable. |
+| `--control layout=ORDER` | Change only layout relative to ZQCBench's true base: `reverse`, `reverse-b`, `interleaved`, `grouped:N`, `canonical`, or quoted `a=…;b=…;c=…` (labels fastest first). Explicit orders are recommended across rows; grouped indices are compatibility-only. Grouped/canonical require m/n/k classification; duplicates remain declared and carry `layout_relation`. |
 | `--control dtype=c64\|f64` | Exactly-real rows may run f64 or promoted c64 at fixed extents. Complex rows are never demoted; mixed rows are not promoted. |
-| `--base TARGET` | Fix a scale/work/footprint/aspect base beneath layout or dtype. Required to make a tier-2 layout/dtype diagnostic smaller than its reference shape. |
+| `--base TARGET` | Fix a scale/work/footprint/aspect base beneath layout or dtype. Plan-only abstract diagnostics must leave reference extents; ordinary tier-2 reference layout/dtype no longer require a base. |
 | `--threads N` | Host/provider thread budget. The candidate condition table declares a ladder; there is no thread-control engine knob. |
 | `--reps N` | Timed repetitions per measurement (default 5). |
 | `--prime-ms N` | Untimed time-based priming per arm (default 1500 ms). |
@@ -136,17 +136,24 @@ request; failed layouts report `not_applicable`, never a borrowed base tag.
 Explicit orders retain their declaration, and any unknown label is rejected.
 Layout resolution precedes unrelated plan/tier/base blockers; `not_applicable` is
 reserved for resolution failures. A rejected dtype condition retains the intrinsic
-dtype and its real byte costs. Footprint targets use the selected storage width throughout solving, cap and
-evidence. The existing 33 campaign CSV columns keep their order.
-Versioned `l2_evidence=1` data in notes records the control, target/base,
-requested/realized extents and differences, MAC, actual-dtype bytes, footprint,
-peak, intensity, full A/B/C layout, value source, reference tier/blocker, cap and
-route evidence. Layout generation and planner-route comparison are outside the
-timed region. Cross-layout output verification compares logical C order.
+dtype and its real byte costs. Footprint targets use the selected storage width
+throughout solving, cap and evidence. The existing 33 campaign CSV columns keep
+their order. Versioned `l2_evidence=2` data in notes records `execution_status`,
+`diagnostic_basis`, control/target/base, requested/realized extents and differences,
+MAC, actual-dtype bytes, footprint, logical peak, intensity, full layout and
+`layout_relation`, reference tier/blocker, `cap_basis=operand_footprint_ABC`, cap
+policy, and route observations. `value_source=seeded` is independent of
+`away_from_reference_extents=yes|no|unavailable`, which compares realized and
+reference extents exactly. The harness emits no scientific verdict; blocked or
+non-timing points have no fabricated `confirmed`/`unresolved`/`uninformative` value.
+Layout generation and planner-route comparison are outside the timed region.
+Cross-layout output verification compares logical C order. An empty selection is
+exit 2; a selected diagnostic that cannot execute is exit 3 with named cells and
+reasons, never empty success.
 
 `l1/conditions.rs` declares `zqcbench-l2-conditions/1`: a small typed candidate
-fixture with applicability, target points, `naux=fixed`, layout orders, dtype rule,
-threads ladder `[1,4,8]`, candidate probes and rationale. It is not the final plan
+fixture with applicability, target points, fixed-`naux` aspect behavior, layout
+orders, dtype rule, threads ladder `[1,4,8]`, candidate probes and rationale. It is not the final plan
 3.2 probe set or a scientific conclusion, and no runtime JSON is read.
 
 The active contract uses the same deterministic seed generator for L1 and L2, so
@@ -184,13 +191,13 @@ vendored, as the corpus repository alone owns it; see `docs/provenance.md` for
 the license and the translation map. Historical notes and measurements are in
 `docs/worklogs/`.
 
-The campaign's only active declaration is `benchmarks/suites-v2/zqcbench.yaml`.
-It is generated from the standard `verify` registry and timing-v2 census CSV and
-declares 63 measured rows, 7 non-running tier-2 rows, two dtypes, two engines, two
-thread budgets and 504 cells. The campaign pin moves only after the standard
-`run`, standard `verify` and standard recorder all work directly with that
-declaration.
+The campaign declaration is `benchmarks/suites-v2/zqcbench.yaml`, generated from
+the standard `verify` registry and timing-v2 census CSV. The current corpus has 55
+routine tier-1 rows and 15 tier-2 rows outside that default population. Campaign
+pins and declarations move only after the standard `run`, standard `verify`, and
+standard recorder work directly with the intended declaration; this L2 change does
+not edit them.
 
-L2 shape and layout mechanics exist, but timing away from reference extents is
-unverified. Corpus licensing, tier-2 hosts and official campaign recording are
-separate open items.
+L2 shape and layout mechanics exist, but no L2 timing validity or scientific
+verdict follows from verification alone. Away-from-reference operand evidence,
+final probes, and paired timing acceptance remain separate work.
