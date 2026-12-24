@@ -1463,66 +1463,6 @@ unsafe fn run_team<T: Element>(
         .map_err(ExecError::from)
 }
 
-/// Test-only record of the team route: which thread ran which cell, in which
-/// domain and on which panel, and every panel slice a thread packed into.
-#[cfg(test)]
-pub(crate) mod team_trace {
-    use std::sync::Mutex;
-    use std::thread::ThreadId;
-
-    /// `(thread, participant, domain ordinal, place, panel base, panel bytes)`.
-    pub(crate) type Cell = (
-        ThreadId,
-        usize,
-        usize,
-        threadteam::ParticipantPlace,
-        usize,
-        usize,
-    );
-
-    /// `(thread, start of the packed slice)`.
-    pub(crate) type Pack = (ThreadId, usize);
-    type Record = (Vec<Cell>, Vec<Pack>);
-
-    static ON: Mutex<Option<Record>> = Mutex::new(None);
-
-    fn with(f: impl FnOnce(&mut Record)) {
-        let mut g = ON.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(rec) = g.as_mut() {
-            f(rec);
-        }
-    }
-
-    pub(crate) fn cell(
-        t: usize,
-        ord: usize,
-        place: threadteam::ParticipantPlace,
-        base: usize,
-        len: usize,
-    ) {
-        let me = std::thread::current().id();
-        with(|r| r.0.push((me, t, ord, place, base, len)));
-    }
-
-    pub(crate) fn pack(ptr: usize) {
-        let me = std::thread::current().id();
-        with(|r| r.1.push((me, ptr)));
-    }
-
-    /// Run `f` with recording on and return what it recorded. Serialised:
-    /// one recording at a time.
-    pub(crate) fn record(f: impl FnOnce()) -> Record {
-        static ONE: Mutex<()> = Mutex::new(());
-        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-        *ON.lock().unwrap_or_else(|e| e.into_inner()) = Some(Default::default());
-        f();
-        ON.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-            .unwrap_or_default()
-    }
-}
-
 /// `D = op_D(beta * op_C(C))` for an empty contraction, one cache block of the
 /// output at a time: the scatter entries of a block are gathered into a small
 /// stack buffer rather than expanded for the whole role.
@@ -1739,5 +1679,65 @@ fn call_shape<T: Element>(
         grid_off,
         kd,
         ap_len,
+    }
+}
+
+/// Test-only record of the team route: which thread ran which cell, in which
+/// domain and on which panel, and every panel slice a thread packed into.
+#[cfg(test)]
+pub(crate) mod team_trace {
+    use std::sync::Mutex;
+    use std::thread::ThreadId;
+
+    /// `(thread, participant, domain ordinal, place, panel base, panel bytes)`.
+    pub(crate) type Cell = (
+        ThreadId,
+        usize,
+        usize,
+        threadteam::ParticipantPlace,
+        usize,
+        usize,
+    );
+
+    /// `(thread, start of the packed slice)`.
+    pub(crate) type Pack = (ThreadId, usize);
+    type Record = (Vec<Cell>, Vec<Pack>);
+
+    static ON: Mutex<Option<Record>> = Mutex::new(None);
+
+    fn with(f: impl FnOnce(&mut Record)) {
+        let mut g = ON.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(rec) = g.as_mut() {
+            f(rec);
+        }
+    }
+
+    pub(crate) fn cell(
+        t: usize,
+        ord: usize,
+        place: threadteam::ParticipantPlace,
+        base: usize,
+        len: usize,
+    ) {
+        let me = std::thread::current().id();
+        with(|r| r.0.push((me, t, ord, place, base, len)));
+    }
+
+    pub(crate) fn pack(ptr: usize) {
+        let me = std::thread::current().id();
+        with(|r| r.1.push((me, ptr)));
+    }
+
+    /// Run `f` with recording on and return what it recorded. Serialised:
+    /// one recording at a time.
+    pub(crate) fn record(f: impl FnOnce()) -> Record {
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        *ON.lock().unwrap_or_else(|e| e.into_inner()) = Some(Default::default());
+        f();
+        ON.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .unwrap_or_default()
     }
 }
