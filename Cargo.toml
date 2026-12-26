@@ -26,11 +26,11 @@ rust-version = "1.89"
 # requirement would instead force a coordinated release of tcontract, cpueinsum
 # and tlinalg for every strided patch (tensor4all/tenferro-rs#2214).
 # Placement lives in `threadteam`: every fan-out entry takes an `Exec` token.
-strided-basic = { version = "0.19.0", default-features = false }
+strided-basic = { version = "0.19.3", default-features = false }
 threadteam = { version = "0.7" }
-strided-view = { version = "0.19.0" }
-strided-perm = { version = "0.19.0" }
-strided-kernel = { version = "0.19.0" }
+strided-view = { version = "0.19.3" }
+strided-perm = { version = "0.19.3" }
+strided-kernel = { version = "0.19.3" }
 tcontract-kernel = { version = "0.18.1", path = "crates/tcontract-kernel", default-features = false }
 t4a-cost = { version = "0.1.0", path = "crates/t4a-cost" }
 t4a-desc = { version = "0.1.1", path = "crates/t4a-desc" }
