@@ -11,13 +11,13 @@
 //! * **worker buffers** — the packed A block, the accumulator tile and the
 //!   scratch vector of one thread. They are allocated by the thread that will
 //!   write them, which is what makes their first touch local to the node that
-//!   keeps using them. The owner maps each thread to its slot, so a lookup is
-//!   O(1) and the mapping dies with the owner: the storage is the owner's, the
-//!   entry is only an index, and a slot that has been trimmed is simply
-//!   re-created.
-//! * **team sets** — the shared packed B panel, the team's scatter vectors and
-//!   its barriers. They are taken exclusively for the duration of a call and
-//!   returned on drop, so two concurrent executes can never share one.
+//!   keeps using them. Each thread's slot also keeps the one-participant
+//!   packed B panel and block-scatter vector, so a warm one-participant call
+//!   takes no provider-wide lock.
+//! * **team sets** — for a call with more than one participant, the shared
+//!   packed B panel, the team's scatter vectors and its barriers. They are
+//!   taken exclusively for the duration of a call and returned on drop, so two
+//!   concurrent executes can never share one.
 //!
 //! On a token minted by a persistent [`threadteam::Team`] the drivers keep the
 //! worker buffers and the packed B panels in the team's own workspace
@@ -26,22 +26,28 @@
 //!
 //! # Exclusivity
 //!
-//! A slot that is *in the owner's map* is touched only while the map lock is
-//! held. A slot that is *checked out* is not in the map at all: the thread that
-//! checked it out is its only owner until it is returned, so a re-entrant call
-//! on that thread finds nothing and allocates fresh call-local buffers instead
-//! of aliasing the ones its outer call is using (waiting for itself would
-//! deadlock). `trim` and the accounting snapshot therefore never observe a slot
-//! another thread is writing.
+//! Each worker slot has its own lock, and the provider-wide state is only the
+//! slot registry and the shared team-set free list. A thread finds its slot
+//! through a non-owning thread-local cache of `Weak` handles keyed by the
+//! provider's never-reused key; the storage is still the provider's and is
+//! freed when it drops, and expired entries are pruned on every lookup. A
+//! slot's contents are touched only while that slot's lock is held, except for
+//! a checked-out part (`worker` or one-participant `single` set): it is taken
+//! out of the slot, which becomes `None` so a re-entrant call on the same
+//! thread finds nothing and allocates fresh call-local buffers instead of
+//! aliasing the ones its outer call is using (waiting for itself would
+//! deadlock). No slot lock is held across a callback or a preparation that may
+//! re-enter or panic; `trim` and the accounting snapshot visit every slot
+//! under its own lock and therefore never observe or free a checked-out part.
 //!
 //! `ArenaProvider::traced()` additionally records every growth's thread and
 //! size, which is how the tests prove that a worker's buffers were allocated by
 //! the worker. Tracing is off by default and only covers buffers the owner
 //! keeps; the fresh re-entrant path is not traced.
 
-use std::collections::HashMap;
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Barrier, Mutex};
+use std::sync::{Arc, Barrier, Mutex, Weak};
 
 /// The 4096-byte alignment every buffer in the workspace has.
 const PAGE: usize = 4096;
@@ -374,12 +380,33 @@ impl TeamSet {
         }
     }
 
+    /// The one-participant preparation: only the block-scatter vector is used.
+    /// A single participant has no barrier and no domain table, so neither is
+    /// allocated for it.
+    fn prepare_single(&mut self, req: &WorkspaceReq) {
+        self.scatter.clear();
+        self.scatter.reserve(req.team_scatter);
+        self.barriers.clear();
+        self.widths.clear();
+        self.ordinal.clear();
+        self.pm = 1;
+        self.pn = 1;
+    }
+
     fn bytes(&self) -> usize {
         self.b.cap_bytes()
             + self.scatter.capacity() * core::mem::size_of::<i64>()
             + self.barriers.capacity() * core::mem::size_of::<Barrier>()
             + (self.widths.capacity() + self.ordinal.capacity()) * core::mem::size_of::<usize>()
     }
+}
+
+/// Where a lease's set returns on drop: the shared free list, or the
+/// calling thread's worker slot for a one-participant call.
+#[derive(Debug)]
+enum LeaseDest {
+    Shared,
+    Worker(Arc<SlotCell>),
 }
 
 /// An exclusive loan of a team set, returned to its owner on drop.
@@ -390,6 +417,7 @@ impl TeamSet {
 pub struct TeamLease<'a> {
     owner: &'a ArenaProvider,
     set: Option<TeamSet>,
+    dest: LeaseDest,
     /// Bytes this lease has added to the owner's leased total.
     billed: usize,
 }
@@ -405,10 +433,20 @@ impl<'a> TeamLease<'a> {
         let after = set.b.cap_bytes();
         if after != before {
             let delta = after as isize - before as isize;
-            let mut st = lock(&self.owner.state);
-            st.owned = add_signed(st.owned, delta, "retained bytes");
-            st.leased = add_signed(st.leased, delta, "leased bytes");
-            st.panel = add_signed(st.panel, delta, "panel bytes");
+            match &self.dest {
+                LeaseDest::Shared => {
+                    let mut pool = lock_shared(&self.owner.teams);
+                    pool.owned = add_signed(pool.owned, delta, "retained bytes");
+                    pool.leased = add_signed(pool.leased, delta, "leased bytes");
+                    pool.panel = add_signed(pool.panel, delta, "panel bytes");
+                }
+                LeaseDest::Worker(cell) => {
+                    let mut st = lock(&cell.state);
+                    st.single_billed = add_signed(st.single_billed, delta, "leased bytes");
+                    st.single_panel_billed =
+                        add_signed(st.single_panel_billed, delta, "panel bytes");
+                }
+            }
             self.billed = add_signed(self.billed, delta, "billed bytes");
         }
         ptr
@@ -464,13 +502,26 @@ impl<'a> TeamLease<'a> {
 impl Drop for TeamLease<'_> {
     fn drop(&mut self) {
         if let Some(set) = self.set.take() {
-            let mut st = lock(&self.owner.state);
-            // The scatter vector may have been resized through `scatter_mut`
-            // without going through `panel`, so settle both directions.
-            let delta = set.bytes() as isize - self.billed as isize;
-            st.owned = add_signed(st.owned, delta, "retained bytes");
-            st.leased = sub(st.leased, self.billed, "leased bytes");
-            st.teams.push(set);
+            match &self.dest {
+                LeaseDest::Shared => {
+                    let mut pool = lock_shared(&self.owner.teams);
+                    // The scatter vector may have been resized through `scatter_mut`
+                    // without going through `panel`, so settle both directions.
+                    let delta = set.bytes() as isize - self.billed as isize;
+                    pool.owned = add_signed(pool.owned, delta, "retained bytes");
+                    pool.leased = sub(pool.leased, self.billed, "leased bytes");
+                    pool.teams.push(set);
+                }
+                LeaseDest::Worker(cell) => {
+                    let mut st = lock(&cell.state);
+                    // INVARIANT: this lease is the only holder of the slot's
+                    // single set, so `single` is None here; the slot lock is
+                    // never held across a callback that may re-enter.
+                    st.single = Some(set);
+                    st.single_billed = 0;
+                    st.single_panel_billed = 0;
+                }
+            }
         }
     }
 }
@@ -495,6 +546,10 @@ pub trait WorkspaceProvider: sealed::Sealed + Sync {
     fn with_worker(&self, req: &WorkspaceReq, f: &mut dyn FnMut(*mut u8, *mut u8, &mut Vec<i64>));
 
     /// Take the team set for `pm x pn`, exclusively, until the lease drops.
+    ///
+    /// A one-participant request (`pm == 1 && pn == 1`) uses the calling
+    /// thread's worker slot (its packed `B` panel and block-scatter vector),
+    /// falling back to the shared free list on a re-entrant call.
     fn take_team(&self, req: &WorkspaceReq, pm: usize, pn: usize) -> TeamLease<'_>;
 
     /// Take a team set shaped by a region's domains (tcontract-rs#239): the
@@ -518,26 +573,76 @@ pub trait WorkspaceProvider: sealed::Sealed + Sync {
     fn trim(&self);
 }
 
-/// What one owner holds and lends. One lock covers the storage maps and the
-/// counters, so a snapshot and an update share one synchronization boundary.
+/// The shared team-set free list and its accounting.
 #[derive(Debug, Default)]
-struct State {
-    /// The worker slot each thread uses with this owner, created on that
-    /// thread's first call and kept until the owner is dropped.
-    threads: HashMap<std::thread::ThreadId, u64>,
-    workers: HashMap<u64, WorkerSlot>,
+struct TeamPool {
     teams: Vec<TeamSet>,
-    /// Capacity of everything owned, idle or in use.
+    /// Capacity of the shared sets, idle or leased.
     owned: usize,
     /// The part of `owned` lent to a call right now.
     leased: usize,
-    /// Capacity of the team panels alone, idle or leased. Independent of which
-    /// workers happened to take part, so a test can compare two runs of one
-    /// shape.
+    /// Capacity of the shared team panels alone, idle or leased.
     panel: usize,
 }
 
-/// A workspace owner: per-thread worker slots plus a free list of team sets.
+/// One thread's slot. Its lock covers only this slot; a checked-out part is
+/// removed from the slot (`None`) so the lock is never held across a callback.
+#[derive(Debug)]
+struct SlotCell {
+    state: Mutex<SlotState>,
+}
+
+/// What one thread's slot holds: its worker buffers and the one-participant
+/// team set (packed B panel and block scatter). Retained capacity is derived
+/// from the stored parts, or from the billed capacity while a part is checked
+/// out, so a checked-out part is counted at its checkout capacity until it
+/// returns (the documented estimate).
+#[derive(Debug)]
+struct SlotState {
+    worker: Option<WorkerSlot>,
+    /// Capacity of the checked-out worker buffers, zero while idle.
+    worker_billed: usize,
+    single: Option<TeamSet>,
+    /// Capacity of the checked-out one-participant set, zero while idle.
+    single_billed: usize,
+    /// Panel capacity of the checked-out one-participant set, zero while idle.
+    single_panel_billed: usize,
+}
+
+impl SlotState {
+    fn new(owner: u64) -> Self {
+        Self {
+            worker: Some(WorkerSlot::new(owner)),
+            worker_billed: 0,
+            single: Some(TeamSet::default()),
+            single_billed: 0,
+            single_panel_billed: 0,
+        }
+    }
+
+    fn retained(&self) -> usize {
+        self.worker
+            .as_ref()
+            .map_or(self.worker_billed, WorkerSlot::bytes)
+            + self
+                .single
+                .as_ref()
+                .map_or(self.single_billed, TeamSet::bytes)
+    }
+
+    fn leased(&self) -> usize {
+        self.worker_billed + self.single_billed
+    }
+
+    fn panel(&self) -> usize {
+        self.single
+            .as_ref()
+            .map_or(self.single_panel_billed, |set| set.b.cap_bytes())
+    }
+}
+
+/// A workspace owner: per-thread worker slots plus a free list of shared team
+/// sets.
 ///
 /// One per owner — never process-global — so a lease always returns to the
 /// provider that issued it and no second owner can borrow it.
@@ -546,8 +651,11 @@ pub struct ArenaProvider {
     /// Process-unique and never recycled, so a trace or a diagnostic can never
     /// be confused with another provider that happens to share an address.
     key: u64,
-    state: Mutex<State>,
-    next_worker: AtomicU64,
+    /// Every thread's slot, for `stats` and `trim` to visit. Warm calls find
+    /// their own slot through the thread-local `Weak` cache below and do not
+    /// touch this lock.
+    slots: Mutex<Vec<Arc<SlotCell>>>,
+    teams: Mutex<TeamPool>,
     traced: u64,
 }
 
@@ -560,8 +668,31 @@ impl Default for ArenaProvider {
 static NEXT_PROVIDER: AtomicU64 = AtomicU64::new(1);
 static TRACE: Mutex<Vec<(u64, std::thread::ThreadId, usize)>> = Mutex::new(Vec::new());
 
+#[cfg(test)]
+static SHARED_ACQUISITIONS: AtomicU64 = AtomicU64::new(0);
+
+// The non-owning per-thread lookup cache: each entry is only a `Weak` handle
+// to a provider-owned slot, keyed by the provider's never-reused key. It
+// stores no storage and keeps no provider alive; expired entries are pruned
+// on every lookup, and provider drop clears the last strong handles. This is
+// the lookup index described by the old thread-to-slot map, without a lock on
+// the warm path. Its size is bounded by the providers this thread has used
+// and that are still alive.
+thread_local! {
+    static SLOT_CACHE: RefCell<Vec<(u64, Weak<SlotCell>)>> = const { RefCell::new(Vec::new()) };
+}
+
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Lock a provider-wide lock (the slot registry or the shared team pool), as
+/// opposed to a per-slot lock. Under `cfg(test)` the acquisitions are counted
+/// so a test can prove a warm one-participant call takes none.
+fn lock_shared<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    #[cfg(test)]
+    SHARED_ACQUISITIONS.fetch_add(1, Ordering::Relaxed);
+    lock(m)
 }
 
 /// `value + delta`, rejecting a decrement below zero. Every caller establishes
@@ -588,8 +719,8 @@ impl ArenaProvider {
     pub fn new() -> Self {
         Self {
             key: NEXT_PROVIDER.fetch_add(1, Ordering::Relaxed),
-            state: Mutex::new(State::default()),
-            next_worker: AtomicU64::new(0),
+            slots: Mutex::new(Vec::new()),
+            teams: Mutex::new(TeamPool::default()),
             traced: 0,
         }
     }
@@ -618,12 +749,56 @@ impl ArenaProvider {
         mine
     }
 
+    /// This thread's slot, created on its first call with this owner. The
+    /// warm path upgrades a `Weak` from the thread-local cache and takes no
+    /// provider-wide lock.
+    fn slot_cell(&self) -> Arc<SlotCell> {
+        SLOT_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            let mut found = None;
+            cache.retain(|(key, weak)| match weak.upgrade() {
+                Some(cell) => {
+                    if *key == self.key && found.is_none() {
+                        found = Some(cell);
+                    }
+                    true
+                }
+                None => false,
+            });
+            if let Some(cell) = found {
+                return cell;
+            }
+            let cell = Arc::new(SlotCell {
+                state: Mutex::new(SlotState::new(self.traced)),
+            });
+            lock_shared(&self.slots).push(Arc::clone(&cell));
+            cache.push((self.key, Arc::downgrade(&cell)));
+            cell
+        })
+    }
+
+    fn totals(&self) -> (usize, usize, usize) {
+        let cells = lock_shared(&self.slots).clone();
+        let (mut retained, mut leased, mut panel) = (0usize, 0usize, 0usize);
+        for cell in cells {
+            let st = lock(&cell.state);
+            retained += st.retained();
+            leased += st.leased();
+            panel += st.panel();
+        }
+        let pool = lock_shared(&self.teams);
+        retained += pool.owned;
+        leased += pool.leased;
+        panel += pool.panel;
+        (retained, leased, panel)
+    }
+
     /// Bytes currently retained and leased, for accounting by the host.
     pub fn stats(&self) -> WorkspaceStats {
-        let st = lock(&self.state);
+        let (retained_bytes, leased_bytes, _) = self.totals();
         WorkspaceStats {
-            retained_bytes: st.owned,
-            leased_bytes: st.leased,
+            retained_bytes,
+            leased_bytes,
         }
     }
 
@@ -632,52 +807,21 @@ impl ArenaProvider {
         self.stats().retained_bytes
     }
 
-    /// How many worker slots this owner has created, one per thread that ran
-    /// a call with it. The persistent-[`threadteam::Team`] path keeps its
-    /// worker buffers in the team's workspace, so it creates none
-    /// (tcontract-rs#239).
+    /// How many worker slots this owner has created, one per thread that has
+    /// used it through `with_worker` or a one-participant team lease. The
+    /// persistent-[`threadteam::Team`] path keeps its worker buffers in the
+    /// team's workspace, so it creates none (tcontract-rs#239).
     pub fn worker_slots(&self) -> usize {
-        lock(&self.state).threads.len()
+        lock_shared(&self.slots).len()
     }
 
-    /// Panel bytes retained, idle or leased. Unlike
-    /// [`ArenaProvider::retained_bytes`] this does not depend on which workers
-    /// happened to take part, so it is what a test can compare between two runs
-    /// of one shape.
+    /// Panel bytes retained, idle or leased, summed over the shared team sets
+    /// and every worker slot's one-participant set. A one-participant call
+    /// keeps its panel in the calling thread's slot, so the total follows the
+    /// workers that have taken part; two runs with the same participating
+    /// workers and shape reuse the same capacity.
     pub fn retained_panel_bytes(&self) -> usize {
-        lock(&self.state).panel
-    }
-
-    /// Check this thread's slot out of the map, or `None` when the thread
-    /// already holds it (a re-entrant call).
-    fn checkout(&self) -> Option<(u64, WorkerSlot, usize)> {
-        let thread = std::thread::current().id();
-        let mut st = lock(&self.state);
-        let index = match st.threads.get(&thread) {
-            Some(&index) => index,
-            None => {
-                let index = self.next_worker.fetch_add(1, Ordering::Relaxed);
-                st.threads.insert(thread, index);
-                // A fresh slot owns nothing yet, so the counters do not move.
-                return Some((index, WorkerSlot::new(self.traced), 0));
-            }
-        };
-        // The handle exists; a missing slot means an outer call holds it.
-        let slot = st.workers.remove(&index)?;
-        let billed = slot.bytes();
-        st.leased += billed;
-        Some((index, slot, billed))
-    }
-
-    /// Return a checked-out slot, settling both accounting directions.
-    fn give_back(&self, index: u64, slot: WorkerSlot, billed: usize) {
-        let delta = slot.bytes() as isize - billed as isize;
-        let mut st = lock(&self.state);
-        // `owned` follows the slot's capacity; `leased` gives back exactly what
-        // checkout added, since growth was never lent to anyone else.
-        st.owned = add_signed(st.owned, delta, "retained bytes");
-        st.leased = sub(st.leased, billed, "leased bytes");
-        st.workers.insert(index, slot);
+        self.totals().2
     }
 }
 
@@ -693,29 +837,29 @@ impl Drop for ArenaProvider {
     }
 }
 
-/// Returns a checked-out slot even when the callback unwinds.
+/// Returns a checked-out worker slot even when the callback unwinds.
 struct SlotGuard<'a> {
-    owner: &'a ArenaProvider,
-    index: u64,
+    cell: &'a SlotCell,
     slot: Option<WorkerSlot>,
-    billed: usize,
 }
 
 impl Drop for SlotGuard<'_> {
     fn drop(&mut self) {
         if let Some(slot) = self.slot.take() {
-            self.owner.give_back(self.index, slot, self.billed);
+            let mut st = lock(&self.cell.state);
+            st.worker_billed = 0;
+            st.worker = Some(slot);
         }
     }
 }
 
 impl ArenaProvider {
-    /// Pop (or create) a team set, prepare it with `prepare`, and lend it,
-    /// settling the accounting in both directions.
-    fn lease_with(&self, prepare: impl FnOnce(&mut TeamSet)) -> TeamLease<'_> {
+    /// Pop (or create) a shared team set, prepare it with `prepare`, and lend
+    /// it, settling the accounting in both directions.
+    fn lease_shared_with(&self, prepare: impl FnOnce(&mut TeamSet)) -> TeamLease<'_> {
         let (mut set, before, before_panel) = {
-            let mut st = lock(&self.state);
-            let set = st.teams.pop().unwrap_or_default();
+            let mut pool = lock_shared(&self.teams);
+            let set = pool.teams.pop().unwrap_or_default();
             let (bytes, panel) = (set.bytes(), set.b.cap_bytes());
             (set, bytes, panel)
         };
@@ -731,14 +875,68 @@ impl ArenaProvider {
         prepare(&mut set);
         let after = set.bytes();
         teardown.armed = false;
-        let mut st = lock(&self.state);
-        st.owned = add_signed(st.owned, after as isize - before as isize, "retained bytes");
+        let mut pool = lock_shared(&self.teams);
+        pool.owned = add_signed(pool.owned, after as isize - before as isize, "retained bytes");
         // `prepare` touches the scatter vector and the barriers, never the panel.
-        st.leased += after;
-        drop(st);
+        pool.leased += after;
+        drop(pool);
         TeamLease {
             owner: self,
             set: Some(set),
+            dest: LeaseDest::Shared,
+            billed: after,
+        }
+    }
+
+    /// Take the calling thread's one-participant set out of its slot. A
+    /// re-entrant call on the same thread finds it absent and falls back to the
+    /// shared free list, exactly as a nested team lease always did.
+    fn lease_single(&self, req: &WorkspaceReq) -> TeamLease<'_> {
+        let cell = self.slot_cell();
+        let mut set = {
+            let mut st = lock(&cell.state);
+            match st.single.take() {
+                Some(set) => set,
+                None => {
+                    drop(st);
+                    return self.lease_shared_with(|set| set.prepare(req, 1, 1));
+                }
+            }
+        };
+        // `prepare_single` can panic; a dropped set must not leave the slot
+        // with `single = None`, or the thread would lose its reusable set.
+        struct SingleTeardown<'a> {
+            cell: &'a SlotCell,
+            armed: bool,
+        }
+        impl Drop for SingleTeardown<'_> {
+            fn drop(&mut self) {
+                if self.armed {
+                    let mut st = lock(&self.cell.state);
+                    st.single = Some(TeamSet::default());
+                    st.single_billed = 0;
+                    st.single_panel_billed = 0;
+                }
+            }
+        }
+        let mut teardown = SingleTeardown {
+            cell: &cell,
+            armed: true,
+        };
+        set.prepare_single(req);
+        let after = set.bytes();
+        let panel = set.b.cap_bytes();
+        {
+            let mut st = lock(&cell.state);
+            st.single_billed = after;
+            st.single_panel_billed = panel;
+        }
+        teardown.armed = false;
+        drop(teardown);
+        TeamLease {
+            owner: self,
+            set: Some(set),
+            dest: LeaseDest::Worker(cell),
             billed: after,
         }
     }
@@ -746,15 +944,24 @@ impl ArenaProvider {
 
 impl WorkspaceProvider for ArenaProvider {
     fn with_worker(&self, req: &WorkspaceReq, f: &mut dyn FnMut(*mut u8, *mut u8, &mut Vec<i64>)) {
-        let Some((index, slot, billed)) = self.checkout() else {
-            return fresh_worker(req, f);
+        let cell = self.slot_cell();
+        let slot = {
+            let mut st = lock(&cell.state);
+            match st.worker.take() {
+                Some(worker) => {
+                    st.worker_billed = worker.bytes();
+                    worker
+                }
+                None => {
+                    drop(st);
+                    return fresh_worker(req, f);
+                }
+            }
         };
         // Armed before any growth, so a preparation unwind returns the slot too.
         let mut guard = SlotGuard {
-            owner: self,
-            index,
+            cell: &cell,
             slot: Some(slot),
-            billed,
         };
         let slot = guard.slot.as_mut().expect("guard holds its slot");
         slot.a.ensure(req.a_bytes);
@@ -766,7 +973,11 @@ impl WorkspaceProvider for ArenaProvider {
     }
 
     fn take_team(&self, req: &WorkspaceReq, pm: usize, pn: usize) -> TeamLease<'_> {
-        self.lease_with(|set| set.prepare(req, pm, pn))
+        if pm == 1 && pn == 1 {
+            self.lease_single(req)
+        } else {
+            self.lease_shared_with(|set| set.prepare(req, pm, pn))
+        }
     }
 
     fn take_team_domains(
@@ -775,20 +986,26 @@ impl WorkspaceProvider for ArenaProvider {
         places: &[threadteam::ParticipantPlace],
         domains: &[threadteam::DomainKey],
     ) -> TeamLease<'_> {
-        self.lease_with(|set| set.prepare_domains(req, places, domains))
+        self.lease_shared_with(|set| set.prepare_domains(req, places, domains))
     }
 
     fn trim(&self) {
-        let mut st = lock(&self.state);
-        let idle_slots: usize = st.workers.values().map(|s| s.bytes()).sum();
-        let idle_teams: usize = st.teams.iter().map(|t| t.bytes()).sum();
-        let idle_panels: usize = st.teams.iter().map(|t| t.b.cap_bytes()).sum();
-        for slot in st.workers.values_mut() {
-            slot.trim();
+        let cells = lock_shared(&self.slots).clone();
+        for cell in cells {
+            let mut st = lock(&cell.state);
+            if let Some(slot) = st.worker.as_mut() {
+                slot.trim();
+            }
+            if st.single.is_some() {
+                st.single = Some(TeamSet::default());
+            }
         }
-        st.teams.clear();
-        st.owned = sub(st.owned, idle_slots + idle_teams, "retained bytes");
-        st.panel = sub(st.panel, idle_panels, "panel bytes");
+        let mut pool = lock_shared(&self.teams);
+        let idle_teams: usize = pool.teams.iter().map(TeamSet::bytes).sum();
+        let idle_panels: usize = pool.teams.iter().map(|t| t.b.cap_bytes()).sum();
+        pool.teams.clear();
+        pool.owned = sub(pool.owned, idle_teams, "retained bytes");
+        pool.panel = sub(pool.panel, idle_panels, "panel bytes");
     }
 }
 
@@ -805,9 +1022,9 @@ impl Drop for Teardown<'_> {
         if !self.armed {
             return;
         }
-        let mut st = lock(&self.owner.state);
-        st.owned = sub(st.owned, self.before, "retained bytes");
-        st.panel = sub(st.panel, self.before_panel, "panel bytes");
+        let mut pool = lock_shared(&self.owner.teams);
+        pool.owned = sub(pool.owned, self.before, "retained bytes");
+        pool.panel = sub(pool.panel, self.before_panel, "panel bytes");
     }
 }
 
@@ -833,7 +1050,11 @@ fn fresh_worker(req: &WorkspaceReq, f: &mut dyn FnMut(*mut u8, *mut u8, &mut Vec
 /// [`Workspace::req`] before any write. The bound is grow-only and component-wise:
 /// [`Workspace::reserve`] keeps the maximum of each field, so a large A block
 /// does not stand in for a missing B panel. A parallel executor must call
-/// [`Workspace::prepare_for`] so every worker slot is warmed before the execute.
+/// [`Workspace::prepare_for`] so every worker slot and a shared team set are
+/// warmed before the execute. A one-participant call keeps its packed B panel
+/// and block scatter in the calling thread's slot, so a workspace executed on
+/// a thread other than the one that created it warms that thread's slot on its
+/// first call.
 ///
 /// # Examples
 ///
@@ -856,8 +1077,9 @@ pub struct Workspace {
 
 impl Workspace {
     /// A workspace sized and warmed for `req`: the worker slot of the calling
-    /// thread and one team set are grown to hold it, so a later execute within
-    /// the bound does not grow the arena.
+    /// thread (including its one-participant B panel and block scatter) is
+    /// grown to hold it, so a later one-participant execute within the bound
+    /// does not grow the arena.
     pub fn with_req(req: &WorkspaceReq) -> Self {
         let mut ws = Self {
             arena: ArenaProvider::new(),
@@ -905,7 +1127,12 @@ impl Workspace {
     /// `broadcast` runs the closure on `budget` distinct workers, one call to
     /// `with_worker` each; a context that cannot co-schedule (a token produced
     /// by `fork`, or a caller that is a worker of the pool) keeps the calling
-    /// thread's slot only.
+    /// thread's slot only. For a parallel budget it also warms one shared team
+    /// set (the multi-participant panel, scatter vectors and barriers).
+    ///
+    /// A one-participant call keeps its panel and block scatter in the calling
+    /// thread's slot; `prepare_for` warms the executor's worker slots, not a
+    /// different calling thread's slot.
     ///
     /// A token minted by a persistent [`threadteam::Team`]
     /// ([`threadteam::Exec::carries_team`]) warms nothing: the drivers keep
@@ -922,6 +1149,13 @@ impl Workspace {
             .broadcast(|_| arena.with_worker(req, &mut |_, _, _| {}));
         if warmed.is_ok() {
             self.slots = slots;
+            if slots > 1 {
+                let mut lease = arena.lease_shared_with(|set| set.prepare(req, 1, 1));
+                if req.b_bytes > 0 {
+                    lease.panel(req.b_bytes);
+                }
+                drop(lease);
+            }
         }
     }
 
@@ -936,8 +1170,9 @@ impl Workspace {
         self.arena.retained_bytes()
     }
 
-    /// First-touch the worker buffers (this thread's slot) and one team set so
-    /// the first execute within the bound allocates only the arena's bookkeeping.
+    /// First-touch this thread's worker buffers and one-participant team set
+    /// so the first execute within the bound allocates only the arena's
+    /// bookkeeping.
     fn warm(&self) {
         self.arena.with_worker(&self.req, &mut |_, _, _| {});
         let mut lease = self.arena.take_team(&self.req, 1, 1);

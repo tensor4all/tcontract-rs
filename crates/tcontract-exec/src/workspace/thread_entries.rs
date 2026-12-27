@@ -1,7 +1,14 @@
 use super::*;
 
+/// The shared-acquisition counter is process-wide, so the tests in this module
+/// run one at a time.
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn thread_slots(provider: &ArenaProvider) -> usize {
-    lock(&provider.state).threads.len()
+    provider.worker_slots()
 }
 
 fn trace_records(owner: u64) -> usize {
@@ -13,6 +20,7 @@ fn trace_records(owner: u64) -> usize {
 
 #[test]
 fn one_entry_per_thread_and_none_carried_over() {
+    let _serial = serial();
     let req = WorkspaceReq::default();
     let provider = ArenaProvider::default();
     assert_eq!(thread_slots(&provider), 0);
@@ -32,6 +40,7 @@ fn one_entry_per_thread_and_none_carried_over() {
 
 #[test]
 fn two_threads_get_two_entries() {
+    let _serial = serial();
     let provider = ArenaProvider::default();
     let barrier = std::sync::Barrier::new(2);
     std::thread::scope(|scope| {
@@ -47,6 +56,7 @@ fn two_threads_get_two_entries() {
 
 #[test]
 fn dropping_a_traced_provider_drops_its_trace_records() {
+    let _serial = serial();
     let provider = ArenaProvider::traced();
     let key = provider.key;
     provider.with_worker(
@@ -63,4 +73,57 @@ fn dropping_a_traced_provider_drops_its_trace_records() {
         0,
         "a dropped traced provider must not keep records in the process-global log"
     );
+}
+
+/// Warm one-participant calls on a shared provider take no provider-wide lock:
+/// the slot comes from the thread-local `Weak` cache, and the B panel and
+/// scatter stay in that slot. `SHARED_ACQUISITIONS` counts the registry and
+/// shared-team locks; it must not move during the timed calls.
+#[test]
+fn warm_serial_calls_take_no_shared_lock() {
+    let _serial = serial();
+    let provider = ArenaProvider::new();
+    let req = WorkspaceReq {
+        a_bytes: 4096,
+        tile_bytes: 4096,
+        b_bytes: 4096,
+        worker_scatter: 8,
+        team_scatter: 8,
+        ..Default::default()
+    };
+    let threads = 4;
+    let warm_done = std::sync::Barrier::new(threads + 1);
+    let go = std::sync::Barrier::new(threads + 1);
+    let done = std::sync::Barrier::new(threads + 1);
+    let (provider, req) = (&provider, &req);
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| {
+                provider.with_worker(req, &mut |_, _, _| {});
+                let mut lease = provider.take_team(req, 1, 1);
+                lease.panel(req.b_bytes);
+                lease.scatter_mut().push(1);
+                drop(lease);
+                warm_done.wait();
+                go.wait();
+                for _ in 0..200 {
+                    provider.with_worker(req, &mut |_, _, _| {});
+                    let mut lease = provider.take_team(req, 1, 1);
+                    lease.panel(req.b_bytes);
+                    lease.scatter_mut().push(1);
+                    drop(lease);
+                }
+                done.wait();
+            });
+        }
+        warm_done.wait();
+        let before = SHARED_ACQUISITIONS.load(Ordering::Relaxed);
+        go.wait();
+        done.wait();
+        assert_eq!(
+            SHARED_ACQUISITIONS.load(Ordering::Relaxed),
+            before,
+            "a warm one-participant call took a provider-wide lock"
+        );
+    });
 }

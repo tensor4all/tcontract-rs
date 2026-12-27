@@ -1,5 +1,11 @@
 # Execution workspace/lease boundary and worker-context routing
 
+> **Update (tcontract-rs#291, 2026-12-27):** §2.2's single state lock was replaced by
+> one lock per worker slot and a separate shared team-set pool. A one-participant call
+> keeps its packed `B` panel and block scatter in the calling thread's slot;
+> `retained_panel_bytes` now sums the shared and per-slot panels. See
+> `docs/worklogs/2026-12-27-workspace-slot-locks.md`.
+
 Status: design + implementation for tensor4all/tprims-rs#70, which is the tprims-side
 prerequisite for tensor4all/tenferro-rs#2004 (tenferro delegates CPU numerical execution
 to cpueinsum/tprims, keeps only admission and resource ownership, and no longer installs

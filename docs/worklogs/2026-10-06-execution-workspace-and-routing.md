@@ -1,5 +1,11 @@
 # Execution workspace/lease boundary and worker-context routing (#70)
 
+> **Update (tcontract-rs#291, 2026-12-27):** the single provider-wide state lock was
+> replaced by one lock per worker slot plus a separate shared team-set pool. A
+> one-participant call keeps its packed `B` panel and block scatter in the calling
+> thread's slot, `stats()`/`trim()` visit every slot, and `retained_panel_bytes` sums the
+> per-slot and shared panels. See `docs/worklogs/2026-12-27-workspace-slot-locks.md`.
+
 tcontract-side prerequisite for tensor4all/tenferro-rs#2004. Design:
 `docs/superpowers/specs/2026-10-06-execution-workspace-and-routing-design.md`.
 
@@ -125,6 +131,9 @@ is `k <= budget`; the dispatch width is the pool). All three are corrected.
 
 - One map entry per caller thread that has ever used a provider, kept after `trim` (which
   releases the buffers, not the entries). Reclaiming them needs a thread-exit hook.
+  (Updated by tcontract-rs#291: the map became one `Arc<SlotCell>` per thread in the
+  provider's slot registry, found through a non-owning thread-local `Weak` cache; the
+  entry is still kept after `trim` and dies with the provider.)
 - A checked-out worker slot is accounted at its checkout capacity while the call runs;
   `stats()` is exact whenever nothing is in flight.
 - `stats()` exactness and `pm == 1`/worker routing depend on `Plan::run` normalizing the

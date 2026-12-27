@@ -441,3 +441,217 @@ fn prepare_for_warms_every_worker_slot() {
     ws.prepare_for(&mut exec);
     assert_eq!(ws.retained_bytes(), before, "a second prepare is a no-op");
 }
+
+/// Concurrent one-participant calls on one provider each keep their own slot's
+/// buffers, B panel and block scatter, and a nested one-participant lease on the
+/// same thread gets fresh buffers from the shared free list.
+#[test]
+fn concurrent_single_participant_sets_never_share_buffers() {
+    let arena = ArenaProvider::default();
+    let req = WorkspaceReq {
+        a_bytes: 4096,
+        b_bytes: 4096,
+        team_scatter: 8,
+        ..Default::default()
+    };
+    let threads = 4;
+    let gate = std::sync::Barrier::new(threads);
+    let results = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut a_ptr = 0usize;
+                    arena.with_worker(&req, &mut |a, _, _| a_ptr = a as usize);
+                    let mut lease = arena.take_team(&req, 1, 1);
+                    let b_ptr = lease.panel(req.b_bytes) as usize;
+                    lease.scatter_mut().push(1);
+                    gate.wait();
+                    (a_ptr, b_ptr, lease.scatter().len())
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    for (i, (a, b, len)) in results.iter().enumerate() {
+        assert_eq!(*len, 1);
+        for (a2, b2, _) in results.iter().skip(i + 1) {
+            assert_ne!(a, a2, "two threads shared a worker A block");
+            assert_ne!(b, b2, "two threads shared a one-participant B panel");
+        }
+    }
+}
+
+#[test]
+fn nested_single_participant_lease_gets_fresh_buffers() {
+    let arena = ArenaProvider::default();
+    let req = WorkspaceReq {
+        b_bytes: 4096,
+        team_scatter: 4,
+        ..Default::default()
+    };
+    let mut outer = arena.take_team(&req, 1, 1);
+    let outer_panel = outer.panel(req.b_bytes) as usize;
+    outer.scatter_mut().push(1);
+    let inner_panel = {
+        let mut inner = arena.take_team(&req, 1, 1);
+        let panel = inner.panel(req.b_bytes) as usize;
+        inner.scatter_mut().push(2);
+        assert_eq!(inner.scatter().len(), 1, "inner reused outer's scatter");
+        panel
+    };
+    assert_ne!(outer_panel, inner_panel, "inner reused outer's B panel");
+    assert_eq!(outer.scatter(), &[1], "inner touched outer's scatter");
+    drop(outer);
+    // The outer set returned to this thread's slot and is reused next.
+    let mut again = arena.take_team(&req, 1, 1);
+    assert_eq!(again.panel(req.b_bytes) as usize, outer_panel);
+    assert_eq!(again.scatter().len(), 0);
+}
+
+#[test]
+fn a_panicking_single_prepare_counts_nothing_and_recovers() {
+    let arena = ArenaProvider::default();
+    let req = WorkspaceReq {
+        b_bytes: 4096,
+        team_scatter: 8,
+        ..Default::default()
+    };
+    {
+        let mut lease = arena.take_team(&req, 1, 1);
+        lease.panel(req.b_bytes);
+    }
+    assert!(arena.retained_bytes() >= 4096);
+
+    let impossible = WorkspaceReq {
+        team_scatter: usize::MAX,
+        ..Default::default()
+    };
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = arena.take_team(&impossible, 1, 1);
+    }));
+    assert!(unwound.is_err(), "the oversized request must panic");
+    assert_eq!(arena.stats(), WorkspaceStats::default(), "{:?}", arena.stats());
+    assert_eq!(arena.retained_panel_bytes(), 0, "panel capacity survived");
+
+    // The slot recovers its reusable set and grows again.
+    let mut lease = arena.take_team(&req, 1, 1);
+    let panel = lease.panel(req.b_bytes);
+    assert!(!panel.is_null());
+    drop(lease);
+    assert!(arena.retained_bytes() >= 4096);
+}
+
+#[test]
+fn a_panic_inside_a_callback_returns_the_worker_slot_with_a_live_single_lease() {
+    let arena = ArenaProvider::default();
+    let req = WorkspaceReq {
+        a_bytes: 4096,
+        b_bytes: 4096,
+        ..Default::default()
+    };
+    let mut lease = arena.take_team(&req, 1, 1);
+    lease.panel(req.b_bytes);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        arena.with_worker(&req, &mut |_, _, _| panic!("kernel panicked"));
+    }));
+    assert!(unwound.is_err());
+    let live = arena.stats();
+    assert!(live.leased_bytes >= 4096, "{live:?}");
+    assert!(live.leased_bytes <= live.retained_bytes, "{live:?}");
+    assert!(live.retained_bytes >= 8192, "worker slot lost: {live:?}");
+    arena.trim();
+    let trimmed = arena.stats();
+    assert!(
+        trimmed.leased_bytes >= 4096,
+        "trim released the live lease: {trimmed:?}"
+    );
+    assert!(trimmed.leased_bytes <= trimmed.retained_bytes, "{trimmed:?}");
+    drop(lease);
+    assert_eq!(arena.stats().leased_bytes, 0);
+    arena.trim();
+    assert_eq!(arena.stats(), WorkspaceStats::default());
+}
+
+#[test]
+fn trim_during_a_single_participant_call_keeps_live_storage() {
+    let arena = ArenaProvider::default();
+    let req = WorkspaceReq {
+        a_bytes: 1 << 16,
+        b_bytes: 1 << 16,
+        team_scatter: 8,
+        ..Default::default()
+    };
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|s| {
+        let (arena, req) = (&arena, &req);
+        let worker = s.spawn(move || {
+            // Warm this thread's worker slot so the live call is billed at its
+            // capacity while the callback waits.
+            arena.with_worker(req, &mut |_, _, _| {});
+            let mut lease = arena.take_team(req, 1, 1);
+            lease.panel(req.b_bytes);
+            arena.with_worker(req, &mut |a, _, sc| {
+                assert!(!a.is_null());
+                sc.extend([1, 2, 3]);
+                entered_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+            });
+            drop(lease);
+        });
+        entered_rx.recv().unwrap();
+        let live = arena.stats();
+        assert!(live.leased_bytes >= 2 * (1 << 16), "{live:?}");
+        assert!(live.leased_bytes <= live.retained_bytes, "{live:?}");
+        arena.trim();
+        let after_trim = arena.stats();
+        assert!(
+            after_trim.leased_bytes >= 2 * (1 << 16),
+            "trim released a live call: {after_trim:?}"
+        );
+        assert!(
+            after_trim.leased_bytes <= after_trim.retained_bytes,
+            "{after_trim:?}"
+        );
+        release_tx.send(()).unwrap();
+        worker.join().unwrap();
+    });
+    assert_eq!(arena.stats().leased_bytes, 0);
+    arena.trim();
+    assert_eq!(arena.stats(), WorkspaceStats::default());
+}
+
+/// `stats` and `trim` visit every worker slot, not only the calling thread's.
+#[test]
+fn stats_and_trim_visit_every_worker_slot() {
+    let arena = ArenaProvider::default();
+    let req = WorkspaceReq {
+        a_bytes: 1 << 15,
+        b_bytes: 1 << 15,
+        team_scatter: 16,
+        ..Default::default()
+    };
+    let threads = 4;
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| {
+                arena.with_worker(&req, &mut |_, _, _| {});
+                let mut lease = arena.take_team(&req, 1, 1);
+                lease.panel(req.b_bytes);
+                lease.scatter_mut().push(1);
+            });
+        }
+    });
+    assert_eq!(arena.worker_slots(), threads);
+    let st = arena.stats();
+    assert_eq!(st.leased_bytes, 0, "{st:?}");
+    assert!(st.retained_bytes >= threads * 2 * (1 << 15), "{st:?}");
+    assert!(arena.retained_panel_bytes() >= threads * (1 << 15));
+    arena.trim();
+    assert_eq!(arena.stats(), WorkspaceStats::default());
+    assert_eq!(arena.retained_panel_bytes(), 0);
+    assert_eq!(arena.worker_slots(), threads, "trim keeps the slot entries");
+}
