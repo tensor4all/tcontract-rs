@@ -693,25 +693,25 @@ dependencies = [
 
 [[package]]
 name = "strided-basic"
-version = "0.19.0"
+version = "0.19.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b3aebea8b26c8477952c8f38de945e896d9a7e90f17f46cfbdf0446561d177a1"
+checksum = "48511db4ff3b6fb31b3634212f2eea09bb0db8271b2309b5a841475b61bf358c"
 dependencies = [
  "num-complex",
  "num-traits",
  "strided-perm",
- "strided-view 0.19.0",
+ "strided-view 0.19.3",
  "threadteam",
  "tinyvec",
 ]
 
 [[package]]
 name = "strided-perm"
-version = "0.19.0"
+version = "0.19.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "463e961097539beb88523b71537583018d57a4f5e688c2a74d0b32e57f384fb0"
+checksum = "d96578e3e98ad95a73775d8f8f47def2663928d42c80efa0bb7acdd0cf76656f"
 dependencies = [
- "strided-view 0.19.0",
+ "strided-view 0.19.3",
  "thiserror",
  "threadteam",
  "tinyvec",
@@ -729,9 +729,9 @@ dependencies = [
 
 [[package]]
 name = "strided-traits"
-version = "0.19.0"
+version = "0.19.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3051878c4be04e0c04a2315f7fd412565a072a30bd6135449bc2958710edd8c"
+checksum = "ca59959a833180b78bb2063684634573d8f0efd585cb198076de676aa8992427"
 dependencies = [
  "num-complex",
  "num-traits",
@@ -752,13 +752,13 @@ dependencies = [
 
 [[package]]
 name = "strided-view"
-version = "0.19.0"
+version = "0.19.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "68104c2e00b807f3ce1840a940f08fff498c288c00fe12f10ac06fb66c08fc63"
+checksum = "cd074aa8fcdd002075ccd1b63f25b4b468c2095f04ccbe40dbcf21595bcf878c"
 dependencies = [
  "num-complex",
  "num-traits",
- "strided-traits 0.19.0",
+ "strided-traits 0.19.3",
  "thiserror",
  "tinyvec",
 ]
@@ -963,7 +963,7 @@ dependencies = [
  "num-traits",
  "pulp",
  "strided-basic",
- "strided-view 0.19.0",
+ "strided-view 0.19.3",
  "t4a-cost",
  "t4a-desc",
  "tcontract-exec",
