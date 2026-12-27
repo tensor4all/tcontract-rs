@@ -82,3 +82,62 @@ fn concurrent_one_thread_calls_on_one_shared_provider_scale_like_separate_provid
         "shared provider {shared:.2} us vs one per thread {private:.2} us"
     );
 }
+
+/// A nested one-participant execute on the same provider and thread gets fresh
+/// worker buffers and a separate one-participant set from the shared free list,
+/// instead of aliasing the outer call's buffers or deadlocking on its slot.
+#[test]
+fn a_nested_one_participant_execute_uses_fresh_buffers() {
+    use tcontract_exec::WorkspaceProvider;
+
+    let l = || OperandSpec::new(LayoutSpec::new(&[N, N], &[1, N as isize], 0).unwrap());
+    let labels = Labels::new(&[0, 1], &[1, 2], &[0, 2]);
+    let problem = Problem::from_labels(
+        DType::F64,
+        l(),
+        l(),
+        CSpec::Output(Op::Identity),
+        l(),
+        &labels,
+    )
+    .unwrap();
+    let plan = Plan::new(&problem, &PlanConfig::packed()).unwrap();
+    let arena = ArenaProvider::new();
+    let req = plan.workspace_req(&Exec::serial(), tcontract::OutputContract::Initialized);
+    let (a, b) = (vec![1.0; N * N], vec![2.0; N * N]);
+    let mut outer_d = vec![0.0; N * N];
+    let mut inner_d = vec![0.0; N * N];
+
+    // Hold the outer call's one-participant set and worker slot while the
+    // nested call runs on the same thread.
+    let mut lease = arena.take_team(&req, 1, 1);
+    lease.panel(req.b_bytes);
+    arena.with_worker(&req, &mut |_, _, _| {
+        let mut inner_exec = Exec::serial_with_workspace(&arena);
+        plan.execute_slices_accum(
+            &mut inner_exec,
+            1.0,
+            (&a, 0),
+            (&b, 0),
+            0.0,
+            SliceAccumulationSource::Absent,
+            (&mut inner_d, 0),
+        )
+        .unwrap();
+    });
+    drop(lease);
+
+    let mut outer_exec = Exec::serial_with_workspace(&arena);
+    plan.execute_slices_accum(
+        &mut outer_exec,
+        1.0,
+        (&a, 0),
+        (&b, 0),
+        0.0,
+        SliceAccumulationSource::Absent,
+        (&mut outer_d, 0),
+    )
+    .unwrap();
+    assert_eq!(inner_d, outer_d);
+    assert!(outer_d.iter().all(|&x| x == 2.0 * N as f64));
+}

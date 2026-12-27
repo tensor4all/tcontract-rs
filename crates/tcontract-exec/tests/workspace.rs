@@ -533,7 +533,12 @@ fn a_panicking_single_prepare_counts_nothing_and_recovers() {
         let _ = arena.take_team(&impossible, 1, 1);
     }));
     assert!(unwound.is_err(), "the oversized request must panic");
-    assert_eq!(arena.stats(), WorkspaceStats::default(), "{:?}", arena.stats());
+    assert_eq!(
+        arena.stats(),
+        WorkspaceStats::default(),
+        "{:?}",
+        arena.stats()
+    );
     assert_eq!(arena.retained_panel_bytes(), 0, "panel capacity survived");
 
     // The slot recovers its reusable set and grows again.
@@ -568,7 +573,10 @@ fn a_panic_inside_a_callback_returns_the_worker_slot_with_a_live_single_lease() 
         trimmed.leased_bytes >= 4096,
         "trim released the live lease: {trimmed:?}"
     );
-    assert!(trimmed.leased_bytes <= trimmed.retained_bytes, "{trimmed:?}");
+    assert!(
+        trimmed.leased_bytes <= trimmed.retained_bytes,
+        "{trimmed:?}"
+    );
     drop(lease);
     assert_eq!(arena.stats().leased_bytes, 0);
     arena.trim();

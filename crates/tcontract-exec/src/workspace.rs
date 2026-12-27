@@ -876,7 +876,11 @@ impl ArenaProvider {
         let after = set.bytes();
         teardown.armed = false;
         let mut pool = lock_shared(&self.teams);
-        pool.owned = add_signed(pool.owned, after as isize - before as isize, "retained bytes");
+        pool.owned = add_signed(
+            pool.owned,
+            after as isize - before as isize,
+            "retained bytes",
+        );
         // `prepare` touches the scatter vector and the barriers, never the panel.
         pool.leased += after;
         drop(pool);
