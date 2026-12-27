@@ -29,16 +29,30 @@ fn one_entry_per_thread_and_none_carried_over() {
 #[test]
 fn two_threads_get_two_entries() {
     let provider = ArenaProvider::default();
-    let barrier = std::sync::Barrier::new(2);
+    let ready = std::sync::Barrier::new(3);
+    let done = std::sync::Barrier::new(3);
     std::thread::scope(|scope| {
-        for _ in 0..2 {
-            scope.spawn(|| {
-                provider.with_worker(&WorkspaceReq::default(), &mut |_, _, _| {});
-                barrier.wait();
-            });
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                scope.spawn(|| {
+                    provider.with_worker(&WorkspaceReq::default(), &mut |_, _, _| {});
+                    ready.wait();
+                    done.wait();
+                })
+            })
+            .collect();
+        ready.wait();
+        assert_eq!(provider.worker_slots(), 2);
+        done.wait();
+        for handle in handles {
+            handle.join().unwrap();
         }
     });
-    assert_eq!(provider.worker_slots(), 2);
+    assert_eq!(
+        provider.worker_slots(),
+        0,
+        "departed threads kept their slots"
+    );
 }
 
 #[test]

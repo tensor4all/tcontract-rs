@@ -13,10 +13,16 @@ independent one-thread calls on one shared provider serialized on the lock.
 
 - Each worker slot is its own `SlotCell` with its own `Mutex<SlotState>`; the
   provider-wide state is only the slot registry (`stats`/`trim` visit every
-  slot) and the shared team-set pool. A thread finds its slot through a
+  live slot) and the shared team-set pool. A thread finds its slot through a
   non-owning thread-local cache of `Weak` handles keyed by the provider's
   never-reused key (storage stays provider-owned and is dropped with it;
-  expired entries are pruned on every lookup). No `unsafe` was added.
+  expired entries are pruned on every lookup). The cache removes the thread's
+  slot from the registry when the thread exits, so departed threads do not
+  accumulate storage; a slot with a checked-out part (for example a lease
+  moved to another thread) is marked orphaned and removed when that part
+  returns. During thread teardown, after the cache has been destroyed, a lookup
+  uses `try_with` and falls back to an unregistered call-local slot instead of
+  panicking. No `unsafe` was added.
 - A checked-out part (`worker` or one-participant `single` set) is removed from
   the slot (`None`), so a re-entrant call on the same thread gets fresh
   buffers; the slot lock is never held across a callback or preparation. A
@@ -31,13 +37,45 @@ independent one-thread calls on one shared provider serialized on the lock.
   `retained_panel_bytes()` now sums shared and per-slot panels. `trim()` trims
   idle parts of every slot and the idle shared sets, skipping live leases.
 - `Workspace::prepare_for` warms one shared team set's panel and scatter for a
-  parallel budget in addition to the worker slots; `Workspace::with_req` warms the calling
-  thread's slot (including its one-participant panel/scatter). The rustdoc
-  notes that a one-participant execute from another thread warms that thread's
-  slot on its first call.
+  parallel budget in addition to the worker slots; `Workspace::reserve` grows
+  that shared team set too when the workspace was prepared for a parallel
+  executor, so a later `prepare_for` at the same budget remains a no-op and a
+  team execute does not allocate on its hot path. `Workspace::with_req` warms
+  the calling thread's slot (including its one-participant panel/scatter). The
+  rustdoc notes that a one-participant execute from another thread warms that
+  thread's slot on its first call.
 - The `retained_panel_bytes`/`worker_slots` docs, the module doc, the driver's
   old `p == 1` ponytail note, `docs/architecture.md`, `docs/decision-log.md`
   and the earlier workspace design/worklog records were updated.
+
+## Fix round (review at `32e6f072`)
+
+The GPT review at `32e6f072` asked for four fixes, all in this head:
+
+- Departed-thread slots are released at thread exit (the TLS cache's `Drop`
+  removes the slot from the registry, with the orphaned-checkout path for a
+  lease moved to another thread), covering mixed serial and shared-team use.
+  Tests: `workspace::departed_threads_release_their_slots_for_serial_and_team_use`
+  and `concurrent_serial_workspace::departed_threads_do_not_accumulate_retained_storage`
+  (the same serial product on successive OS threads, joining each before the
+  next).
+- The TLS lookup uses `try_with`; a destructor running after the cache is
+  destroyed gets a call-local slot. Regression test:
+  `concurrent_serial_workspace::execute_in_a_tls_destructor_after_the_slot_cache_is_destroyed`.
+- `Workspace::reserve` warms the shared team panel and scatter again when the
+  workspace is prepared for a parallel executor, restoring the old team
+  warmup. Test:
+  `workspace::reserve_after_prepare_for_warms_the_shared_team_set`.
+- The 1T check is deterministic: the wall-clock comparison of two identical 1T
+  configurations was removed, and the lock-count unit test
+  (`workspace::thread_entries::warm_serial_calls_take_no_shared_lock`) is the
+  1T gate. The 8T latency gate compares paired baseline (one provider per
+  thread) and candidate (one shared provider) runs, alternating their order
+  and gating on the median within-pair ratio. The evo2 acceptance run at this
+  head is arranged by the lead and is recorded when it lands. Local checks for
+  this head: `cargo fmt --all -- --check`, `cargo clippy --workspace
+  --all-targets -- -D warnings`, `cargo test -p tcontract-exec -p tcontract`,
+  and `cargo test -p tcontract --release --test concurrent_serial_workspace`.
 
 ## Measurements
 
@@ -81,12 +119,14 @@ the installed toolchain lacks its `core`/`std` target files.
 
 ## Remaining constraints
 
-- A one-participant set and a shared team set do not exchange storage: a
+- A one-participant set and a shared team set do not exchange storage: a live
   provider that serves both serial and multi-participant shapes retains both
   capacities until `trim()`.
-- `retained_panel_bytes()` follows the workers that have taken part in
-  one-participant calls, in addition to the shared team panels.
-- Slot entries (and their `Weak` cache entries until the provider drops) are
-  still kept after `trim()`.
-- `prepare_for` warms the executor's worker slots and a shared team set, not
-  another calling thread's one-participant slot.
+- `retained_panel_bytes()` follows the live workers that have taken part in
+  one-participant calls, in addition to the shared team panels; a departed
+  thread's slot is released at thread exit.
+- `trim()` keeps the entries of live threads' slots (with their buffers freed)
+  and releases the idle shared sets; a departed thread's entry is removed at
+  thread exit.
+- `prepare_for` and `reserve` warm the executor's worker slots and one shared
+  team set, not another calling thread's one-participant slot.

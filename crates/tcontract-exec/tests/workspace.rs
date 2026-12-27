@@ -442,6 +442,42 @@ fn prepare_for_warms_every_worker_slot() {
     assert_eq!(ws.retained_bytes(), before, "a second prepare is a no-op");
 }
 
+/// `reserve` after a parallel `prepare_for` grows the shared team set too, so
+/// the second `prepare_for` at the same budget is a no-op and a team execute
+/// within the new bound does not allocate on its hot path.
+#[test]
+fn reserve_after_prepare_for_warms_the_shared_team_set() {
+    let sp = threadteam::Pool::builder().threads(2).build().unwrap();
+    let pool = Pool::borrow(&sp);
+    let mut exec = Exec::new(&pool, 2).unwrap();
+    let small = WorkspaceReq {
+        a_bytes: 4096,
+        b_bytes: 4096,
+        team_scatter: 8,
+        ..Default::default()
+    };
+    let big = WorkspaceReq {
+        b_bytes: 1 << 16,
+        team_scatter: 64,
+        ..Default::default()
+    };
+    let mut ws = Workspace::with_req(&small);
+    ws.prepare_for(&mut exec);
+    ws.reserve(&big);
+    ws.prepare_for(&mut exec);
+    let before = ws.retained_bytes();
+    let provider = ws.as_provider();
+    let mut lease = provider.take_team(&big, 2, 2);
+    lease.panel(big.b_bytes);
+    lease.scatter_mut().reserve(big.team_scatter);
+    drop(lease);
+    assert_eq!(
+        ws.retained_bytes(),
+        before,
+        "a team lease after reserve grew the warmed shared set"
+    );
+}
+
 /// Concurrent one-participant calls on one provider each keep their own slot's
 /// buffers, B panel and block scatter, and a nested one-participant lease on the
 /// same thread gets fresh buffers from the shared free list.
@@ -632,7 +668,8 @@ fn trim_during_a_single_participant_call_keeps_live_storage() {
     assert_eq!(arena.stats(), WorkspaceStats::default());
 }
 
-/// `stats` and `trim` visit every worker slot, not only the calling thread's.
+/// `stats` and `trim` visit every live worker slot, not only the calling
+/// thread's; a departed thread's slot is released at thread exit.
 #[test]
 fn stats_and_trim_visit_every_worker_slot() {
     let arena = ArenaProvider::default();
@@ -643,23 +680,91 @@ fn stats_and_trim_visit_every_worker_slot() {
         ..Default::default()
     };
     let threads = 4;
+    let ready = std::sync::Barrier::new(threads + 1);
+    let done = std::sync::Barrier::new(threads + 1);
     std::thread::scope(|s| {
-        for _ in 0..threads {
-            s.spawn(|| {
-                arena.with_worker(&req, &mut |_, _, _| {});
-                let mut lease = arena.take_team(&req, 1, 1);
-                lease.panel(req.b_bytes);
-                lease.scatter_mut().push(1);
-            });
+        let handles: Vec<_> = (0..threads)
+            .map(|_| {
+                s.spawn(|| {
+                    arena.with_worker(&req, &mut |_, _, _| {});
+                    let mut lease = arena.take_team(&req, 1, 1);
+                    lease.panel(req.b_bytes);
+                    lease.scatter_mut().push(1);
+                    drop(lease);
+                    ready.wait();
+                    done.wait();
+                })
+            })
+            .collect();
+        ready.wait();
+        assert_eq!(arena.worker_slots(), threads);
+        let st = arena.stats();
+        assert_eq!(st.leased_bytes, 0, "{st:?}");
+        assert!(st.retained_bytes >= threads * 2 * (1 << 15), "{st:?}");
+        assert!(arena.retained_panel_bytes() >= threads * (1 << 15));
+        arena.trim();
+        assert_eq!(arena.stats(), WorkspaceStats::default());
+        assert_eq!(arena.retained_panel_bytes(), 0);
+        assert_eq!(
+            arena.worker_slots(),
+            threads,
+            "trim keeps the live slot entries"
+        );
+        done.wait();
+        for handle in handles {
+            handle.join().unwrap();
         }
     });
-    assert_eq!(arena.worker_slots(), threads);
-    let st = arena.stats();
-    assert_eq!(st.leased_bytes, 0, "{st:?}");
-    assert!(st.retained_bytes >= threads * 2 * (1 << 15), "{st:?}");
-    assert!(arena.retained_panel_bytes() >= threads * (1 << 15));
+    assert_eq!(arena.worker_slots(), 0, "a departed thread kept its slot");
+    assert_eq!(arena.stats(), WorkspaceStats::default());
+}
+
+/// Slots belong to live threads: a departed thread's worker buffers and
+/// one-participant panel are released at thread exit, including when the same
+/// thread also used a shared team set.
+#[test]
+fn departed_threads_release_their_slots_for_serial_and_team_use() {
+    let arena = ArenaProvider::default();
+    let req = WorkspaceReq {
+        a_bytes: 1 << 15,
+        tile_bytes: 4096,
+        b_bytes: 1 << 15,
+        worker_scatter: 16,
+        team_scatter: 16,
+        barriers: 1,
+    };
+    let mut steady = None;
+    for _ in 0..8 {
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                arena.with_worker(&req, &mut |_, _, _| {});
+                let mut serial = arena.take_team(&req, 1, 1);
+                serial.panel(req.b_bytes);
+                serial.scatter_mut().push(1);
+                drop(serial);
+                let mut team = arena.take_team(&req, 2, 2);
+                team.panel(req.b_bytes);
+                team.scatter_mut().push(1);
+                drop(team);
+            })
+            .join()
+            .unwrap();
+        });
+        assert_eq!(arena.worker_slots(), 0, "a departed thread kept its slot");
+        let retained = arena.retained_bytes();
+        match steady {
+            Some(first) => assert_eq!(
+                retained, first,
+                "retained storage grew with departed threads"
+            ),
+            None => steady = Some(retained),
+        }
+    }
+    assert_eq!(
+        arena.retained_panel_bytes(),
+        1 << 15,
+        "only the reusable shared team panel remains"
+    );
     arena.trim();
     assert_eq!(arena.stats(), WorkspaceStats::default());
-    assert_eq!(arena.retained_panel_bytes(), 0);
-    assert_eq!(arena.worker_slots(), threads, "trim keeps the slot entries");
 }

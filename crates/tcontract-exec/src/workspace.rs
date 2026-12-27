@@ -30,15 +30,21 @@
 //! slot registry and the shared team-set free list. A thread finds its slot
 //! through a non-owning thread-local cache of `Weak` handles keyed by the
 //! provider's never-reused key; the storage is still the provider's and is
-//! freed when it drops, and expired entries are pruned on every lookup. A
-//! slot's contents are touched only while that slot's lock is held, except for
-//! a checked-out part (`worker` or one-participant `single` set): it is taken
-//! out of the slot, which becomes `None` so a re-entrant call on the same
-//! thread finds nothing and allocates fresh call-local buffers instead of
-//! aliasing the ones its outer call is using (waiting for itself would
-//! deadlock). No slot lock is held across a callback or a preparation that may
-//! re-enter or panic; `trim` and the accounting snapshot visit every slot
-//! under its own lock and therefore never observe or free a checked-out part.
+//! freed when it drops, and expired entries are pruned on every lookup. The
+//! cache also removes its slot from the registry when the thread exits, so the
+//! slots of departed threads do not accumulate; a slot with a part still
+//! checked out (for example a lease moved to another thread) is removed when
+//! that part returns. During thread teardown, after the cache has been
+//! destroyed, a lookup falls back to an unregistered call-local slot instead
+//! of panicking. A slot's contents are touched only while that slot's lock is
+//! held, except for a checked-out part (`worker` or one-participant `single`
+//! set): it is taken out of the slot, which becomes `None` so a re-entrant call
+//! on the same thread finds nothing and allocates fresh call-local buffers
+//! instead of aliasing the ones its outer call is using (waiting for itself
+//! would deadlock). No slot lock is held across a callback or a preparation
+//! that may re-enter or panic; `trim` and the accounting snapshot visit every
+//! slot under its own lock and therefore never observe or free a checked-out
+//! part.
 //!
 //! `ArenaProvider::traced()` additionally records every growth's thread and
 //! size, which is how the tests prove that a worker's buffers were allocated by
@@ -518,13 +524,16 @@ impl Drop for TeamLease<'_> {
                     pool.teams.push(set);
                 }
                 LeaseDest::Worker(cell) => {
-                    let mut st = lock(&cell.state);
-                    // INVARIANT: this lease is the only holder of the slot's
-                    // single set, so `single` is None here; the slot lock is
-                    // never held across a callback that may re-enter.
-                    st.single = Some(set);
-                    st.single_billed = 0;
-                    st.single_panel_billed = 0;
+                    {
+                        let mut st = lock(&cell.state);
+                        // INVARIANT: this lease is the only holder of the slot's
+                        // single set, so `single` is None here; the slot lock is
+                        // never held across a callback that may re-enter.
+                        st.single = Some(set);
+                        st.single_billed = 0;
+                        st.single_panel_billed = 0;
+                    }
+                    cell.reclaim_if_orphaned();
                 }
             }
         }
@@ -595,6 +604,9 @@ struct TeamPool {
 #[derive(Debug)]
 struct SlotCell {
     state: Mutex<SlotState>,
+    /// Registry this cell belongs to; empty for a call-local fallback slot
+    /// created after the thread-local cache has already been destroyed.
+    registry: Weak<Mutex<Vec<Arc<SlotCell>>>>,
 }
 
 /// What one thread's slot holds: its worker buffers and the one-participant
@@ -612,6 +624,9 @@ struct SlotState {
     single_billed: usize,
     /// Panel capacity of the checked-out one-participant set, zero while idle.
     single_panel_billed: usize,
+    /// The owning thread exited while a part was checked out; remove the slot
+    /// from the registry as soon as both parts are back.
+    orphaned: bool,
 }
 
 impl SlotState {
@@ -622,6 +637,7 @@ impl SlotState {
             single: Some(TeamSet::default()),
             single_billed: 0,
             single_panel_billed: 0,
+            orphaned: false,
         }
     }
 
@@ -642,6 +658,36 @@ impl SlotState {
     }
 }
 
+impl SlotCell {
+    fn new(owner: u64, registry: Weak<Mutex<Vec<Arc<SlotCell>>>>) -> Self {
+        Self {
+            state: Mutex::new(SlotState::new(owner)),
+            registry,
+        }
+    }
+
+    /// Drop an orphaned slot from the registry once both its parts are idle.
+    /// The state lock is released before the registry lock: `totals` and
+    /// `trim` take the registry lock, then each slot lock, never both at once.
+    fn reclaim_if_orphaned(&self) {
+        let reclaim = {
+            let mut st = lock(&self.state);
+            if st.orphaned && st.worker.is_some() && st.single.is_some() {
+                st.orphaned = false;
+                true
+            } else {
+                false
+            }
+        };
+        if reclaim {
+            if let Some(registry) = self.registry.upgrade() {
+                let mut slots = lock(&registry);
+                slots.retain(|c| !std::ptr::eq(Arc::as_ptr(c), self as *const SlotCell));
+            }
+        }
+    }
+}
+
 /// A workspace owner: per-thread worker slots plus a free list of shared team
 /// sets.
 ///
@@ -652,10 +698,12 @@ pub struct ArenaProvider {
     /// Process-unique and never recycled, so a trace or a diagnostic can never
     /// be confused with another provider that happens to share an address.
     key: u64,
-    /// Every thread's slot, for `stats` and `trim` to visit. Warm calls find
-    /// their own slot through the thread-local `Weak` cache below and do not
-    /// touch this lock.
-    slots: Mutex<Vec<Arc<SlotCell>>>,
+    /// Every live thread's slot, for `stats` and `trim` to visit. Warm calls
+    /// find their own slot through the thread-local `Weak` cache below and do
+    /// not touch this lock. The registry is shared with the cache entries only
+    /// so a thread exit can remove its own slot; the provider still owns the
+    /// slots and drops them when it drops.
+    slots: Arc<Mutex<Vec<Arc<SlotCell>>>>,
     teams: Mutex<TeamPool>,
     traced: u64,
     #[cfg(test)]
@@ -671,15 +719,63 @@ impl Default for ArenaProvider {
 static NEXT_PROVIDER: AtomicU64 = AtomicU64::new(1);
 static TRACE: Mutex<Vec<(u64, std::thread::ThreadId, usize)>> = Mutex::new(Vec::new());
 
-// The non-owning per-thread lookup cache: each entry is only a `Weak` handle
-// to a provider-owned slot, keyed by the provider's never-reused key. It
-// stores no storage and keeps no provider alive; expired entries are pruned
-// on every lookup, and provider drop clears the last strong handles. This is
-// the lookup index described by the old thread-to-slot map, without a lock on
-// the warm path. Its size is bounded by the providers this thread has used
-// and that are still alive.
+/// One cached lookup of a provider's slot for this thread.
+#[derive(Debug)]
+struct SlotCacheEntry {
+    key: u64,
+    registry: Weak<Mutex<Vec<Arc<SlotCell>>>>,
+    cell: Weak<SlotCell>,
+}
+
+impl SlotCacheEntry {
+    /// Release this thread's slot when the thread exits. An idle slot is
+    /// removed from the registry at once; a slot with a checked-out part is
+    /// marked orphaned so the part's return removes it.
+    fn release(&self) {
+        let Some(cell) = self.cell.upgrade() else {
+            return;
+        };
+        let idle = {
+            let mut st = lock(&cell.state);
+            if st.worker.is_some() && st.single.is_some() {
+                true
+            } else {
+                st.orphaned = true;
+                false
+            }
+        };
+        if idle {
+            if let Some(registry) = self.registry.upgrade() {
+                let mut slots = lock(&registry);
+                slots.retain(|c| !Arc::ptr_eq(c, &cell));
+            }
+        }
+    }
+}
+
+/// The non-owning per-thread lookup cache: each entry holds only `Weak`
+/// handles to a provider-owned slot and its registry, keyed by the provider's
+/// never-reused key. It stores no storage and keeps no provider alive; expired
+/// entries are pruned on every lookup, provider drop clears the last strong
+/// handles, and a thread exit removes its slot from the registry. This is the
+/// lookup index described by the old thread-to-slot map, without a lock on the
+/// warm path. Its size is bounded by the live providers this thread has used.
+struct SlotCache {
+    entries: Vec<SlotCacheEntry>,
+}
+
+impl Drop for SlotCache {
+    fn drop(&mut self) {
+        for entry in self.entries.drain(..) {
+            entry.release();
+        }
+    }
+}
+
 thread_local! {
-    static SLOT_CACHE: RefCell<Vec<(u64, Weak<SlotCell>)>> = const { RefCell::new(Vec::new()) };
+    static SLOT_CACHE: RefCell<SlotCache> = const {
+        RefCell::new(SlotCache { entries: Vec::new() })
+    };
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -710,7 +806,7 @@ impl ArenaProvider {
     pub fn new() -> Self {
         Self {
             key: NEXT_PROVIDER.fetch_add(1, Ordering::Relaxed),
-            slots: Mutex::new(Vec::new()),
+            slots: Arc::new(Mutex::new(Vec::new())),
             teams: Mutex::new(TeamPool::default()),
             traced: 0,
             #[cfg(test)]
@@ -759,14 +855,17 @@ impl ArenaProvider {
 
     /// This thread's slot, created on its first call with this owner. The
     /// warm path upgrades a `Weak` from the thread-local cache and takes no
-    /// provider-wide lock.
+    /// provider-wide lock. If the cache has already been destroyed (a TLS
+    /// destructor running during thread exit), an unregistered call-local slot
+    /// serves the call and is freed when it returns.
     fn slot_cell(&self) -> Arc<SlotCell> {
-        SLOT_CACHE.with(|cache| {
+        let registry = Arc::downgrade(&self.slots);
+        let cached = SLOT_CACHE.try_with(|cache| {
             let mut cache = cache.borrow_mut();
             let mut found = None;
-            cache.retain(|(key, weak)| match weak.upgrade() {
+            cache.entries.retain(|entry| match entry.cell.upgrade() {
                 Some(cell) => {
-                    if *key == self.key && found.is_none() {
+                    if entry.key == self.key && found.is_none() {
                         found = Some(cell);
                     }
                     true
@@ -776,13 +875,19 @@ impl ArenaProvider {
             if let Some(cell) = found {
                 return cell;
             }
-            let cell = Arc::new(SlotCell {
-                state: Mutex::new(SlotState::new(self.traced)),
-            });
+            let cell = Arc::new(SlotCell::new(self.traced, registry.clone()));
             self.slots_lock().push(Arc::clone(&cell));
-            cache.push((self.key, Arc::downgrade(&cell)));
+            cache.entries.push(SlotCacheEntry {
+                key: self.key,
+                registry: registry.clone(),
+                cell: Arc::downgrade(&cell),
+            });
             cell
-        })
+        });
+        match cached {
+            Ok(cell) => cell,
+            Err(_) => Arc::new(SlotCell::new(self.traced, Weak::new())),
+        }
     }
 
     fn totals(&self) -> (usize, usize, usize) {
@@ -815,10 +920,12 @@ impl ArenaProvider {
         self.stats().retained_bytes
     }
 
-    /// How many worker slots this owner has created, one per thread that has
-    /// used it through `with_worker` or a one-participant team lease. The
-    /// persistent-[`threadteam::Team`] path keeps its worker buffers in the
-    /// team's workspace, so it creates none (tcontract-rs#239).
+    /// How many live threads currently have a worker slot with this owner, one
+    /// per thread that has used it through `with_worker` or a one-participant
+    /// team lease and has not exited yet. A departed thread's slot is released
+    /// at thread exit. The persistent-[`threadteam::Team`] path keeps its
+    /// worker buffers in the team's workspace, so it creates none
+    /// (tcontract-rs#239).
     pub fn worker_slots(&self) -> usize {
         self.slots_lock().len()
     }
@@ -854,9 +961,12 @@ struct SlotGuard<'a> {
 impl Drop for SlotGuard<'_> {
     fn drop(&mut self) {
         if let Some(slot) = self.slot.take() {
-            let mut st = lock(&self.cell.state);
-            st.worker_billed = 0;
-            st.worker = Some(slot);
+            {
+                let mut st = lock(&self.cell.state);
+                st.worker_billed = 0;
+                st.worker = Some(slot);
+            }
+            self.cell.reclaim_if_orphaned();
         }
     }
 }
@@ -1119,6 +1229,9 @@ impl Workspace {
         self.req.barriers = self.req.barriers.max(req.barriers);
         if self.req != before {
             self.warm();
+            if self.slots > 1 {
+                self.warm_shared_team();
+            }
         }
     }
 
@@ -1168,11 +1281,7 @@ impl Workspace {
         if warmed.is_ok() {
             self.slots = slots;
             if slots > 1 {
-                let mut lease = arena.lease_shared_with(|set| set.prepare_scatter(req));
-                if req.b_bytes > 0 {
-                    lease.panel(req.b_bytes);
-                }
-                drop(lease);
+                self.warm_shared_team();
             }
         }
     }
@@ -1196,6 +1305,18 @@ impl Workspace {
         let mut lease = self.arena.take_team(&self.req, 1, 1);
         if self.req.b_bytes > 0 {
             lease.panel(self.req.b_bytes);
+        }
+        drop(lease);
+    }
+
+    /// Warm one shared team set's panel and scatter capacity so a
+    /// multi-participant execute within the bound does not grow the pool on
+    /// its hot path.
+    fn warm_shared_team(&self) {
+        let req = &self.req;
+        let mut lease = self.arena.lease_shared_with(|set| set.prepare_scatter(req));
+        if req.b_bytes > 0 {
+            lease.panel(req.b_bytes);
         }
         drop(lease);
     }
