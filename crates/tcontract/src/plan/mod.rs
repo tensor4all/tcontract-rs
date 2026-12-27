@@ -1300,9 +1300,9 @@ impl<T: Scalar> Plan<T> {
     /// [`Problem::span`](crate::api::Problem::span), relative to the operand's
     /// logical offset); `d` is valid for writes and nothing else accesses any of
     /// the memory for the duration of the call. D may be uninitialized when the
-    /// call is write-only (`beta` zero, or no C read): the Faer route zero-fills
-    /// it in one output pass before it forms references. A nonzero beta reading
-    /// D always requires live D.
+    /// call is write-only (`beta` zero, or no C read): the Faer route hands it
+    /// to its overwrite-only entry without forming a reference to old D. A
+    /// nonzero beta reading D always requires live D.
     #[allow(clippy::too_many_arguments)] // INVARIANT: the contraction argument set.
     pub unsafe fn execute_raw(
         &self,
@@ -1472,7 +1472,23 @@ impl<T: Scalar> Plan<T> {
     /// lane the caller asks about: the context's own for execution and for
     /// [`Plan::execution_route`], or the candidate lane of
     /// [`Plan::execution_width`].
-    fn batch_budget(&self, exec: &Exec<'_>, budget: usize) -> usize {
+    pub(crate) fn batch_budget(&self, exec: &Exec<'_>, budget: usize) -> usize {
+        self.batch_budget_with_row_lookup(exec, budget, || {
+            crate::strategy::faer_time::host_row(T::STORAGE)
+        })
+    }
+
+    /// [`Plan::batch_budget`] with the fitted-row lookup supplied by the caller;
+    /// the lookup runs only where [`crate::strategy::faer_time::uses_fitted_row`]
+    /// says the row is read.
+    pub(crate) fn batch_budget_with_row_lookup(
+        &self,
+        exec: &Exec<'_>,
+        budget: usize,
+        lookup: impl FnOnce() -> Option<crate::strategy::faer_time::Row>,
+    ) -> usize {
+        let faer_uses_row = matches!(self.strategy, Strategy::Faer(_))
+            && crate::strategy::faer_time::row_if_used(exec, budget, lookup).is_some();
         match exec.batch_policy().strategy {
             // `Auto` narrows the budget over the whole batch (the packed
             // two-stage rule's stage one).
@@ -1481,14 +1497,10 @@ impl<T: Scalar> Plan<T> {
             // (`strategy::faer_time`), and an ideal-division cap here would
             // exclude the widths that time picks past a slow regime. Without a
             // team faer runs items serially in lanes, which this narrowing still
-            // bounds; without a row the ideal rule applies as before.
-            tcontract_exec::BatchStrategy::Auto
-                if matches!(self.strategy, Strategy::Faer(_))
-                    && exec.token_ref().carries_team()
-                    && crate::strategy::faer_time::host_row(T::STORAGE).is_some() =>
-            {
-                budget
-            }
+            // bounds; without a row the ideal rule applies as before. The row is
+            // not looked up for a one-slot budget, a forced strategy or a token
+            // without a team.
+            tcontract_exec::BatchStrategy::Auto if faer_uses_row => budget,
             // The batched inner product streams its operands: it picks its own
             // width from a streaming-rate estimate (`strategy::inner_product`),
             // which a narrowing at the GEMM rate here would cap far below.

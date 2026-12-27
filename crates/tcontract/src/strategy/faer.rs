@@ -220,12 +220,25 @@ impl FaerPlan {
 
     /// The one decision [`FaerPlan::run`] resolves, on `budget` slots of `exec`.
     fn decision<T: Scalar>(&self, exec: &Exec<'_>, budget: usize) -> BatchDecision {
-        self.decision_with_row::<T>(exec, budget, faer_time::host_row(T::STORAGE))
+        self.decision_with_lookup::<T>(exec, budget, || faer_time::host_row(T::STORAGE))
+    }
+
+    /// [`FaerPlan::decision`] with the fitted-row lookup supplied by the caller;
+    /// the lookup runs only where [`faer_time::uses_fitted_row`] says the row is
+    /// read.
+    pub(crate) fn decision_with_lookup<T: Scalar>(
+        &self,
+        exec: &Exec<'_>,
+        budget: usize,
+        lookup: impl FnOnce() -> Option<faer_time::Row>,
+    ) -> BatchDecision {
+        let row = faer_time::row_if_used(exec, budget, lookup);
+        self.decision_with_row::<T>(exec, budget, row)
     }
 
     /// [`FaerPlan::decision`] under a given fitted row instead of this host's,
     /// so a test runs the same path on any host.
-    fn decision_with_row<T: Scalar>(
+    pub(crate) fn decision_with_row<T: Scalar>(
         &self,
         exec: &Exec<'_>,
         budget: usize,
