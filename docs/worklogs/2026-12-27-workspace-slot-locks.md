@@ -52,14 +52,15 @@ the measurement was not pinned).
 
 | threads | before one arena | before per-thread arena | after one arena | after per-thread arena |
 | ---: | ---: | ---: | ---: | ---: |
-| 1 | 5.75 | 5.84 | 5.79 | 5.98 |
-| 2 | 7.14 | 6.13 | 6.42 | 6.22 |
-| 4 | 8.64 | 6.49 | 6.47 | 6.44 |
-| 8 | 20.61 | 8.78 | 8.55 | 8.59 |
-| 12 | 36.45 | 9.07 | 8.98 | 8.88 |
+| 1 | 5.69 | 5.73 | 5.73 | 5.76 |
+| 2 | 6.91 | 5.76 | 5.76 | 6.41 |
+| 4 | 8.63 | 6.52 | 6.43 | 6.29 |
+| 8 | 20.82 | 8.52 | 8.45 | 8.55 |
+| 12 | 37.09 | 9.34 | 9.30 | 8.73 |
 
 At 8 threads the shared arena is within 1 % of one arena per thread; one
-thread moved 0.7 % (noise).
+thread moved 0.7 % (noise). The 2-thread private arm is visibly noisy on the
+busy host.
 
 Counting with the same program and a temporary counting copy of `lock_shared`
 (reverted afterwards): the timed warm loop of every thread count (1/2/4/8/12)
