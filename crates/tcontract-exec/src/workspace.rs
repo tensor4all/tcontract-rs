@@ -29,8 +29,10 @@
 //! Each worker slot has its own lock, and the provider-wide state is only the
 //! slot registry and the shared team-set free list. A thread finds its slot
 //! through a non-owning thread-local cache of `Weak` handles keyed by the
-//! provider's never-reused key; the storage is still the provider's and is
-//! freed when it drops, and expired entries are pruned on every lookup. The
+//! provider's never-reused key; the cache entry stores the registry handle
+//! when the slot is created, so a warm lookup does not touch the shared
+//! registry `Arc` refcount. The storage is still the provider's and is freed
+//! when it drops, and expired entries are pruned on every lookup. The
 //! cache also removes its slot from the registry when the thread exits, so the
 //! slots of departed threads do not accumulate; a slot with a part still
 //! checked out (for example a lease moved to another thread) is removed when
@@ -708,6 +710,10 @@ pub struct ArenaProvider {
     traced: u64,
     #[cfg(test)]
     shared_acquisitions: AtomicU64,
+    /// Counts shared-registry `Weak` creations (`Arc::downgrade`), so a test
+    /// can prove the warm slot lookup does not touch the shared `Arc` refcount.
+    #[cfg(test)]
+    shared_ref_touches: AtomicU64,
 }
 
 impl Default for ArenaProvider {
@@ -811,6 +817,8 @@ impl ArenaProvider {
             traced: 0,
             #[cfg(test)]
             shared_acquisitions: AtomicU64::new(0),
+            #[cfg(test)]
+            shared_ref_touches: AtomicU64::new(0),
         }
     }
 
@@ -820,6 +828,15 @@ impl ArenaProvider {
         #[cfg(test)]
         self.shared_acquisitions.fetch_add(1, Ordering::Relaxed);
         lock(&self.slots)
+    }
+
+    /// A `Weak` handle to the provider-wide slot registry. Only slot creation
+    /// needs one: the cache entry stores it for its eventual release, so a
+    /// warm lookup never touches the shared registry's `Arc` refcount.
+    fn registry_weak(&self) -> Weak<Mutex<Vec<Arc<SlotCell>>>> {
+        #[cfg(test)]
+        self.shared_ref_touches.fetch_add(1, Ordering::Relaxed);
+        Arc::downgrade(&self.slots)
     }
 
     /// Lock the provider-wide shared team pool (counted like `slots_lock`).
@@ -854,12 +871,12 @@ impl ArenaProvider {
     }
 
     /// This thread's slot, created on its first call with this owner. The
-    /// warm path upgrades a `Weak` from the thread-local cache and takes no
-    /// provider-wide lock. If the cache has already been destroyed (a TLS
-    /// destructor running during thread exit), an unregistered call-local slot
-    /// serves the call and is freed when it returns.
+    /// warm path upgrades a `Weak` to its own slot from the thread-local cache,
+    /// creates no handle to the shared registry and takes no provider-wide
+    /// lock. If the cache has already been destroyed (a TLS destructor running
+    /// during thread exit), an unregistered call-local slot serves the call and
+    /// is freed when it returns.
     fn slot_cell(&self) -> Arc<SlotCell> {
-        let registry = Arc::downgrade(&self.slots);
         let cached = SLOT_CACHE.try_with(|cache| {
             let mut cache = cache.borrow_mut();
             let mut found = None;
@@ -875,11 +892,12 @@ impl ArenaProvider {
             if let Some(cell) = found {
                 return cell;
             }
+            let registry = self.registry_weak();
             let cell = Arc::new(SlotCell::new(self.traced, registry.clone()));
             self.slots_lock().push(Arc::clone(&cell));
             cache.entries.push(SlotCacheEntry {
                 key: self.key,
-                registry: registry.clone(),
+                registry,
                 cell: Arc::downgrade(&cell),
             });
             cell

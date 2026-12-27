@@ -117,6 +117,7 @@ fn warm_serial_calls_take_no_shared_lock() {
         }
         warm_done.wait();
         let before = provider.shared_acquisitions.load(Ordering::Relaxed);
+        let refs_before = provider.shared_ref_touches.load(Ordering::Relaxed);
         go.wait();
         done.wait();
         assert_eq!(
@@ -124,5 +125,46 @@ fn warm_serial_calls_take_no_shared_lock() {
             before,
             "a warm one-participant call took a provider-wide lock"
         );
+        assert_eq!(
+            provider.shared_ref_touches.load(Ordering::Relaxed),
+            refs_before,
+            "a warm one-participant call touched the shared registry refcount"
+        );
     });
+}
+
+/// The warm slot lookup reuses the cache entry's stored `Weak` handles and
+/// creates no new handle to the provider-wide registry, so it does not touch
+/// the shared registry `Arc` refcount. Only a cold lookup (slot creation)
+/// touches it.
+#[test]
+fn warm_lookup_does_not_touch_the_shared_registry_refcount() {
+    let provider = ArenaProvider::default();
+    let req = WorkspaceReq {
+        a_bytes: 4096,
+        b_bytes: 4096,
+        team_scatter: 8,
+        ..Default::default()
+    };
+    // Cold: creates this thread's slot and its cache entry.
+    provider.with_worker(&req, &mut |_, _, _| {});
+    let mut lease = provider.take_team(&req, 1, 1);
+    lease.panel(req.b_bytes);
+    drop(lease);
+    let created = provider.shared_ref_touches.load(Ordering::Relaxed);
+    assert_eq!(created, 1, "one slot creation per provider/thread");
+    let weak_before = Arc::weak_count(&provider.slots);
+    for _ in 0..100 {
+        provider.with_worker(&req, &mut |_, _, _| {});
+        let mut lease = provider.take_team(&req, 1, 1);
+        lease.panel(req.b_bytes);
+        lease.scatter_mut().push(1);
+        drop(lease);
+    }
+    assert_eq!(
+        provider.shared_ref_touches.load(Ordering::Relaxed),
+        created,
+        "a warm lookup touched the shared registry refcount"
+    );
+    assert_eq!(Arc::weak_count(&provider.slots), weak_before);
 }

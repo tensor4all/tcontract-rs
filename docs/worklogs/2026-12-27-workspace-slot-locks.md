@@ -16,7 +16,11 @@ independent one-thread calls on one shared provider serialized on the lock.
   live slot) and the shared team-set pool. A thread finds its slot through a
   non-owning thread-local cache of `Weak` handles keyed by the provider's
   never-reused key (storage stays provider-owned and is dropped with it;
-  expired entries are pruned on every lookup). The cache removes the thread's
+  expired entries are pruned on every lookup). The cache entry stores its
+  `Weak` handle to the provider registry when the slot is created, so the warm
+  lookup never touches the shared registry `Arc` refcount (the earlier head
+  called `Arc::downgrade(&self.slots)` on every lookup, which contended across
+  8 threads). The cache removes the thread's
   slot from the registry when the thread exits, so departed threads do not
   accumulate storage; a slot with a checked-out part (for example a lease
   moved to another thread) is marked orphaned and removed when that part
@@ -76,6 +80,19 @@ The GPT review at `32e6f072` asked for four fixes, all in this head:
   this head: `cargo fmt --all -- --check`, `cargo clippy --workspace
   --all-targets -- -D warnings`, `cargo test -p tcontract-exec -p tcontract`,
   and `cargo test -p tcontract --release --test concurrent_serial_workspace`.
+
+## Fix round (warm lookup shared refcount at `8bd7fc60`)
+
+The `8bd7fc60` warm slot lookup called `Arc::downgrade(&self.slots)` on every
+call, incrementing and decrementing the same shared registry `Arc` refcount
+across all threads (the per-thread slot `Arc` itself is not shared between
+threads). The cache entry now stores its registry `Weak` once, when the slot is
+created, so the warm path creates no handle to the shared registry and touches
+no shared refcount. Departed-thread release and orphan reclamation are
+unchanged (they use the stored handle on the cold path). Tests:
+`workspace::thread_entries::warm_lookup_does_not_touch_the_shared_registry_refcount`
+and the shared-refcount assertion added to
+`workspace::thread_entries::warm_serial_calls_take_no_shared_lock`.
 
 ## Measurements
 
