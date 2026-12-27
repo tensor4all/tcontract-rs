@@ -1124,15 +1124,11 @@ where
 
     if p == 1 {
         note_call();
-        // ponytail: a serial call still takes the workspace's team set (for the
-        // packed `B` panel and the block scatters) and checks its worker slot out
-        // of the owner's map, which is two lock/pop/push round trips and measured
-        // ~200 ns of the ~1 us n = 8 call. Moving the panel into the worker slot
-        // would remove it and change what `WorkspaceReq::b_bytes` and
-        // `retained_panel_bytes` mean (a per-worker panel instead of a team one),
-        // so it belongs with the workspace accounting, not here. The rest of the
-        // setup (geometry, blocking, panel sizing, `Ctx`) is ~300 ns and is
-        // already rebuilt only once per call; see the tcontract-rs#156 report.
+        // A one-participant call keeps its packed `B` panel and block scatter in
+        // the calling thread's worker slot (the lease above came from that slot),
+        // so no provider-wide lock is taken on a warm call. The rest of the setup
+        // (geometry, blocking, panel sizing, `Ctx`) is rebuilt once per call; see
+        // the tcontract-rs#156 report.
         with_buffers(&mut |ap, tile, win| {
             // SAFETY: `execute`'s contract, and these buffers are exclusive to
             // this call for its duration.

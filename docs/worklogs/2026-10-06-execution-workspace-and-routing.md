@@ -125,6 +125,13 @@ is `k <= budget`; the dispatch width is the pool). All three are corrected.
 
 - One map entry per caller thread that has ever used a provider, kept after `trim` (which
   releases the buffers, not the entries). Reclaiming them needs a thread-exit hook.
+  (Updated by tcontract-rs#291: the map became one `Arc<SlotCell>` per thread in the
+  provider's slot registry, found through a non-owning thread-local `Weak` cache; the
+  entry is still kept after `trim` and dies with the provider.)
+  Correction (tensor4all/tcontract-rs#293, issue #291): thread-exit reclamation is
+  implemented. The TLS cache's `Drop` removes the departed thread's slot from the provider
+  registry, and a slot with a checked-out lease is marked orphaned and removed when the
+  lease returns; see `docs/worklogs/2026-12-27-workspace-slot-locks.md`.
 - A checked-out worker slot is accounted at its checkout capacity while the call runs;
   `stats()` is exact whenever nothing is in flight.
 - `stats()` exactness and `pm == 1`/worker routing depend on `Plan::run` normalizing the
