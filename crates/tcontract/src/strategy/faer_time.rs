@@ -53,16 +53,19 @@
 //! the fit grid, derived after the fit (`item_fit.py`, `margin`): a width above
 //! one has to beat width one by more than it.
 //!
-//! The class is `t4a_cost::CpuClass`: the CPU vendor, family, model and logical CPU count read from
-//! `/proc/cpuinfo` (Linux), so two SKUs of one microarchitecture with different
-//! core counts are different classes. A host or dtype without a row — any other
-//! CPU or another OS — supplies no time, and the decision keeps its ideal-division rule
-//! there, exactly as before.
+//! The class is `t4a_cost::CpuClass`: on x86_64 Linux the CPU vendor, family and
+//! model from CPUID and the logical CPU count from `/sys/devices/system/cpu/online`,
+//! with `/proc/cpuinfo` as the fallback when either source is unavailable, so
+//! two SKUs of one microarchitecture with different core counts are different
+//! classes. A host or dtype without a row — any other CPU or another OS —
+//! supplies no time, and the decision keeps its ideal-division rule there,
+//! exactly as before.
 //!
 //! The rows, the fitting script and the raw measurements are in
 //! `experiments/faer-item-width/` (`fit.py`, `results/`).
 
 use t4a_cost::{CpuClass, ItemFit, ItemTime};
+use tcontract_exec::{BatchStrategy, Exec};
 
 use crate::api::DType;
 
@@ -169,6 +172,29 @@ pub(crate) fn row_of(key: &CpuClass, dtype: DType) -> Option<Row> {
 /// The row of `dtype` on this host, if its class has one.
 pub(crate) fn host_row(dtype: DType) -> Option<Row> {
     CpuClass::detect().and_then(|key| row_of(key, dtype))
+}
+
+/// Whether a faer decision on `exec` at `budget` slots can read the fitted host
+/// row: only `Auto` on a team of at least two slots uses the item time. A forced
+/// strategy, a one-slot budget and a token without a team never do.
+pub(crate) fn uses_fitted_row(exec: &Exec<'_>, budget: usize) -> bool {
+    budget >= 2
+        && exec.token_ref().carries_team()
+        && matches!(exec.batch_policy().strategy, BatchStrategy::Auto)
+}
+
+/// `lookup()` when [`uses_fitted_row`] holds, otherwise `None` without calling
+/// `lookup`, so a row that will not be used is never computed.
+pub(crate) fn row_if_used(
+    exec: &Exec<'_>,
+    budget: usize,
+    lookup: impl FnOnce() -> Option<Row>,
+) -> Option<Row> {
+    if uses_fitted_row(exec, budget) {
+        lookup()
+    } else {
+        None
+    }
 }
 
 /// The microkernel tile `(mr, nr)` of faer's x86 kernel for a product of `m`

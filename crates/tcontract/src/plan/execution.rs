@@ -406,8 +406,8 @@ impl<T: Scalar> Plan<T> {
         if self.problem.k_empty() || alpha == <T as Element>::zero() {
             return Ok(ExecutionRoute::OutputOnly);
         }
-        // Fresh and initialized outputs take the same route: a fresh Faer
-        // output is zero-filled first, which needs no workspace.
+        // Fresh and initialized outputs take the same route: neither changes
+        // the strategy's route.
         let pk = match (&self.strategy, output) {
             (Strategy::Packed(pk), _) => pk.as_ref(),
             (Strategy::Faer(_), _) => return Ok(ExecutionRoute::Faer),
