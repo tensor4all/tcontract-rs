@@ -13,7 +13,8 @@ const N: usize = 32;
 
 /// Mean microseconds of one product on the slowest of `threads` threads.
 fn time(plan: &Plan<f64>, threads: usize, shared: bool, reps: usize) -> f64 {
-    let arenas: Vec<_> = (0..threads).map(|_| ArenaProvider::new()).collect();
+    let count = if shared { 1 } else { threads };
+    let arenas: Vec<_> = (0..count).map(|_| ArenaProvider::new()).collect();
     let gate = Barrier::new(threads);
     let one = |i: usize| {
         let (a, b, mut d) = (vec![1.0; N * N], vec![2.0; N * N], vec![0.0; N * N]);
@@ -60,26 +61,34 @@ fn concurrent_one_thread_calls_on_one_shared_provider_scale_like_separate_provid
     )
     .unwrap();
     let plan = Plan::new(&problem, &PlanConfig::packed()).unwrap();
-    let threads = 4;
-    let reps = if cfg!(debug_assertions) { 1000 } else { 5000 };
-    let (mut shared, mut private) = (f64::INFINITY, f64::INFINITY);
-    for round in 0..2 {
-        let (s, p) = if round % 2 == 0 {
-            (
-                time(&plan, threads, true, reps),
-                time(&plan, threads, false, reps),
-            )
-        } else {
-            let p = time(&plan, threads, false, reps);
-            let s = time(&plan, threads, true, reps);
-            (s, p)
-        };
-        shared = shared.min(s);
-        private = private.min(p);
-    }
+    let reps = if cfg!(debug_assertions) { 500 } else { 5000 };
+    let best = |threads: usize| {
+        let (mut shared, mut private) = (f64::INFINITY, f64::INFINITY);
+        for round in 0..3 {
+            let (s, p) = if round % 2 == 0 {
+                (
+                    time(&plan, threads, true, reps),
+                    time(&plan, threads, false, reps),
+                )
+            } else {
+                let p = time(&plan, threads, false, reps);
+                let s = time(&plan, threads, true, reps);
+                (s, p)
+            };
+            shared = shared.min(s);
+            private = private.min(p);
+        }
+        (shared, private)
+    };
+    let (shared8, private8) = best(8);
     assert!(
-        shared <= private * 1.5,
-        "shared provider {shared:.2} us vs one per thread {private:.2} us"
+        shared8 <= private8 * 1.10,
+        "8 threads: shared provider {shared8:.2} us vs one per thread {private8:.2} us"
+    );
+    let (shared1, private1) = best(1);
+    assert!(
+        shared1 <= private1 * 1.03,
+        "1 thread: shared provider {shared1:.2} us vs one per thread {private1:.2} us"
     );
 }
 

@@ -30,8 +30,8 @@ independent one-thread calls on one shared provider serialized on the lock.
   capacity while checked out) and summed with the shared pool in `stats()`;
   `retained_panel_bytes()` now sums shared and per-slot panels. `trim()` trims
   idle parts of every slot and the idle shared sets, skipping live leases.
-- `Workspace::prepare_for` warms one shared team set for a parallel budget in
-  addition to the worker slots; `Workspace::with_req` warms the calling
+- `Workspace::prepare_for` warms one shared team set's panel and scatter for a
+  parallel budget in addition to the worker slots; `Workspace::with_req` warms the calling
   thread's slot (including its one-participant panel/scatter). The rustdoc
   notes that a one-participant execute from another thread warms that thread's
   slot on its first call.
@@ -46,7 +46,9 @@ Machine: minisforum-w4, Intel i9-13900HX, 24 threads, one L3 domain (CPUs
 `no_turbo=1`, unpinned, host load average about 15 from other worker slots.
 Program: the reproduction in issue #291 unchanged (`32 x 32 x 32` f64,
 20 000 warm repetitions per thread, slowest thread, us per product). Three
-alternating runs of the base and candidate binaries; table reports the median.
+alternating runs of the base and candidate binaries; table reports the median
+and is **indicative**, not a quiet-host benchmark (the shared host was busy and
+the measurement was not pinned).
 
 | threads | before one arena | before per-thread arena | after one arena | after per-thread arena |
 | ---: | ---: | ---: | ---: | ---: |
