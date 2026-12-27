@@ -129,11 +129,23 @@ fn departed_threads_do_not_accumulate_retained_storage() {
     }
 }
 
+/// Invokes the wrapped closure when dropped. A boxed `FnOnce` only runs when
+/// called, so dropping it directly would silently skip the teardown callback.
+struct RunOnDrop(Option<Box<dyn FnOnce() + Send>>);
+
+impl Drop for RunOnDrop {
+    fn drop(&mut self) {
+        if let Some(f) = self.0.take() {
+            f();
+        }
+    }
+}
+
 thread_local! {
     /// Runs a closure when the thread exits; installed before the slot cache
     /// is initialized, so its destructor runs after the cache has been torn
     /// down.
-    static AFTER_CACHE_EXIT: std::cell::RefCell<Option<Box<dyn FnOnce() + Send>>> =
+    static AFTER_CACHE_EXIT: std::cell::RefCell<Option<RunOnDrop>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -145,13 +157,15 @@ fn execute_in_a_tls_destructor_after_the_slot_cache_is_destroyed() {
 
     let arena = Arc::new(ArenaProvider::new());
     let worker_arena = Arc::clone(&arena);
+    let completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let exit_completed = Arc::clone(&completed);
     std::thread::scope(|s| {
         s.spawn(move || {
             // Initialize this destructor first, then the slot cache via a
             // normal execute; destructors run in reverse initialization order.
             let exit_arena = Arc::clone(&worker_arena);
             AFTER_CACHE_EXIT.with(|slot| {
-                *slot.borrow_mut() = Some(Box::new(move || {
+                *slot.borrow_mut() = Some(RunOnDrop(Some(Box::new(move || {
                     let plan = identity_plan();
                     let (a, b, mut d) = (vec![1.0; N * N], vec![2.0; N * N], vec![0.0; N * N]);
                     let mut exec = Exec::serial_with_workspace(&*exit_arena);
@@ -166,7 +180,8 @@ fn execute_in_a_tls_destructor_after_the_slot_cache_is_destroyed() {
                     )
                     .unwrap();
                     assert!(d.iter().all(|&x| x == 2.0 * N as f64));
-                }));
+                    exit_completed.store(true, std::sync::atomic::Ordering::SeqCst);
+                }))));
             });
             let plan = identity_plan();
             let (a, b, mut d) = (vec![1.0; N * N], vec![2.0; N * N], vec![0.0; N * N]);
@@ -185,6 +200,10 @@ fn execute_in_a_tls_destructor_after_the_slot_cache_is_destroyed() {
         .join()
         .unwrap();
     });
+    assert!(
+        completed.load(std::sync::atomic::Ordering::SeqCst),
+        "the TLS destructor callback did not run"
+    );
     assert_eq!(arena.worker_slots(), 0);
     assert_eq!(arena.retained_bytes(), 0);
 }

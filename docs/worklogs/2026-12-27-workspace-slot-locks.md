@@ -66,6 +66,10 @@ The GPT review at `32e6f072` asked for four fixes, all in this head:
 - The TLS lookup uses `try_with`; a destructor running after the cache is
   destroyed gets a call-local slot. Regression test:
   `concurrent_serial_workspace::execute_in_a_tls_destructor_after_the_slot_cache_is_destroyed`.
+  Its TLS entry is a `RunOnDrop` wrapper whose `Drop` invokes the stored
+  closure; the closure sets an `AtomicBool` after the call succeeds, and the
+  test asserts the flag after joining the thread, so a silently dropped
+  callback fails the test.
 - `Workspace::reserve` warms the shared team panel and scatter again when the
   workspace is prepared for a parallel executor, restoring the old team
   warmup. Test:
