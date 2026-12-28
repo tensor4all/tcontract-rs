@@ -17,8 +17,9 @@
 //!
 //! **Plan reuse.** A [`Plan`] is bound to the extents and strides of every
 //! operand (plus the labels and C mode). The two full width-2 tiles have the
-//! same layouts and share one plan; their `c` origin differs, but origins are
-//! per-call arguments to [`Plan::execute_slices_accum`], not part of the plan.
+//! same layouts and share one plan; their `c` origin differs, but tile origins
+//! are per-call arguments to [`Plan::execute_slices_accum`] (the planned
+//! layouts are at offset zero), not part of the plan.
 //! The width-1 remainder changes the `c` extent of both A and B, so it needs a
 //! second plan. In general, tiles can share a plan exactly while their operand
 //! dims and strides are identical; a different extent or stride needs its own
@@ -76,14 +77,14 @@ fn tile_problem(width: usize, a_strides: &[isize], d_strides: &[isize]) -> Resul
     let d_dims = [NI, NJ, NA, NB];
     let (li, lj, la, lb) = (b'i' as i64, b'j' as i64, b'a' as i64, b'b' as i64);
     let (lc, ld) = (b'c' as i64, b'd' as i64);
-    Ok(Problem::from_labels(
+    Problem::from_labels(
         DType::F64,
         spec(&a_dims, a_strides)?,
         spec(&b_dims, &b_strides)?,
         CSpec::Output(Op::Identity),
         spec(&d_dims, d_strides)?,
         &Labels::new(&[li, lj, lc, ld], &[la, lc, lb, ld], &[li, lj, la, lb]),
-    )?)
+    )
 }
 
 /// Small independent scalar reference: direct sum over `c` and `d` for every
