@@ -5,7 +5,7 @@
 //! `DirectReplay` at tenferro-rs commit `6fe6ba0`, Apache-2.0), adapted as a
 //! close reference translation to `tcontract::Plan` and `tcontract_exec::Exec`
 //! for the reference arm only. Source consulted:
-//! https://github.com/tensor4all/tenferro-rs/blob/6fe6ba0/crates/tenferro-cpu/src/contraction/l1.rs
+//! <https://github.com/tensor4all/tenferro-rs/blob/6fe6ba0/crates/tenferro-cpu/src/contraction/l1.rs>
 //! (lines 86-96 and 304-454). License text: root `LICENSE-APACHE`.
 //!
 //! Both arms are timed as a warm L1 direct hit on compact column-major
