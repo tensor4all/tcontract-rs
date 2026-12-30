@@ -49,6 +49,7 @@ mod config;
 mod execution;
 mod orientation;
 mod report;
+mod serial;
 #[cfg(test)]
 pub(crate) mod test_support;
 
@@ -69,6 +70,7 @@ pub use execution::{
 };
 pub use orientation::{Orient, RowBlock};
 pub use report::{Algorithm, PackedReport, PlanReport, Reason, SmallGemm};
+pub use serial::SerialOneItem;
 
 use crate::api::{
     AccumulationSource, AliasError, CSpec, ConfigError, Diagnostics, LayoutError, OperandId,

@@ -18,6 +18,7 @@ tcontract-kernel = { workspace = true, features = ["dtype-f64", "dtype-f32", "dt
 tcontract = { workspace = true }
 t4a-desc = { workspace = true }
 tcontract-capi = { workspace = true }
+faer = { workspace = true }
 # The ZQCBench Rule 2A record reader lives in the testkit; the bench links
 # it only behind the `fixture` feature, which its test targets enable
 # through the self dev-dependency below.
@@ -105,6 +106,10 @@ path = "benchmarks/tcontract/fused_gemm/fused_gemm.rs"
 [[bin]]
 name = "inner_product"
 path = "benchmarks/tcontract/inner_product/inner_product.rs"
+
+[[bin]]
+name = "serial_one_item"
+path = "benchmarks/tcontract/serial_one_item/serial_one_item.rs"
 
 [dev-dependencies]
 # The self-dependency turns the lib's `fixture` feature on for the test

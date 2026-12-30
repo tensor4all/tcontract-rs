@@ -1119,6 +1119,7 @@ dependencies = [
 name = "tcontract-bench"
 version = "0.1.0"
 dependencies = [
+ "colmat",
  "num-complex",
  "num-traits",
  "rand",

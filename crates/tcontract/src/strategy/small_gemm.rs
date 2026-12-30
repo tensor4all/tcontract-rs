@@ -76,6 +76,24 @@ pub(crate) unsafe fn matmul<T: Scalar, const N: usize>(
     conj_b: bool,
     alpha: T,
 ) {
+    if ars == 1
+        && acs == N as isize
+        && brs == 1
+        && bcs == N as isize
+        && drs == 1
+        && dcs == N as isize
+    {
+        let nn = N * N;
+        // SAFETY: compact strides (1, N) over the caller's N x N matrices;
+        // `MaybeUninit<T>` has `T`'s layout and `d` is read only when `accumulate`.
+        unsafe {
+            let a = core::slice::from_raw_parts(a, nn);
+            let b = core::slice::from_raw_parts(b, nn);
+            let d = core::slice::from_raw_parts_mut(d as *mut core::mem::MaybeUninit<T>, nn);
+            matmul_compact::<T, N>(accumulate, d, a, conj_a, b, conj_b, alpha);
+        }
+        return;
+    }
     // SAFETY: every offset below stays inside the N x N extents the caller
     // vouches for.
     unsafe {
@@ -103,6 +121,71 @@ pub(crate) unsafe fn matmul<T: Scalar, const N: usize>(
                 }
                 let dst = d.offset(i as isize * drs + j as isize * dcs);
                 *dst = if accumulate { *dst + s } else { s };
+            }
+        }
+    }
+}
+
+/// Compact column-major `matmul`: `D (+)= alpha * op(A) * op(B)` on `N x N`
+/// buffers with strides `(1, N)`, in the exact IEEE operation order of
+/// [`matmul`] (separate multiply and add, never FMA, optional trailing
+/// `alpha * s` when `alpha != 1`).
+///
+/// Shared by [`matmul`]'s compact case and `Plan::serial_one_item` so the
+/// single-item serial entry and the plan's small-GEMM path cannot drift.
+///
+/// # Safety
+///
+/// Each slice has length at least `N * N`. With `accumulate` true every element
+/// of `d` is initialized; with `accumulate` false `d` is only written and need
+/// not be initialized.
+#[allow(clippy::too_many_arguments)] // INVARIANT: the GEMM argument set.
+#[inline(always)]
+pub(crate) unsafe fn matmul_compact<T: Scalar, const N: usize>(
+    accumulate: bool,
+    d: &mut [core::mem::MaybeUninit<T>],
+    a: &[T],
+    conj_a: bool,
+    b: &[T],
+    conj_b: bool,
+    alpha: T,
+) {
+    let nn = N * N;
+    let a = &a[..nn];
+    let b = &b[..nn];
+    let d = &mut d[..nn];
+    let load = |src: &[T], do_conj: bool| {
+        let mut mat = [[<T as Element>::zero(); N]; N]; // [column][row]
+        for j in 0..N {
+            for i in 0..N {
+                let x = src[i + j * N];
+                mat[j][i] = if do_conj { Element::conj(x) } else { x };
+            }
+        }
+        mat
+    };
+    let am = load(a, conj_a);
+    let bm = load(b, conj_b);
+    let scale = alpha != <T as Element>::one();
+    for j in 0..N {
+        let dc = &mut d[j * N..(j + 1) * N];
+        for i in 0..N {
+            let mut s = am[0][i] * bm[j][0];
+            for k in 1..N {
+                s = s + am[k][i] * bm[j][k];
+            }
+            if scale {
+                s = alpha * s;
+            }
+            // SAFETY: caller guarantees initialized `d` when `accumulate` is
+            // true; `MaybeUninit::write` never reads old `d`.
+            unsafe {
+                if accumulate {
+                    let prev = dc[i].assume_init();
+                    dc[i].write(prev + s);
+                } else {
+                    dc[i].write(s);
+                }
             }
         }
     }
