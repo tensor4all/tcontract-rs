@@ -1,7 +1,7 @@
 //! Public one-item serial GEMM entry (`Plan::serial_one_item` / `SerialOneItem`,
 //! tensor4all/tcontract-rs#297): bitwise agreement with the plan on the same
-//! executor, refusal of other plan kinds and parallel-item routes, and slice /
-//! `alpha == 0` boundaries that write nothing on refusal.
+//! executor, refusal of other plan kinds and parallel-item routes, and
+//! short-slice boundaries that write nothing on refusal.
 
 use std::num::NonZeroUsize;
 

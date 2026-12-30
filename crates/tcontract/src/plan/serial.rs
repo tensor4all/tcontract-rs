@@ -284,8 +284,8 @@ impl<T: Scalar> SerialOneItem<T> {
         }
         // SAFETY: slices above cover every element of the m*n, m*k and k*n
         // matrices; construction checked compact column-major strides
-        // `(1, m)`, `(1, k)`, `(1, m)` and `d` is exclusive and disjoint from
-        // `a` (and from `b` through its exclusive borrow).
+        // `(1, m)`, `(1, k)`, `(1, m)` and `d` is an exclusive borrow, so the
+        // caller's slice borrows cannot alias `a` or `b`.
         unsafe {
             <T as Sealed>::matmul(
                 false,

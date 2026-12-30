@@ -223,8 +223,8 @@ impl FaerPlan {
         self.decision_with_lookup::<T>(exec, budget, || faer_time::host_row(T::STORAGE))
     }
 
-    /// The geometry and fused strides an external caller needs to run one
-    /// item directly on compact column-major buffers without building views.
+    /// The geometry and fused strides `Plan::serial_one_item` reads to run
+    /// one item directly on compact column-major slices without building views.
     pub(crate) fn one_item_spec(&self) -> OneItemSpec {
         OneItemSpec {
             items: self.h.extent,
