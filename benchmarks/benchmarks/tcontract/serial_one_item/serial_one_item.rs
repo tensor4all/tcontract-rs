@@ -656,6 +656,7 @@ fn main() {
         rows.len()
     );
     if gate && !aa && fails > 0 {
+        let _ = std::io::Write::flush(&mut std::io::stdout());
         std::process::exit(1);
     }
 }
