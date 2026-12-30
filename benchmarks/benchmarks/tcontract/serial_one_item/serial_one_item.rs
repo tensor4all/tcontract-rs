@@ -496,17 +496,12 @@ fn measure_cell<T: BenchScalar>(
     let mut d_b = vec![<T as Element>::zero(); cell.dims[0] * cell.dims[4]];
     let alpha = <T as Element>::one();
 
-    let copy_fn = |d: &mut [T]| cell.run_copy(black_box(alpha), d);
-    let new_fn = |d: &mut [T]| {
-        if aa {
-            cell.run_copy(black_box(alpha), d);
-        } else {
-            cell.run_new(entry, black_box(alpha), d);
-        }
-    };
-
     cell.run_copy(alpha, &mut d_a);
-    new_fn(&mut d_b);
+    if aa {
+        cell.run_copy(alpha, &mut d_b);
+    } else {
+        cell.run_new(entry, alpha, &mut d_b);
+    }
     let diff = T::max_abs_diff(&d_a, &d_b);
     assert!(
         T::bitwise_eq(&d_a, &d_b),
@@ -514,33 +509,41 @@ fn measure_cell<T: BenchScalar>(
         T::NAME,
         cell.dims[0]
     );
+    let max_diff = diff;
 
-    prime(prime_ms, &mut || copy_fn(&mut d_a));
-    prime(prime_ms, &mut || new_fn(&mut d_b));
-    let est_ns = time_window(5_000, &mut || copy_fn(&mut d_a)).max(1.0);
+    // Both timed arms write the SAME destination slice and run through one
+    // shared loop / closure body, so address and code alignment are identical.
+    let d_shared = &mut d_a;
+    let run_arm = |arm: usize| {
+        if arm == 1 && !aa {
+            cell.run_new(entry, black_box(alpha), d_shared);
+        } else {
+            cell.run_copy(black_box(alpha), d_shared);
+        }
+    };
+
+    for arm in [0usize, 1] {
+        prime(prime_ms, &mut || run_arm(arm));
+    }
+    let est_ns = time_window(5_000, &mut || run_arm(0)).max(1.0);
     // Target ~20 ms per timed sample window.
     let iters = (20_000_000.0 / est_ns).clamp(20_000.0, 50_000_000.0) as usize;
 
-    let mut a_samples = Vec::with_capacity(reps);
-    let mut b_samples = Vec::with_capacity(reps);
+    let mut samples = [Vec::with_capacity(reps), Vec::with_capacity(reps)];
     for r in 0..reps {
-        if r % 2 == 0 {
-            a_samples.push(time_window(iters, &mut || copy_fn(&mut d_a)));
-            b_samples.push(time_window(iters, &mut || new_fn(&mut d_b)));
-        } else {
-            b_samples.push(time_window(iters, &mut || new_fn(&mut d_b)));
-            a_samples.push(time_window(iters, &mut || copy_fn(&mut d_a)));
+        for arm in if r % 2 == 0 { [0usize, 1] } else { [1usize, 0] } {
+            samples[arm].push(time_window(iters, &mut || run_arm(arm)));
         }
     }
     let plan_samples: Vec<f64> = (0..reps)
-        .map(|_| time_window(iters / 4, &mut || cell.run_plan(plan_exec, alpha, &mut d_a)))
+        .map(|_| time_window(iters / 4, &mut || cell.run_plan(plan_exec, alpha, d_shared)))
         .collect();
-    let a_min = a_samples.iter().cloned().fold(f64::INFINITY, f64::min);
-    let b_min = b_samples.iter().cloned().fold(f64::INFINITY, f64::min);
-    let a_med = median(a_samples);
-    let b_med = median(b_samples);
-    let a_allocs = allocs_per_call(&mut || copy_fn(&mut d_a));
-    let b_allocs = allocs_per_call(&mut || new_fn(&mut d_b));
+    let a_min = samples[0].iter().cloned().fold(f64::INFINITY, f64::min);
+    let b_min = samples[1].iter().cloned().fold(f64::INFINITY, f64::min);
+    let a_med = median(samples[0].clone());
+    let b_med = median(samples[1].clone());
+    let a_allocs = allocs_per_call(&mut || run_arm(0));
+    let b_allocs = allocs_per_call(&mut || run_arm(1));
     (
         Row {
             dtype: T::NAME,
