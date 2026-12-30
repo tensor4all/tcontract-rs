@@ -37,7 +37,10 @@ CARGO_TARGET_DIR=target/bench-native CARGO_BUILD_JOBS=16 \
 
 # Pick idle CPUs in one L3 domain, pin any observer/agent work off that set, then:
 CPUS=$(python3 benchmarks/scripts/idle_cpus.py pick 1 --seconds 3) # or 4 for a 4-CPU set, first used at 1T
-benchmarks/scripts/pinned.sh "$CPUS" -- ./target/bench-native/release/serial_one_item --gate
+# Note: pinned.sh discards its temp stdout and exits early if the command exits non-zero,
+# so run without --gate under pinned.sh and apply the ratio <= 1.03 check to the CSV,
+# or pass --gate for a standalone run (no pinned.sh wrapper) to get exit code 1 on failure.
+benchmarks/scripts/pinned.sh "$CPUS" -- ./target/bench-native/release/serial_one_item
 benchmarks/scripts/pinned.sh "$CPUS" -- ./target/bench-native/release/serial_one_item --aa
 ```
 
