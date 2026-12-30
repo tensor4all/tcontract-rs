@@ -509,30 +509,28 @@ fn measure_cell<T: BenchScalar>(
         T::NAME,
         cell.dims[0]
     );
-    let max_diff = diff;
 
     // Both timed arms write the SAME destination slice and run through one
     // shared loop / closure body, so address and code alignment are identical.
-    let d_shared = &mut d_a;
-    let run_arm = |arm: usize| {
+    let d_shared = &mut *d_a;
+    let run_arm = |arm: usize, d: &mut [T]| {
         if arm == 1 && !aa {
-            cell.run_new(entry, black_box(alpha), d_shared);
+            cell.run_new(entry, black_box(alpha), d);
         } else {
-            cell.run_copy(black_box(alpha), d_shared);
+            cell.run_copy(black_box(alpha), d);
         }
     };
 
     for arm in [0usize, 1] {
-        prime(prime_ms, &mut || run_arm(arm));
+        prime(prime_ms, &mut || run_arm(arm, d_shared));
     }
-    let est_ns = time_window(5_000, &mut || run_arm(0)).max(1.0);
-    // Target ~20 ms per timed sample window.
+    let est_ns = time_window(5_000, &mut || run_arm(0, d_shared)).max(1.0);
     let iters = (20_000_000.0 / est_ns).clamp(20_000.0, 50_000_000.0) as usize;
 
     let mut samples = [Vec::with_capacity(reps), Vec::with_capacity(reps)];
     for r in 0..reps {
         for arm in if r % 2 == 0 { [0usize, 1] } else { [1usize, 0] } {
-            samples[arm].push(time_window(iters, &mut || run_arm(arm)));
+            samples[arm].push(time_window(iters, &mut || run_arm(arm, d_shared)));
         }
     }
     let plan_samples: Vec<f64> = (0..reps)
@@ -542,8 +540,8 @@ fn measure_cell<T: BenchScalar>(
     let b_min = samples[1].iter().cloned().fold(f64::INFINITY, f64::min);
     let a_med = median(samples[0].clone());
     let b_med = median(samples[1].clone());
-    let a_allocs = allocs_per_call(&mut || run_arm(0));
-    let b_allocs = allocs_per_call(&mut || run_arm(1));
+    let a_allocs = allocs_per_call(&mut || run_arm(0, d_shared));
+    let b_allocs = allocs_per_call(&mut || run_arm(1, d_shared));
     (
         Row {
             dtype: T::NAME,
