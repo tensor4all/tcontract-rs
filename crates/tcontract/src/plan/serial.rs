@@ -16,7 +16,11 @@ type SmallSerialKernel<T> = fn(&[T], &[T], &mut [T], T);
 /// Build with [`Plan::serial_one_item`] on the caller's [`Exec`] (once per
 /// cached plan, and again when the executor or its batch policy changes). The
 /// value is small and `Copy`; [`Self::execute_into`] runs it on plain slices
-/// with no allocation, no pool entry and no runtime SIMD dispatch of its own.
+/// with no pool entry and no runtime SIMD dispatch of its own. The fixed-size
+/// kernel path allocates nothing; the general faer path allocates nothing on
+/// warm calls on x86_64 AVX2/AVX-512 native kernels (see the `strategy::faer`
+/// allocation contract) and keeps faer/`gemm-common`'s packing allocation
+/// residual on other targets.
 ///
 /// # Examples
 ///
@@ -105,7 +109,8 @@ impl<T: Scalar> Plan<T> {
     /// * A, B and D are rank-2 compact column-major at offset zero (`[m, k]`
     ///   strides `[1, m]`, `[k, n]` strides `[1, k]`, `[m, n]` strides
     ///   `[1, m]`) with `m, n, k > 0`, and those are the plan's own fused
-    ///   strides;
+    ///   strides on axes of extent greater than one (an extent-1 axis only
+    ///   indexes element 0);
     /// * on `exec`'s budget and batch policy (narrowed by the same batch
     ///   budget the execution entry applies) the faer plan resolves to one
     ///   lane, and either uses the fixed-size small-GEMM kernel — which
@@ -176,12 +181,15 @@ impl<T: Scalar> Plan<T> {
         }
         let (ms, ks) = (isize::try_from(g.m).ok()?, isize::try_from(g.k).ok()?);
         let p = &self.problem;
+        let ((ma, ka), (kb, nb), (md, nd)) = (g.as_, g.bs, g.ds);
+        // `fuse_axes` skips extent-1 axes and reports stride 1 for them; only
+        // index 0 is read along such an axis, so `ms`/`ks` still address it.
         if !p.a().layout().matches(&[g.m, g.k], &[1, ms], 0)
             || !p.b().layout().matches(&[g.k, g.n], &[1, ks], 0)
             || !p.d().layout().matches(&[g.m, g.n], &[1, ms], 0)
-            || g.as_ != (1, ms)
-            || g.bs != (1, ks)
-            || g.ds != (1, ms)
+            || (g.m > 1 && (ma != 1 || md != 1))
+            || (g.k > 1 && (ka != ms || kb != 1))
+            || (g.n > 1 && (nb != ks || nd != ms))
         {
             return None;
         }
@@ -242,7 +250,10 @@ impl<T: Scalar> SerialOneItem<T> {
     /// Writes only `d[..m*n]` (any trailing slice elements are left alone).
     /// Returns `false` without writing anything when a slice is shorter than
     /// its operand; the caller should then run the general plan entry.
-    /// Allocates nothing and enters no thread pool.
+    /// Enters no thread pool. The fixed-size kernel path allocates nothing;
+    /// the general faer path allocates nothing on warm calls on x86_64 AVX2 or
+    /// AVX-512 native kernels (as in `strategy::faer`) and otherwise retains
+    /// faer/`gemm-common`'s packing allocation residual.
     ///
     /// # Examples
     ///

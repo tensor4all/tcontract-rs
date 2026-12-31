@@ -113,17 +113,19 @@ fn bits_of<T: Case>(v: &[T]) -> Vec<(u64, u64)> {
     v.iter().map(Case::bits).collect()
 }
 
-fn check_with_mut<T: Case>(plan: &Plan<T>, exec: &mut Exec<'_>, label: &str) {
+fn check_with_mut<T: Case>(plan: &Plan<T>, exec: &mut Exec<'_>, label: &str, require_some: bool) {
     let m = plan.problem().d().layout().dims()[0];
     let n = plan.problem().d().layout().dims()[1];
     let k = plan.problem().a().layout().dims()[1];
     let entry = plan.serial_one_item(exec);
-    if matches!(plan.report().small_gemm, SmallGemm::Kernel { .. })
-        && !plan.problem().d().op().is_conj()
+    if require_some
+        || matches!(plan.report().small_gemm, SmallGemm::Kernel { .. })
+            && !plan.problem().d().op().is_conj()
     {
         assert!(
             entry.is_some(),
-            "{label}: SmallGemm::Kernel must be serial-direct"
+            "{label}: compact one-item plan ({m}x{n}x{k}, cd={}) must be serial-direct",
+            plan.problem().d().op().is_conj()
         );
     }
     for (ia, &alpha) in T::alphas().iter().enumerate() {
@@ -146,7 +148,15 @@ fn check_with_mut<T: Case>(plan: &Plan<T>, exec: &mut Exec<'_>, label: &str) {
 
 fn shapes() -> Vec<(usize, usize, usize)> {
     let mut v: Vec<_> = (2usize..=16).map(|n| (n, n, n)).collect();
-    v.extend([(1, 7, 5), (6, 1, 8), (3, 9, 4), (13, 7, 11), (17, 12, 6)]);
+    v.extend([
+        (1, 7, 5),
+        (6, 1, 8),
+        (2, 2, 1),
+        (6, 5, 1),
+        (3, 9, 4),
+        (13, 7, 11),
+        (17, 12, 6),
+    ]);
     v
 }
 
@@ -169,12 +179,18 @@ fn f64_and_c64_match_plan_bitwise_on_serial_exec() {
                     "conj_d declined"
                 );
             }
-            check_with_mut(&fplan, &mut Exec::serial(), "serial-f64");
+            check_with_mut(&fplan, &mut Exec::serial(), "serial-f64", !cd);
 
             let cproblem = matmul_problem::<Complex64>(m, n, k, ca, cb, cd);
             let cplan = Plan::<Complex64>::new(&cproblem, &PlanConfig::default()).unwrap();
             assert_eq!(cplan.report().algorithm, Algorithm::Faer, "c64 {m}x{n}x{k}");
-            check_with_mut(&cplan, &mut Exec::serial(), "serial-c64");
+            if cd {
+                assert!(
+                    cplan.serial_one_item(&Exec::serial()).is_none(),
+                    "c64 conj_d declined"
+                );
+            }
+            check_with_mut(&cplan, &mut Exec::serial(), "serial-c64", !cd);
         }
     }
 }
@@ -213,14 +229,14 @@ fn pool_execs_match_plan_bitwise_across_policies() {
             )
             .unwrap();
             let mut exec = Exec::new(&pool, budget).unwrap().with_batch_policy(policy);
-            check_with_mut(&fplan, &mut exec, "pool-plain-f64");
+            check_with_mut(&fplan, &mut exec, "pool-plain-f64", false);
 
             let cplan = Plan::<Complex64>::new(
                 &matmul_problem::<Complex64>(m, n, k, false, true, false),
                 &PlanConfig::default(),
             )
             .unwrap();
-            check_with_mut(&cplan, &mut exec, "pool-plain-c64");
+            check_with_mut(&cplan, &mut exec, "pool-plain-c64", false);
         }
     }
 }
@@ -270,7 +286,7 @@ fn team_exec_policy_parity_and_general_inner_decline() {
                     "{label}: General Inner on team must decline"
                 );
             }
-            check_with_mut(&plan, &mut exec, &label);
+            check_with_mut(&plan, &mut exec, &label, small);
         }
     }
 }
@@ -344,6 +360,40 @@ fn another_kind_plans_and_layouts_are_declined() {
     let elem_plan = Plan::<f64>::new(&elem_p, &PlanConfig::default()).unwrap();
     assert_eq!(elem_plan.report().algorithm, Algorithm::Elementwise);
     assert!(elem_plan.serial_one_item(&Exec::serial()).is_none());
+
+    // Square role-transpose: A's layout is still compact column-major [4, 4],
+    // but its M axis has stride 4 and its K axis stride 1.
+    let sq_transp_p = Problem::from_labels(
+        DType::F64,
+        l(&[4, 4], &[1, 4]),
+        l(&[4, 4], &[1, 4]),
+        CSpec::Absent,
+        l(&[4, 4], &[1, 4]),
+        &Labels::new(&[2, 0], &[2, 1], &[0, 1]),
+    )
+    .unwrap();
+    let sq_transp = Plan::<f64>::new(&sq_transp_p, &PlanConfig::default()).unwrap();
+    assert_eq!(sq_transp.report().algorithm, Algorithm::Faer);
+    assert!(sq_transp.serial_one_item(&Exec::serial()).is_none());
+
+    // Extent-1 axes still require compact strides and offset zero.
+    let thin_b_bad_stride = Problem::from_labels(
+        DType::F64,
+        l(&[6, 8], &[1, 6]),
+        l(&[8, 1], &[1, 4]),
+        CSpec::Absent,
+        l(&[6, 1], &[1, 6]),
+        &Labels::new(&[0, 2], &[2, 1], &[0, 1]),
+    )
+    .unwrap();
+    let thin_b = Plan::<f64>::new(&thin_b_bad_stride, &PlanConfig::default()).unwrap();
+    assert_eq!(thin_b.report().algorithm, Algorithm::Faer);
+    assert!(thin_b.serial_one_item(&Exec::serial()).is_none());
+
+    let inner_111 = matmul_problem::<f64>(1, 1, 1, false, false, false);
+    let inner_plan = Plan::<f64>::new(&inner_111, &PlanConfig::default()).unwrap();
+    assert_eq!(inner_plan.report().algorithm, Algorithm::InnerProduct);
+    assert!(inner_plan.serial_one_item(&Exec::serial()).is_none());
 }
 
 #[test]
@@ -374,5 +424,24 @@ fn short_slices_write_nothing_and_zero_alpha_scales_product() {
         let mut dz = vec![sentinel; nn];
         assert!(entry.execute_into(Complex64::new(0.0, 0.0), &a, &b, &mut dz));
         assert!(dz.iter().all(|&z| z.re == 0.0 && z.im == 0.0));
+    }
+
+    // Extent-1 handle uses the general `m*n`, `m*k`, `k*n` length checks.
+    let sentinel = Complex64::new(9.0, -7.0);
+    let thin = Plan::<Complex64>::new(
+        &matmul_problem::<Complex64>(6, 1, 8, false, false, false),
+        &PlanConfig::default(),
+    )
+    .unwrap()
+    .serial_one_item(&Exec::serial())
+    .unwrap();
+    let a = Complex64::make(48, 3);
+    let b = Complex64::make(8, 4);
+    let mut d = vec![sentinel; 6];
+    assert!(thin.execute_into(Complex64::new(1.0, 0.0), &a, &b, &mut d));
+    for (la, lb, ld) in [(47, 8, 6), (48, 7, 6), (48, 8, 5)] {
+        let mut d = vec![sentinel; ld];
+        assert!(!thin.execute_into(Complex64::new(1.0, 0.0), &a[..la], &b[..lb], &mut d));
+        assert_eq!(d, vec![sentinel; ld]);
     }
 }
