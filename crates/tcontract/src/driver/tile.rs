@@ -3,9 +3,11 @@
 //! write-back call. Shared by the static and the dynamic scheduler so there is one
 //! copy of the arithmetic.
 
+#[cfg(target_arch = "x86_64")]
 use core::any::TypeId;
 use core::mem::{size_of, MaybeUninit};
 
+#[cfg(any(target_arch = "x86_64", test))]
 use num_complex::Complex;
 use tcontract_kernel::scatter::{ScatterMap, IRREGULAR};
 use tcontract_kernel::{Element, Real, UkrAux, UkrFn};

@@ -21,15 +21,17 @@
 //!   execution is bitwise identical to single-threaded execution and allocates zero
 //!   heap memory in steady state.
 
+#[cfg(target_arch = "x86_64")]
 use core::any::TypeId;
 use core::mem::size_of;
 
+#[cfg(any(target_arch = "x86_64", test))]
 use num_complex::Complex;
-use tcontract_exec::Exec;
+use tcontract_exec::{BatchStrategy, Exec};
 use tcontract_kernel::scatter::{ScatterCursor, ScatterMap};
 use tcontract_kernel::Element;
 
-use crate::plan::PackedPlan;
+use crate::plan::{PackedPlan, PackedRoute};
 
 /// L1 block length along `M` for AXPY mode (`256 * 16 B = 4 KiB` for `c64`).
 const M_AXPY_BLK: usize = 256;
@@ -109,6 +111,98 @@ struct GemvView<'a, T: Element> {
     dm_run: Option<(usize, i64)>,
 }
 
+struct GemvDispatch {
+    swap: bool,
+    use_axpy: bool,
+    kind: PackedRoute,
+    lanes: usize,
+    chunk: usize,
+}
+
+fn plan_dispatch<T: Element>(
+    plan: &PackedPlan,
+    exec: &Exec<'_>,
+    budget: usize,
+) -> Option<GemvDispatch> {
+    if !simd_supported::<T>() {
+        return None;
+    }
+    let strategy = exec.batch_policy().strategy;
+    if !matches!(strategy, BatchStrategy::Auto | BatchStrategy::Sequential) {
+        return None;
+    }
+    let m_a = plan.a_m.len();
+    let n_b = plan.b_n.len();
+    if !((m_a == 1) ^ (n_b == 1)) {
+        return None;
+    }
+    let swap = m_a == 1;
+    let (xm, xk) = if swap {
+        (&plan.b_n, &plan.b_k)
+    } else {
+        (&plan.a_m, &plan.a_k)
+    };
+    let m = xm.len();
+    let k = xk.len();
+    let xm_run = xm.run_structure();
+    let xk_run = xk.run_structure();
+    // Require a contiguous SIMD-friendly unit run along `M` (AXPY) or `K` (DOT).
+    // Decline fragmented short `M` runs on deep `K` (which would repeatedly
+    // re-gather `y` and refill scatter windows) and decline fully strided shapes
+    // (which the packed driver handles with AVX-512 micro-kernels).
+    let use_axpy = xm_run.is_some_and(|(len, s)| {
+        s == 1 && len >= MIN_UNIT_RUN && !(len < 32 && k > 512 && m > len.saturating_mul(64))
+    });
+    let use_dot = !use_axpy && xk_run.is_some_and(|(len, s)| s == 1 && len >= MIN_UNIT_RUN);
+    if !use_axpy && !use_dot {
+        return None;
+    }
+
+    let batch = plan.stats.batch;
+    let width = if matches!(strategy, BatchStrategy::Sequential) {
+        1
+    } else {
+        let bytes = (batch as f64) * (m as f64) * (k as f64) * (size_of::<T>() as f64);
+        let serial_ns = bytes / BYTES_PER_NS;
+        exec.width_for(serial_ns, 1).min(budget.max(1))
+    };
+
+    let (kind, lanes, chunk) = if width <= 1 {
+        (PackedRoute::Serial, 1, m)
+    } else if batch >= width {
+        (PackedRoute::BatchLanes, width.min(batch), m)
+    } else {
+        // Align thread chunks along `M` to 64-byte cache-line multiples to
+        // eliminate false sharing at thread boundaries on `D`.
+        let align = (64 / size_of::<T>()).max(1);
+        let chunk = m.div_ceil(width).next_multiple_of(align);
+        let lanes = m.div_ceil(chunk);
+        if lanes <= 1 {
+            (PackedRoute::Serial, 1, m)
+        } else {
+            (PackedRoute::Cells, lanes, chunk)
+        }
+    };
+
+    Some(GemvDispatch {
+        swap,
+        use_axpy,
+        kind,
+        lanes,
+        chunk,
+    })
+}
+
+/// Pure route query mirroring [`try_execute_gemv`] at `budget` slots of `exec`.
+pub(crate) fn route<T: Element>(
+    plan: &PackedPlan,
+    exec: &Exec<'_>,
+    budget: usize,
+) -> Option<(PackedRoute, usize)> {
+    let disp = plan_dispatch::<T>(plan, exec, budget)?;
+    Some((disp.kind, disp.lanes))
+}
+
 /// Try to execute a validated `(m == 1) ^ (n == 1)` contraction directly
 /// without 2D packing.
 ///
@@ -130,15 +224,11 @@ pub(crate) unsafe fn try_execute_gemv<T: Element>(
     c: *const T,
     d: *mut T,
 ) -> bool {
-    if !simd_supported::<T>() {
+    let Some(disp) = plan_dispatch::<T>(plan, exec, exec.budget()) else {
         return false;
-    }
-    let m_a = plan.a_m.len();
-    let n_b = plan.b_n.len();
-    debug_assert!((m_a == 1) ^ (n_b == 1));
-    let swap = m_a == 1;
+    };
 
-    let (x_ptr, y_ptr, xm, xk, yk, cm, dm, hx, hy, conj_x, conj_y) = if swap {
+    let (x_ptr, y_ptr, xm, xk, yk, cm, dm, hx, hy, conj_x, conj_y) = if disp.swap {
         (
             b,
             a,
@@ -169,19 +259,7 @@ pub(crate) unsafe fn try_execute_gemv<T: Element>(
     };
     let m = xm.len();
     let k = xk.len();
-    let xm_run = xm.run_structure();
-    let xk_run = xk.run_structure();
-    // Require a contiguous SIMD-friendly unit run along `M` (AXPY) or `K` (DOT).
-    // Decline fragmented short `M` runs on deep `K` (which would repeatedly
-    // re-gather `y` and refill scatter windows) and decline fully strided shapes
-    // (which the packed driver handles with AVX-512 micro-kernels).
-    let use_axpy = xm_run.is_some_and(|(len, s)| {
-        s == 1 && len >= MIN_UNIT_RUN && !(len < 32 && k > 512 && m > len.saturating_mul(64))
-    });
-    let use_dot = !use_axpy && xk_run.is_some_and(|(len, s)| s == 1 && len >= MIN_UNIT_RUN);
-    if !use_axpy && !use_dot {
-        return false;
-    }
+    let use_axpy = disp.use_axpy;
 
     let (c_ptr, hc) = if beta == T::zero() {
         (d.cast_const(), &plan.h_d)
@@ -208,8 +286,8 @@ pub(crate) unsafe fn try_execute_gemv<T: Element>(
         conj_d: plan.conj_d,
         alpha,
         beta,
-        xm_run,
-        xk_run,
+        xm_run: xm.run_structure(),
+        xk_run: xk.run_structure(),
         yk_run: yk.run_structure(),
         dm_run: dm.run_structure(),
     };
@@ -220,34 +298,26 @@ pub(crate) unsafe fn try_execute_gemv<T: Element>(
         d,
     };
 
-    let bytes = (view.batch as f64) * (view.m as f64) * (view.k as f64) * (size_of::<T>() as f64);
-    let serial_ns = bytes / BYTES_PER_NS;
-    let width = exec.width_for(serial_ns, 1).min(exec.budget().max(1));
-
-    if width <= 1 {
-        // SAFETY: validated bounds and exclusive `d`.
-        unsafe { run_batches(&view, ptrs, 0..view.batch, 0..view.m, use_axpy) };
-    } else if view.batch >= width {
-        let lanes = width.min(view.batch);
-        let batch = view.batch;
-        let m = view.m;
-        let vref = &view;
-        exec.token().fork(lanes, |lane, _| {
-            let b0 = lane * batch / lanes;
-            let b1 = (lane + 1) * batch / lanes;
-            // SAFETY: disjoint batch items write disjoint regions of `d`.
-            unsafe { run_batches(vref, ptrs, b0..b1, 0..m, use_axpy) };
-        });
-    } else {
-        // Align thread chunks along `M` to 64-byte cache-line multiples to
-        // eliminate false sharing at thread boundaries on `D`.
-        let align = (64 / size_of::<T>()).max(1);
-        let chunk = view.m.div_ceil(width).next_multiple_of(align);
-        let lanes = view.m.div_ceil(chunk);
-        if lanes <= 1 {
+    match disp.kind {
+        PackedRoute::Serial => {
             // SAFETY: validated bounds and exclusive `d`.
             unsafe { run_batches(&view, ptrs, 0..view.batch, 0..view.m, use_axpy) };
-        } else {
+        }
+        PackedRoute::BatchLanes => {
+            let lanes = disp.lanes;
+            let batch = view.batch;
+            let m = view.m;
+            let vref = &view;
+            exec.token().fork(lanes, |lane, _| {
+                let b0 = lane * batch / lanes;
+                let b1 = (lane + 1) * batch / lanes;
+                // SAFETY: disjoint batch items write disjoint regions of `d`.
+                unsafe { run_batches(vref, ptrs, b0..b1, 0..m, use_axpy) };
+            });
+        }
+        PackedRoute::Cells => {
+            let lanes = disp.lanes;
+            let chunk = disp.chunk;
             let batch = view.batch;
             let m = view.m;
             let vref = &view;
@@ -260,6 +330,7 @@ pub(crate) unsafe fn try_execute_gemv<T: Element>(
                 }
             });
         }
+        PackedRoute::Spmd => unreachable!("gemv never selects barrier-bearing Spmd"),
     }
     true
 }
@@ -1364,38 +1435,43 @@ mod tests {
 
     #[test]
     fn gemv_f64_axpy_and_dot_match_packed_ref() {
-        let dims_a = [21usize];
-        let strides_a = [1isize];
-        let dims_b = [35usize, 21];
-        let strides_b = [1isize, 35];
-        let dims_d = [35usize];
-        let strides_d = [1isize];
-        let a: Vec<f64> = (0..21).map(|i| (i as f64) * 0.13 - 1.2).collect();
-        let b: Vec<f64> = (0..35 * 21)
+        let mut cfg_packed_auto = PlanConfig::default();
+        cfg_packed_auto.faer_limit.f64 = Some(1);
+
+        // 1) AXPY mode: unit stride along M (35 >= MIN_UNIT_RUN).
+        let (m, k) = (35usize, 21usize);
+        let a: Vec<f64> = (0..k).map(|i| (i as f64) * 0.13 - 1.2).collect();
+        let b: Vec<f64> = (0..m * k)
             .map(|i| ((i * 7) % 37) as f64 * 0.07 - 1.0)
             .collect();
-        let prob = Problem::from_labels(
+        let prob_axpy = Problem::from_labels(
             DType::F64,
-            OperandSpec::new(LayoutSpec::new(&dims_a, &strides_a, 0).unwrap()),
-            OperandSpec::new(LayoutSpec::new(&dims_b, &strides_b, 0).unwrap()),
+            OperandSpec::new(LayoutSpec::new(&[k], &[1], 0).unwrap()),
+            OperandSpec::new(LayoutSpec::new(&[m, k], &[1, m as isize], 0).unwrap()),
             CSpec::Absent,
-            OperandSpec::new(LayoutSpec::new(&dims_d, &strides_d, 0).unwrap()),
+            OperandSpec::new(LayoutSpec::new(&[m], &[1], 0).unwrap()),
             &Labels::new(&[0], &[1, 0], &[1]),
         )
         .unwrap();
-        let p_ref = Plan::<f64>::new(&prob, &PlanConfig::packed()).unwrap();
-        let p_cand = Plan::<f64>::new(&prob, &PlanConfig::default()).unwrap();
-        let av = StridedView::new(&a, &dims_a, &strides_a, 0).unwrap();
-        let bv = StridedView::new(&b, &dims_b, &strides_b, 0).unwrap();
-        let mut d_ref = vec![0.0f64; 35];
-        let mut d_cand = vec![0.0f64; 35];
+        let p_ref = Plan::<f64>::new(&prob_axpy, &PlanConfig::packed()).unwrap();
+        let p_cand = Plan::<f64>::new(&prob_axpy, &cfg_packed_auto).unwrap();
+        assert_eq!(
+            p_cand.report().algorithm,
+            crate::Algorithm::Packed,
+            "f64 AXPY test must route through Packed, not Faer"
+        );
+        let av = StridedView::new(&a, &[k], &[1], 0).unwrap();
+        let bv = StridedView::new(&b, &[m, k], &[1, m as isize], 0).unwrap();
+        let mut d_ref = vec![0.0f64; m];
+        let mut d_1t = vec![0.0f64; m];
+        let mut d_4t = vec![0.0f64; m];
         p_ref
             .execute_into(
                 &mut Exec::serial(),
                 1.5,
                 &av,
                 &bv,
-                &mut StridedViewMut::new(&mut d_ref, &dims_d, &strides_d, 0).unwrap(),
+                &mut StridedViewMut::new(&mut d_ref, &[m], &[1], 0).unwrap(),
             )
             .unwrap();
         p_cand
@@ -1404,14 +1480,222 @@ mod tests {
                 1.5,
                 &av,
                 &bv,
-                &mut StridedViewMut::new(&mut d_cand, &dims_d, &strides_d, 0).unwrap(),
+                &mut StridedViewMut::new(&mut d_1t, &[m], &[1], 0).unwrap(),
             )
             .unwrap();
-        let max_err = d_cand
+        let tp = threadteam::Pool::builder().threads(4).build().unwrap();
+        let pool = Pool::borrow(&tp);
+        let mut exec = Exec::new(&pool, 4).unwrap();
+        p_cand
+            .execute_into(
+                &mut exec,
+                1.5,
+                &av,
+                &bv,
+                &mut StridedViewMut::new(&mut d_4t, &[m], &[1], 0).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(d_1t, d_4t, "f64 AXPY 4T must match 1T bitwise");
+        let max_err = d_1t
             .iter()
             .zip(&d_ref)
             .map(|(x, y)| (x - y).abs())
             .fold(0.0f64, f64::max);
-        assert!(max_err < 1e-11, "f64 GEMV mismatch: {max_err}");
+        assert!(max_err < 1e-11, "f64 GEMV AXPY mismatch: {max_err}");
+
+        // 2) DOT mode: unit stride along K (40 >= MIN_UNIT_RUN), non-unit along M.
+        let (md, kd) = (25usize, 40usize);
+        let xd: Vec<f64> = (0..kd * md)
+            .map(|i| ((i * 11 + 3) % 41) as f64 * 0.05 - 0.9)
+            .collect();
+        let yd: Vec<f64> = (0..kd).map(|i| (i as f64) * -0.09 + 1.1).collect();
+        let prob_dot = Problem::from_labels(
+            DType::F64,
+            OperandSpec::new(LayoutSpec::new(&[kd, md], &[1, kd as isize], 0).unwrap()),
+            OperandSpec::new(LayoutSpec::new(&[kd], &[1], 0).unwrap()),
+            CSpec::Absent,
+            OperandSpec::new(LayoutSpec::new(&[md], &[1], 0).unwrap()),
+            &Labels::new(&[0, 1], &[0], &[1]),
+        )
+        .unwrap();
+        let pd_ref = Plan::<f64>::new(&prob_dot, &PlanConfig::packed()).unwrap();
+        let pd_cand = Plan::<f64>::new(&prob_dot, &cfg_packed_auto).unwrap();
+        assert_eq!(
+            pd_cand.report().algorithm,
+            crate::Algorithm::Packed,
+            "f64 DOT test must route through Packed, not Faer"
+        );
+        let xdv = StridedView::new(&xd, &[kd, md], &[1, kd as isize], 0).unwrap();
+        let ydv = StridedView::new(&yd, &[kd], &[1], 0).unwrap();
+        let mut dd_ref = vec![0.0f64; md];
+        let mut dd_1t = vec![0.0f64; md];
+        let mut dd_4t = vec![0.0f64; md];
+        pd_ref
+            .execute_into(
+                &mut Exec::serial(),
+                -0.75,
+                &xdv,
+                &ydv,
+                &mut StridedViewMut::new(&mut dd_ref, &[md], &[1], 0).unwrap(),
+            )
+            .unwrap();
+        pd_cand
+            .execute_into(
+                &mut Exec::serial(),
+                -0.75,
+                &xdv,
+                &ydv,
+                &mut StridedViewMut::new(&mut dd_1t, &[md], &[1], 0).unwrap(),
+            )
+            .unwrap();
+        pd_cand
+            .execute_into(
+                &mut exec,
+                -0.75,
+                &xdv,
+                &ydv,
+                &mut StridedViewMut::new(&mut dd_4t, &[md], &[1], 0).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(dd_1t, dd_4t, "f64 DOT 4T must match 1T bitwise");
+        let max_err_dot = dd_1t
+            .iter()
+            .zip(&dd_ref)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0f64, f64::max);
+        assert!(max_err_dot < 1e-11, "f64 GEMV DOT mismatch: {max_err_dot}");
+    }
+
+    #[test]
+    fn gemv_isa_scalar_pin_matches_explicit_packed_scalar_bitwise() {
+        // DOT-like c64 shape: pinning `isa = Scalar` without an explicit partition
+        // must bypass the AVX-512 GEMV fast path and match explicit-packed Scalar bitwise.
+        let dims_a = [11usize, 13, 21, 3];
+        let strides_a = [1isize, 11, 143, 143 * 21];
+        let dims_b = [13usize, 11, 3];
+        let strides_b = [1isize, 13, 143];
+        let dims_d = [21usize];
+        let strides_d = [1isize];
+        let a: Vec<Complex<f64>> = (0..11 * 13 * 21 * 3)
+            .map(|i| {
+                Complex::new(
+                    ((i * 7 + 1) % 19) as f64 * 0.1 - 0.9,
+                    ((i * 5 + 3) % 17) as f64 * 0.1 - 0.8,
+                )
+            })
+            .collect();
+        let b: Vec<Complex<f64>> = (0..13 * 11 * 3)
+            .map(|i| {
+                Complex::new(
+                    ((i * 11 + 2) % 23) as f64 * 0.1 - 1.0,
+                    ((i * 3 + 7) % 13) as f64 * 0.1 - 0.6,
+                )
+            })
+            .collect();
+        let prob = Problem::from_labels(
+            DType::C64,
+            OperandSpec::new(LayoutSpec::new(&dims_a, &strides_a, 0).unwrap()),
+            OperandSpec::new(LayoutSpec::new(&dims_b, &strides_b, 0).unwrap()),
+            CSpec::Absent,
+            OperandSpec::new(LayoutSpec::new(&dims_d, &strides_d, 0).unwrap()),
+            &Labels::new(&[1, 2, 0, 3], &[2, 1, 3], &[0]),
+        )
+        .unwrap();
+
+        let mut cfg_scalar = PlanConfig {
+            isa: tcontract_kernel::KernelForce::Scalar,
+            ..PlanConfig::default()
+        };
+        cfg_scalar.faer_limit.c64 = Some(1);
+        let mut cfg_packed_scalar = PlanConfig::packed();
+        cfg_packed_scalar.isa = tcontract_kernel::KernelForce::Scalar;
+
+        let p_scalar = Plan::<Complex<f64>>::new(&prob, &cfg_scalar).unwrap();
+        let p_packed_scalar = Plan::<Complex<f64>>::new(&prob, &cfg_packed_scalar).unwrap();
+        assert_eq!(p_scalar.report().algorithm, crate::Algorithm::Packed);
+
+        let av = StridedView::new(&a, &dims_a, &strides_a, 0).unwrap();
+        let bv = StridedView::new(&b, &dims_b, &strides_b, 0).unwrap();
+        let mut d_scalar = vec![Complex::new(0.0, 0.0); 21];
+        let mut d_packed = vec![Complex::new(0.0, 0.0); 21];
+        p_scalar
+            .execute_into(
+                &mut Exec::serial(),
+                Complex::new(0.7, 0.25),
+                &av,
+                &bv,
+                &mut StridedViewMut::new(&mut d_scalar, &dims_d, &strides_d, 0).unwrap(),
+            )
+            .unwrap();
+        p_packed_scalar
+            .execute_into(
+                &mut Exec::serial(),
+                Complex::new(0.7, 0.25),
+                &av,
+                &bv,
+                &mut StridedViewMut::new(&mut d_packed, &dims_d, &strides_d, 0).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            d_scalar, d_packed,
+            "isa=Scalar must bypass AVX-512 GEMV and match explicit-packed Scalar bitwise"
+        );
+    }
+
+    #[test]
+    fn gemv_execution_route_and_width_match_fast_path() {
+        // Large c64 AXPY (`m = 4096, k = 128`, 8 MiB): on AVX-512F hosts, gemv
+        // forks 4 barrier-free Cells lanes at 4T; `execution_route` and
+        // `execution_width` must report the exact same `(kind, width)`.
+        let (m, k) = (4096usize, 128usize);
+        let prob = Problem::from_labels(
+            DType::C64,
+            OperandSpec::new(LayoutSpec::new(&[k], &[1], 0).unwrap()),
+            OperandSpec::new(LayoutSpec::new(&[m, k], &[1, m as isize], 0).unwrap()),
+            CSpec::Absent,
+            OperandSpec::new(LayoutSpec::new(&[m], &[1], 0).unwrap()),
+            &Labels::new(&[0], &[1, 0], &[1]),
+        )
+        .unwrap();
+        let mut cfg = PlanConfig::default();
+        cfg.faer_limit.c64 = Some(1);
+        let plan = Plan::<Complex<f64>>::new(&prob, &cfg).unwrap();
+        assert_eq!(plan.report().algorithm, crate::Algorithm::Packed);
+
+        let tp = threadteam::Pool::builder().threads(4).build().unwrap();
+        let pool = Pool::borrow(&tp);
+        let exec = Exec::new(&pool, 4).unwrap();
+        let alpha = Complex::new(1.0, 0.0);
+
+        let r4 = plan
+            .execution_route(&exec, alpha, crate::OutputContract::Fresh)
+            .unwrap();
+        let w4 = plan
+            .execution_width(&exec, 4, alpha, crate::OutputContract::Fresh)
+            .unwrap()
+            .unwrap()
+            .get();
+        let w1 = plan
+            .execution_width(&exec, 1, alpha, crate::OutputContract::Fresh)
+            .unwrap()
+            .unwrap()
+            .get();
+        assert_eq!(w1, 1);
+
+        if simd_supported::<Complex<f64>>() {
+            let pp = PackedPlan::from_problem(&prob, &cfg).unwrap();
+            let narrowed = plan.batch_budget(&exec, 4);
+            let (exp_kind, exp_w4) = route::<Complex<f64>>(&pp, &exec, narrowed).unwrap();
+            assert_eq!(
+                r4,
+                crate::ExecutionRoute::Packed {
+                    kind: exp_kind,
+                    width: exp_w4
+                }
+            );
+            assert_eq!(w4, exp_w4);
+            assert_eq!(exp_kind, PackedRoute::Cells);
+            assert!(exp_w4 > 1);
+        }
     }
 }

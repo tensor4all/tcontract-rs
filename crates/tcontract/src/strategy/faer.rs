@@ -61,8 +61,10 @@
 //!   upstream does not test. That fallback residual is accepted as a known
 //!   limitation of the non-SIMD targets rather than worked around here.
 
+#[cfg(target_arch = "x86_64")]
 use core::any::TypeId;
 use core::mem::size_of;
+#[cfg(any(target_arch = "x86_64", test))]
 use num_complex::Complex;
 use std::num::NonZeroUsize;
 use tcontract_exec::{
@@ -271,8 +273,12 @@ impl FaerPlan {
 
     /// Participants one execution occupies on `budget` slots of `exec`: the
     /// lanes and the item threads faer actually receives ([`FaerPlan::run`]'s
-    /// `item_threads` gate included), for [`crate::Plan::execution_width`].
+    /// `item_threads` gate and unit-stride-`H` batch-inner GEMV included), for
+    /// [`crate::Plan::execution_width`].
     pub(crate) fn width_within<T: Scalar>(&self, exec: &Exec<'_>, budget: usize) -> usize {
+        if let Some(lanes) = self.batch_inner_gemv_lanes::<T>(exec, budget) {
+            return lanes;
+        }
         Self::participants(exec, self.decision::<T>(exec, budget))
     }
 
@@ -586,8 +592,8 @@ fn batch_inner_simd_supported<T: Scalar>() -> bool {
 
 impl FaerPlan {
     /// Whether the unit-stride-`H` batch-inner GEMV fast path is strictly
-    /// beneficial and SIMD-backed for this plan and execution context.
-    fn batch_inner_gemv_eligible<T: Scalar>(&self, exec: &Exec<'_>) -> bool {
+    /// beneficial and SIMD-backed for this plan at `budget` slots of `exec`.
+    fn batch_inner_gemv_eligible_within<T: Scalar>(&self, exec: &Exec<'_>, budget: usize) -> bool {
         if !batch_inner_simd_supported::<T>() {
             return false;
         }
@@ -624,7 +630,7 @@ impl FaerPlan {
         }
         // Ensure multi-threaded runs can saturate `lanes` without starving
         // cores (either along `L` or along `H`).
-        let budget = exec.budget().max(1);
+        let budget = budget.max(1);
         if budget > 1 && !matches!(exec.batch_policy().strategy, BatchStrategy::Sequential) {
             let align = (64 / size_of::<T>()).max(1);
             if l_len < 4 * budget && h_len < align * budget {
@@ -632,6 +638,44 @@ impl FaerPlan {
             }
         }
         true
+    }
+
+    fn batch_inner_gemv_eligible<T: Scalar>(&self, exec: &Exec<'_>) -> bool {
+        self.batch_inner_gemv_eligible_within::<T>(exec, exec.budget())
+    }
+
+    /// Exact active participant count for [`run_batch_inner_gemv`] at `budget`
+    /// slots of `exec`, or `None` when the fast path is declined.
+    fn batch_inner_gemv_lanes<T: Scalar>(&self, exec: &Exec<'_>, budget: usize) -> Option<usize> {
+        if !self.batch_inner_gemv_eligible_within::<T>(exec, budget) {
+            return None;
+        }
+        let h_len = self.h.extent;
+        let k_len = self.k.extent;
+        let l_len = if self.m.extent == 1 {
+            self.n.extent
+        } else {
+            self.m.extent
+        };
+        let bytes = (h_len as f64) * (l_len as f64) * (k_len as f64) * (size_of::<T>() as f64);
+        let serial_ns = bytes / GEMV_BYTES_PER_NS;
+        let budget = budget.max(1);
+        let lanes = if matches!(exec.batch_policy().strategy, BatchStrategy::Sequential) {
+            1
+        } else {
+            exec.width_for(serial_ns, 1).min(budget)
+        };
+        let actual = if lanes <= 1 {
+            1
+        } else if l_len >= 4 * lanes {
+            let chunk = l_len.div_ceil(lanes).next_multiple_of(4);
+            l_len.div_ceil(chunk).max(1)
+        } else {
+            let align = (64 / size_of::<T>()).max(1);
+            let h_chunk = h_len.div_ceil(lanes).next_multiple_of(align);
+            h_len.div_ceil(h_chunk).max(1)
+        };
+        Some(actual)
     }
 
     /// Unit-stride-`H` batch-inner GEMV for `h > 1, h.a == 1, h.b == 1` and
@@ -1421,5 +1465,147 @@ mod batch_inner_gemv_tests {
             !fp_hlk.batch_inner_gemv_eligible::<f32>(&Exec::serial()),
             "f32 must decline batch_inner_gemv"
         );
+    }
+
+    #[test]
+    fn batch_inner_gemv_n1_branch_and_accumulate_match_packed() {
+        // Swapped role (`m > 1, n == 1`, `A` is 3D `[h, k, l]` and `B` is 2D `[h, k]`)
+        // plus `FaerWrite::Accumulate` via `execute_into_accum` (`beta = 1` and
+        // non-unit `beta`, with and without `conj_d`) and `execution_width` parity.
+        let (h, k, l) = (37usize, 13usize, 19usize);
+        let dims_a = [h, k, l];
+        let strides_a = [1isize, h as isize, (h * k) as isize];
+        let dims_b = [h, k];
+        let strides_b = [1isize, h as isize];
+        let dims_d = [l, h];
+        let strides_d = [1isize, l as isize];
+
+        let a: Vec<Complex<f64>> = (0..h * k * l)
+            .map(|i| {
+                Complex::new(
+                    ((i * 5 + 3) % 17) as f64 * 0.1 - 0.8,
+                    ((i * 11 + 1) % 19) as f64 * 0.1 - 0.9,
+                )
+            })
+            .collect();
+        let b: Vec<Complex<f64>> = (0..h * k)
+            .map(|i| {
+                Complex::new(
+                    ((i * 3 + 1) % 13) as f64 * 0.1 - 0.6,
+                    ((i * 7 + 2) % 11) as f64 * 0.1 - 0.5,
+                )
+            })
+            .collect();
+        let d_init: Vec<Complex<f64>> = (0..h * l)
+            .map(|i| {
+                Complex::new(
+                    ((i * 13 + 7) % 23) as f64 * 0.05 - 0.5,
+                    ((i * 9 + 4) % 17) as f64 * 0.05 - 0.4,
+                )
+            })
+            .collect();
+
+        for &(ca, cb, cd, beta) in &[
+            (
+                Op::Identity,
+                Op::Conjugate,
+                Op::Identity,
+                Complex::new(1.0, 0.0),
+            ),
+            (
+                Op::Conjugate,
+                Op::Identity,
+                Op::Conjugate,
+                Complex::new(-0.4, 0.7),
+            ),
+        ] {
+            let prob = Problem::from_labels(
+                DType::C64,
+                OperandSpec::new(LayoutSpec::new(&dims_a, &strides_a, 0).unwrap()).with_op(ca),
+                OperandSpec::new(LayoutSpec::new(&dims_b, &strides_b, 0).unwrap()).with_op(cb),
+                CSpec::Output(Op::Identity),
+                OperandSpec::new(LayoutSpec::new(&dims_d, &strides_d, 0).unwrap()).with_op(cd),
+                &Labels::new(&[0, 1, 2], &[0, 1], &[2, 0]),
+            )
+            .unwrap();
+            let fp = super::plan(&prob).unwrap();
+            assert_eq!(fp.n.extent, 1);
+            assert_eq!(fp.m.extent, l);
+            if batch_inner_simd_supported::<Complex<f64>>() {
+                assert!(
+                    fp.batch_inner_gemv_eligible::<Complex<f64>>(&Exec::serial()),
+                    "n==1 unit-stride-H shape must enter batch_inner_gemv on AVX-512F"
+                );
+            }
+
+            let plan_ref = Plan::<Complex<f64>>::new(&prob, &PlanConfig::packed()).unwrap();
+            let plan_cand = Plan::<Complex<f64>>::new(&prob, &PlanConfig::default()).unwrap();
+            assert_eq!(plan_cand.report().algorithm, crate::Algorithm::Faer);
+
+            let av = StridedView::new(&a, &dims_a, &strides_a, 0).unwrap();
+            let bv = StridedView::new(&b, &dims_b, &strides_b, 0).unwrap();
+            let alpha = Complex::new(1.2, -0.3);
+
+            let mut d_ref = d_init.clone();
+            let mut d_1t = d_init.clone();
+            let mut d_4t = d_init.clone();
+
+            plan_ref
+                .execute_into_accum(
+                    &mut Exec::serial(),
+                    alpha,
+                    &av,
+                    &bv,
+                    beta,
+                    crate::api::AccumulationSource::Output,
+                    &mut StridedViewMut::new(&mut d_ref, &dims_d, &strides_d, 0).unwrap(),
+                )
+                .unwrap();
+            plan_cand
+                .execute_into_accum(
+                    &mut Exec::serial(),
+                    alpha,
+                    &av,
+                    &bv,
+                    beta,
+                    crate::api::AccumulationSource::Output,
+                    &mut StridedViewMut::new(&mut d_1t, &dims_d, &strides_d, 0).unwrap(),
+                )
+                .unwrap();
+            let tp = threadteam::Pool::builder().threads(4).build().unwrap();
+            let pool = Pool::borrow(&tp);
+            let mut exec = Exec::new(&pool, 4).unwrap();
+            let reported_w = plan_cand
+                .execution_width(&exec, 4, alpha, crate::OutputContract::Initialized)
+                .unwrap()
+                .unwrap()
+                .get();
+            let narrowed = plan_cand.batch_budget(&exec, 4);
+            if let Some(expected_w) = fp.batch_inner_gemv_lanes::<Complex<f64>>(&exec, narrowed) {
+                assert_eq!(reported_w, expected_w);
+            }
+            plan_cand
+                .execute_into_accum(
+                    &mut exec,
+                    alpha,
+                    &av,
+                    &bv,
+                    beta,
+                    crate::api::AccumulationSource::Output,
+                    &mut StridedViewMut::new(&mut d_4t, &dims_d, &strides_d, 0).unwrap(),
+                )
+                .unwrap();
+
+            assert_eq!(d_1t, d_4t, "n==1 Accumulate 4T must match 1T bitwise");
+            let max_err = d_1t
+                .iter()
+                .zip(&d_ref)
+                .map(|(x, y)| (*x - *y).norm())
+                .fold(0.0f64, f64::max);
+            assert!(
+                max_err < 1e-11,
+                "n==1 Accumulate batch_inner_gemv mismatch: {max_err}"
+            );
+        }
     }
 }

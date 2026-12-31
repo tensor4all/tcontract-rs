@@ -195,9 +195,13 @@ pub struct PackedPlan {
     /// Forced L3 domain count (see [`CacheModel::l3_domains`](super::CacheModel)).
     pub(crate) l3_domains: Option<usize>,
     /// True when the caller explicitly requested a packed-only option (kernel,
-    /// partition, method, blocking, cache model or write-back); preserves the
-    /// five-loop packed driver for explicit requests.
+    /// partition, method, blocking, cache model, write-back) or pinned
+    /// [`PlanConfig::isa`]; preserves the five-loop packed driver for explicit
+    /// requests.
     pub(crate) explicit_packed: bool,
+    /// True when the problem carries a `C` operand (`CSpec::Output` or
+    /// `CSpec::Separate`); `false` guarantees `beta == 0` at execution time.
+    pub(crate) has_c: bool,
     /// The triangle of `D` a rank-k update owns (tcontract-rs#175), in the
     /// problem's own `(i, j)` coordinates; `None` for a general product. The
     /// driver skips every micro-tile wholly outside it and masks the diagonal
@@ -262,6 +266,7 @@ impl PackedPlan {
             row_block_mode: _,
             l3_domains: _,
             explicit_packed: _,
+            has_c: _,
             tri: _,
             stats,
         } = self;
@@ -372,7 +377,9 @@ impl PackedPlan {
             orient: cfg.orientation,
             row_block_mode: cfg.row_block,
             l3_domains: cfg.cache_model.l3_domains,
-            explicit_packed: cfg.requires_packed(),
+            explicit_packed: cfg.requires_packed()
+                || cfg.isa != tcontract_kernel::KernelForce::Auto,
+            has_c: !matches!(p.c_spec(), crate::api::CSpec::Absent),
             stats,
         })
     }

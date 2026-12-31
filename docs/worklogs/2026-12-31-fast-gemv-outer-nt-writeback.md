@@ -31,23 +31,27 @@ explicit packed / custom partition / rank-k) behavior changes.
   (runtime-dispatched via `is_x86_feature_detected!("avx512f")`), strict
   contiguity/footprint/width guards, and `Exec`-owned thread partitioning.
 - `crates/tcontract/src/strategy/faer.rs`: unit-stride-`H` batch-inner GEMV
-  (`try_batch_inner_gemv` / `run_batch_inner_gemv`) with runtime-dispatched
-  AVX-512F `f64`/`c64` FMA4/FMA1 inner kernels, strictly gated to `beta == 0`
-  (or guarded accumulation), unit-stride `H`, and non-small-batch regimes so
-  small/dense GEMMs stay on faer.
+  (`batch_inner_gemv_eligible` / `run_batch_inner_gemv`) with runtime-dispatched
+  AVX-512F `f64`/`c64` FMA4/FMA1 inner kernels, strictly gated to unit-stride
+  `H`, `|m_k| <= |m_l|`, and non-small-batch regimes so small/dense GEMMs stay
+  on faer.
 - `crates/tcontract/src/driver/outer.rs` & `crates/tcontract/src/plan/orientation.rs`:
   output-ordered `k == 1` outer-product streaming (`try_execute_outer_k1`) with
   64-byte-aligned non-temporal stores (`_mm512_stream_pd`) on large `beta == 0`
   outputs, plus `tiny_row_panel` `(1, p)` column-split orientation for tiny-row
   shallow-`K` panels.
 - `crates/tcontract/src/driver/tile.rs`: L1-staged 64-byte-aligned multi-column
-  non-temporal slab write-back (`nt_slab_eligible` + `emit_tile_nt_slab`) for
-  large `beta == 0`, shallow-`K`, unit-stride-`M` tiles (`k <= 16`,
-  `m <= 16`, `slab_elems * size_of::<T>()` a multiple of 64 B, output
-  `>= 8 MiB`), with scalar fallback and bitwise parity against packed output.
-- `crates/tcontract/src/driver/mod.rs`, `driver/fused.rs`, `plan/analysis.rs`:
-  explicit-packed bypass flag (`explicit_packed`) so caller-forced packed plans
-  never silently take fast paths.
+  non-temporal slab write-back (`nt_slab_eligible`, staged inside
+  `compute_block` via `stream_copy_nt`) for large `beta == 0`, shallow-`K`,
+  unit-stride-`M` tiles (`k <= 16`, `m <= 256`, `nr <= 32`, `m * nr <= 1024`,
+  `(m * nr * size_of::<T>()) % 64 == 0`, output `>= 32 MiB`), with scalar
+  fallback and bitwise parity against packed output.
+- `crates/tcontract/src/driver/mod.rs`, `driver/fused.rs`, `plan/analysis.rs`,
+  `plan/execution.rs`: explicit-packed / ISA-pin bypass (`explicit_packed`),
+  `has_c` plan-time flag for `k == 1` outer products, and shared
+  `fast_path_route` / `batch_inner_gemv_lanes` helpers so `execution_route` and
+  `execution_width` report the exact active scheduling kind and width of every
+  fast path.
 
 ## Predeclared evaluation protocol and measured results
 

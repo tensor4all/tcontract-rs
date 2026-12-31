@@ -12,15 +12,17 @@
 //! (`_mm512_stream_pd`) followed by `_mm_sfence()` per worker to eliminate RFO
 //! memory traffic while handling unaligned prefixes/tails with regular stores.
 
+#[cfg(target_arch = "x86_64")]
 use core::any::TypeId;
 use core::mem::size_of;
 
+#[cfg(any(target_arch = "x86_64", test))]
 use num_complex::Complex;
-use tcontract_exec::Exec;
+use tcontract_exec::{BatchStrategy, Exec};
 use tcontract_kernel::scatter::{ScatterCursor, ScatterMap};
 use tcontract_kernel::Element;
 
-use crate::plan::PackedPlan;
+use crate::plan::{PackedPlan, PackedRoute};
 
 /// Maximum combined output rank handled on stack for `k == 1` outer products.
 const MAX_OUT_RANK: usize = 32;
@@ -178,36 +180,32 @@ impl OuterOdometer {
     }
 }
 
-/// Try to execute a `k == 1` rank-1 outer product via output-ordered streaming.
-///
-/// Returns `true` if handled, `false` if the caller should fall back to the
-/// five-loop packed driver.
-///
-/// # Safety
-/// Same pointer validity, non-aliasing, and `beta == 0` contracts as
-/// [`super::execute_packed`].
-pub(crate) unsafe fn try_execute_outer_k1<T: Element>(
+struct OuterDispatch {
+    inner: OutAxis,
+    outer: OuterOdometer,
+    out_bytes: u64,
+    kind: PackedRoute,
+    lanes: usize,
+}
+
+fn plan_dispatch<T: Element>(
     plan: &PackedPlan,
-    exec: &mut Exec<'_>,
-    alpha: T,
-    a: *const T,
-    b: *const T,
-    beta: T,
-    c: *const T,
-    d: *mut T,
-) -> bool {
-    if !simd_supported::<T>() {
-        return false;
+    exec: &Exec<'_>,
+    budget: usize,
+) -> Option<OuterDispatch> {
+    if !simd_supported::<T>() || plan.has_c {
+        return None;
     }
-    if beta != T::zero() {
-        return false;
+    let strategy = exec.batch_policy().strategy;
+    if !matches!(strategy, BatchStrategy::Auto | BatchStrategy::Sequential) {
+        return None;
     }
     if plan.a_k.len() != 1 || plan.a_m.len() <= 1 || plan.b_n.len() <= 1 {
-        return false;
+        return None;
     }
     let total_rank = plan.stats.m_axes.len() + plan.stats.n_axes.len();
     if !(2..=MAX_OUT_RANK).contains(&total_rank) {
-        return false;
+        return None;
     }
     let mut axes = [OutAxis {
         extent: 1,
@@ -247,41 +245,99 @@ pub(crate) unsafe fn try_execute_outer_k1<T: Element>(
         n_ax += 1;
     }
     if n_ax < 2 {
-        return false;
+        return None;
     }
     // Sort by ascending |sd| so axis 0 is D's fastest-varying axis.
     axes[..n_ax].sort_by_key(|ax| ax.sd.unsigned_abs());
     let inner = axes[0];
     let src_stride = if inner.is_m { inner.sa } else { inner.sb };
     if inner.sd != 1 || src_stride != 1 || inner.extent < MIN_OUTER_INNER {
-        return false;
+        return None;
     }
-    let Some(outer) = OuterOdometer::new(&axes[1..n_ax]) else {
-        return false;
-    };
+    let outer = OuterOdometer::new(&axes[1..n_ax])?;
 
-    let beta_zero = beta == T::zero();
-    let (c_ptr, hc) = if beta_zero {
-        (d.cast_const(), &plan.h_d)
-    } else {
-        (c, &plan.h_c)
-    };
     let batch = plan.stats.batch;
     let out_elems = (batch as u64)
         .saturating_mul(plan.stats.m as u64)
         .saturating_mul(plan.stats.n as u64);
     let out_bytes = out_elems.saturating_mul(size_of::<T>() as u64);
     if out_bytes < MIN_OUTER_BYTES {
-        return false;
+        return None;
     }
-    let use_nt = beta_zero && inner.sd == 1 && out_bytes >= NT_STORE_MIN_BYTES;
 
-    let ptrs = OuterPtrs { a, b, c: c_ptr, d };
-    let serial_ns = (out_bytes as f64) / BYTES_PER_NS;
-    let width = exec.width_for(serial_ns, 1).min(exec.budget().max(1));
+    let width = if matches!(strategy, BatchStrategy::Sequential) {
+        1
+    } else {
+        let serial_ns = (out_bytes as f64) / BYTES_PER_NS;
+        exec.width_for(serial_ns, 1).min(budget.max(1))
+    };
     if width > 1 && batch < width && outer.total < width {
+        return None;
+    }
+
+    let (kind, lanes) = if width <= 1 {
+        (PackedRoute::Serial, 1)
+    } else if batch >= width {
+        (PackedRoute::BatchLanes, width.min(batch))
+    } else {
+        let lanes = width.min(outer.total);
+        if lanes <= 1 {
+            (PackedRoute::Serial, 1)
+        } else {
+            (PackedRoute::Cells, lanes)
+        }
+    };
+
+    Some(OuterDispatch {
+        inner,
+        outer,
+        out_bytes,
+        kind,
+        lanes,
+    })
+}
+
+/// Pure route query mirroring [`try_execute_outer_k1`] at `budget` slots of `exec`.
+pub(crate) fn route<T: Element>(
+    plan: &PackedPlan,
+    exec: &Exec<'_>,
+    budget: usize,
+) -> Option<(PackedRoute, usize)> {
+    let disp = plan_dispatch::<T>(plan, exec, budget)?;
+    Some((disp.kind, disp.lanes))
+}
+
+/// Try to execute a `k == 1` rank-1 outer product via output-ordered streaming.
+///
+/// Returns `true` if handled, `false` if the caller should fall back to the
+/// five-loop packed driver.
+///
+/// # Safety
+/// Same pointer validity, non-aliasing, and `beta == 0` contracts as
+/// [`super::execute_packed`].
+pub(crate) unsafe fn try_execute_outer_k1<T: Element>(
+    plan: &PackedPlan,
+    exec: &mut Exec<'_>,
+    alpha: T,
+    a: *const T,
+    b: *const T,
+    beta: T,
+    _c: *const T,
+    d: *mut T,
+) -> bool {
+    if beta != T::zero() {
         return false;
     }
+    let Some(disp) = plan_dispatch::<T>(plan, exec, exec.budget()) else {
+        return false;
+    };
+
+    let (c_ptr, hc) = (d.cast_const(), &plan.h_d);
+    let batch = plan.stats.batch;
+    let use_nt = disp.inner.sd == 1 && disp.out_bytes >= NT_STORE_MIN_BYTES;
+    let ptrs = OuterPtrs { a, b, c: c_ptr, d };
+    let inner = disp.inner;
+    let outer = &disp.outer;
 
     let run_worker = |batches: core::ops::Range<usize>, outer_range: core::ops::Range<usize>| {
         // SAFETY: disjoint batch or outer ranges over validated layouts.
@@ -290,7 +346,7 @@ pub(crate) unsafe fn try_execute_outer_k1<T: Element>(
                 plan,
                 hc,
                 inner,
-                &outer,
+                outer,
                 ptrs,
                 alpha,
                 beta,
@@ -301,24 +357,24 @@ pub(crate) unsafe fn try_execute_outer_k1<T: Element>(
         }
     };
 
-    if width <= 1 {
-        run_worker(0..batch, 0..outer.total);
-    } else if batch >= width {
-        let lanes = width.min(batch);
-        let ototal = outer.total;
-        exec.token().fork(lanes, |lane, _| {
-            let b0 = lane * batch / lanes;
-            let b1 = (lane + 1) * batch / lanes;
-            if b0 < b1 {
-                run_worker(b0..b1, 0..ototal);
-            }
-        });
-    } else {
-        let lanes = width.min(outer.total);
-        let ototal = outer.total;
-        if lanes <= 1 {
-            run_worker(0..batch, 0..ototal);
-        } else {
+    match disp.kind {
+        PackedRoute::Serial => {
+            run_worker(0..batch, 0..outer.total);
+        }
+        PackedRoute::BatchLanes => {
+            let lanes = disp.lanes;
+            let ototal = outer.total;
+            exec.token().fork(lanes, |lane, _| {
+                let b0 = lane * batch / lanes;
+                let b1 = (lane + 1) * batch / lanes;
+                if b0 < b1 {
+                    run_worker(b0..b1, 0..ototal);
+                }
+            });
+        }
+        PackedRoute::Cells => {
+            let lanes = disp.lanes;
+            let ototal = outer.total;
             exec.token().fork(lanes, |lane, _| {
                 let o0 = lane * ototal / lanes;
                 let o1 = (lane + 1) * ototal / lanes;
@@ -327,6 +383,7 @@ pub(crate) unsafe fn try_execute_outer_k1<T: Element>(
                 }
             });
         }
+        PackedRoute::Spmd => unreachable!("outer_k1 never selects barrier-bearing Spmd"),
     }
     true
 }
@@ -452,6 +509,8 @@ unsafe fn scale_contig_store<T: Element>(
     conj_d: bool,
     use_nt: bool,
 ) -> bool {
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = use_nt;
     #[cfg(target_arch = "x86_64")]
     if TypeId::of::<T>() == TypeId::of::<Complex<f64>>() && have_avx512f() {
         let s_c = *(&scalar as *const T as *const Complex<f64>);
@@ -728,40 +787,36 @@ mod tests {
             (Op::Conjugate, Op::Conjugate, Op::Identity),
             (Op::Identity, Op::Conjugate, Op::Conjugate),
         ] {
-            // Interleaved outer product (mirrors `t2.ring_t1t1_outer`) with beta=0 and beta!=0.
-            for &with_c in &[false, true] {
-                check_c64(
-                    &[19, 7],
-                    &[1, 19],
-                    ca,
-                    &[17, 5],
-                    &[1, 17],
-                    cb,
-                    &[19, 17, 5, 7],
-                    &[1, 19, 19 * 17, 19 * 17 * 5],
-                    cd,
-                    &[0, 1],
-                    &[2, 3],
-                    &[0, 2, 3, 1],
-                    Complex::new(1.1, -0.3),
-                    if with_c {
-                        Complex::new(-0.4, 0.6)
-                    } else {
-                        Complex::new(0.0, 0.0)
-                    },
-                    with_c,
-                );
-            }
-            // Batched outer product (Hadamard index 9).
+            // Interleaved outer product >= 1 MiB (`64 * 32 * 4 * 8 = 65536` c64 = 1.0 MiB)
+            // genuinely exercises `outer.rs` across every conjugation combo.
             check_c64(
-                &[11, 5, 6],
-                &[1, 11, 55],
+                &[64, 8],
+                &[1, 64],
                 ca,
-                &[13, 3, 6],
-                &[1, 13, 39],
+                &[32, 4],
+                &[1, 32],
                 cb,
-                &[11, 13, 5, 3, 6],
-                &[1, 11, 143, 715, 2145],
+                &[64, 32, 4, 8],
+                &[1, 64, 64 * 32, 64 * 32 * 4],
+                cd,
+                &[0, 1],
+                &[2, 3],
+                &[0, 2, 3, 1],
+                Complex::new(1.1, -0.3),
+                Complex::new(0.0, 0.0),
+                false,
+            );
+            // Batched outer product >= 1 MiB (`64 * 32 * 4 * 2 * 8 = 131072` c64 = 2.0 MiB,
+            // batch = 8) genuinely exercises the `batch > 1` cursor loop and BatchLanes fork.
+            check_c64(
+                &[64, 4, 8],
+                &[1, 64, 256],
+                ca,
+                &[32, 2, 8],
+                &[1, 32, 64],
+                cb,
+                &[64, 32, 4, 2, 8],
+                &[1, 64, 64 * 32, 64 * 32 * 4, 64 * 32 * 8],
                 cd,
                 &[0, 1, 9],
                 &[2, 3, 9],
@@ -771,24 +826,290 @@ mod tests {
                 false,
             );
         }
-        // >= 1 MiB output (`64 * 32 * 32 = 65536` c64 = 1.0 MiB) exercises `outer.rs` fast path.
+        // `CSpec::Output` with `beta != 0` declines `outer_k1` (`has_c == true`)
+        // and falls back cleanly to the packed driver.
         check_c64(
-            &[64, 8],
-            &[1, 64],
+            &[19, 7],
+            &[1, 19],
             Op::Conjugate,
-            &[32, 4],
-            &[1, 32],
+            &[17, 5],
+            &[1, 17],
             Op::Identity,
-            &[64, 32, 8, 4],
-            &[1, 64, 64 * 32, 64 * 32 * 8],
-            Op::Identity,
+            &[19, 17, 5, 7],
+            &[1, 19, 19 * 17, 19 * 17 * 5],
+            Op::Conjugate,
             &[0, 1],
             &[2, 3],
-            &[0, 2, 1, 3],
+            &[0, 2, 3, 1],
             Complex::new(1.1, -0.3),
-            Complex::new(0.0, 0.0),
-            false,
+            Complex::new(-0.4, 0.6),
+            true,
         );
+    }
+
+    #[test]
+    fn outer_k1_f64_and_nt_streaming_match_packed_ref() {
+        let mut cfg = PlanConfig::default();
+        cfg.faer_limit.f64 = Some(1);
+        cfg.faer_limit.c64 = Some(1);
+
+        // 1) f64 1 MiB outer product (`256 * 512 * 8 B = 1.0 MiB`) exercising
+        // `scale_contig_f64_avx512` at 1T and 4T against packed reference.
+        let (m, n) = (256usize, 512usize);
+        let a: Vec<f64> = (0..m).map(|i| (i as f64) * 0.013 - 1.5).collect();
+        let b: Vec<f64> = (0..n).map(|i| (i as f64) * -0.007 + 2.0).collect();
+        let prob_f64 = Problem::from_labels(
+            DType::F64,
+            OperandSpec::new(LayoutSpec::new(&[m], &[1], 0).unwrap()),
+            OperandSpec::new(LayoutSpec::new(&[n], &[1], 0).unwrap()),
+            CSpec::Absent,
+            OperandSpec::new(LayoutSpec::new(&[m, n], &[1, m as isize], 0).unwrap()),
+            &Labels::new(&[0], &[1], &[0, 1]),
+        )
+        .unwrap();
+        let p_ref = Plan::<f64>::new(&prob_f64, &PlanConfig::packed()).unwrap();
+        let p_cand = Plan::<f64>::new(&prob_f64, &cfg).unwrap();
+        assert_eq!(p_cand.report().algorithm, crate::Algorithm::Packed);
+
+        let av = StridedView::new(&a, &[m], &[1], 0).unwrap();
+        let bv = StridedView::new(&b, &[n], &[1], 0).unwrap();
+        let mut d_ref = vec![0.0f64; m * n];
+        let mut d_1t = vec![0.0f64; m * n];
+        let mut d_4t = vec![0.0f64; m * n];
+        p_ref
+            .execute_into(
+                &mut Exec::serial(),
+                1.35,
+                &av,
+                &bv,
+                &mut StridedViewMut::new(&mut d_ref, &[m, n], &[1, m as isize], 0).unwrap(),
+            )
+            .unwrap();
+        p_cand
+            .execute_into(
+                &mut Exec::serial(),
+                1.35,
+                &av,
+                &bv,
+                &mut StridedViewMut::new(&mut d_1t, &[m, n], &[1, m as isize], 0).unwrap(),
+            )
+            .unwrap();
+        let tp = threadteam::Pool::builder().threads(4).build().unwrap();
+        let pool = Pool::borrow(&tp);
+        let mut exec = Exec::new(&pool, 4).unwrap();
+        p_cand
+            .execute_into(
+                &mut exec,
+                1.35,
+                &av,
+                &bv,
+                &mut StridedViewMut::new(&mut d_4t, &[m, n], &[1, m as isize], 0).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(d_1t, d_4t, "f64 outer_k1 4T must match 1T bitwise");
+        let max_err = d_1t
+            .iter()
+            .zip(&d_ref)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0f64, f64::max);
+        assert!(max_err < 1e-11, "f64 outer_k1 mismatch: {max_err}");
+
+        // 2) End-to-end >= 32 MiB NT streaming (c64 and f64) with an unaligned
+        // +1 element destination offset at 4T.
+        let (mc, nc) = (256usize, 8192usize); // 2,097,152 c64 = 32 MiB
+        let ac: Vec<Complex<f64>> = (0..mc)
+            .map(|i| Complex::new((i as f64) * 0.01 - 1.0, (i as f64) * -0.02 + 0.5))
+            .collect();
+        let bc: Vec<Complex<f64>> = (0..nc)
+            .map(|j| {
+                Complex::new(
+                    ((j % 97) as f64) * 0.03 - 1.2,
+                    ((j % 53) as f64) * 0.04 - 0.8,
+                )
+            })
+            .collect();
+        let prob_c64_nt = Problem::from_labels(
+            DType::C64,
+            OperandSpec::new(LayoutSpec::new(&[mc], &[1], 0).unwrap()).with_op(Op::Conjugate),
+            OperandSpec::new(LayoutSpec::new(&[nc], &[1], 0).unwrap()),
+            CSpec::Absent,
+            OperandSpec::new(LayoutSpec::new(&[mc, nc], &[1, mc as isize], 1).unwrap()),
+            &Labels::new(&[0], &[1], &[0, 1]),
+        )
+        .unwrap();
+        let pc_nt = Plan::<Complex<f64>>::new(&prob_c64_nt, &cfg).unwrap();
+        let sentinel = Complex::new(-77.0, 88.0);
+        let mut dc_buf = vec![sentinel; mc * nc + 1];
+        let alpha_c = Complex::new(0.75, -0.5);
+        pc_nt
+            .execute_into(
+                &mut exec,
+                alpha_c,
+                &StridedView::new(&ac, &[mc], &[1], 0).unwrap(),
+                &StridedView::new(&bc, &[nc], &[1], 0).unwrap(),
+                &mut StridedViewMut::new(&mut dc_buf, &[mc, nc], &[1, mc as isize], 1).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(dc_buf[0], sentinel, "offset sentinel must remain untouched");
+        for &j in &[0usize, 1, 17, 4095, nc - 1] {
+            for &i in &[0usize, 1, 3, 127, mc - 1] {
+                let got = dc_buf[1 + i + j * mc];
+                let exp = alpha_c * ac[i].conj() * bc[j];
+                assert!(
+                    (got - exp).norm() < 1e-12,
+                    "c64 NT outer mismatch at ({i},{j}): got={got} exp={exp}"
+                );
+            }
+        }
+
+        let (mf, nf) = (512usize, 8192usize); // 4,194,304 f64 = 32 MiB
+        let af: Vec<f64> = (0..mf).map(|i| (i as f64) * 0.005 - 1.1).collect();
+        let bf: Vec<f64> = (0..nf).map(|j| ((j % 89) as f64) * 0.02 - 0.9).collect();
+        let prob_f64_nt = Problem::from_labels(
+            DType::F64,
+            OperandSpec::new(LayoutSpec::new(&[mf], &[1], 0).unwrap()),
+            OperandSpec::new(LayoutSpec::new(&[nf], &[1], 0).unwrap()),
+            CSpec::Absent,
+            OperandSpec::new(LayoutSpec::new(&[mf, nf], &[1, mf as isize], 1).unwrap()),
+            &Labels::new(&[0], &[1], &[0, 1]),
+        )
+        .unwrap();
+        let pf_nt = Plan::<f64>::new(&prob_f64_nt, &cfg).unwrap();
+        let mut df_buf = vec![-99.0f64; mf * nf + 1];
+        pf_nt
+            .execute_into(
+                &mut exec,
+                -1.25,
+                &StridedView::new(&af, &[mf], &[1], 0).unwrap(),
+                &StridedView::new(&bf, &[nf], &[1], 0).unwrap(),
+                &mut StridedViewMut::new(&mut df_buf, &[mf, nf], &[1, mf as isize], 1).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            df_buf[0], -99.0,
+            "f64 offset sentinel must remain untouched"
+        );
+        for &j in &[0usize, 1, 13, 4095, nf - 1] {
+            for &i in &[0usize, 1, 7, 255, mf - 1] {
+                let got = df_buf[1 + i + j * mf];
+                let exp = -1.25 * af[i] * bf[j];
+                assert!(
+                    (got - exp).abs() < 1e-12,
+                    "f64 NT outer mismatch at ({i},{j}): got={got} exp={exp}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn outer_k1_isa_scalar_pin_matches_explicit_packed_scalar_bitwise() {
+        let (m, n) = (256usize, 512usize);
+        let a: Vec<f64> = (0..m).map(|i| (i as f64) * 0.013 - 1.5).collect();
+        let b: Vec<f64> = (0..n).map(|i| (i as f64) * -0.007 + 2.0).collect();
+        let prob = Problem::from_labels(
+            DType::F64,
+            OperandSpec::new(LayoutSpec::new(&[m], &[1], 0).unwrap()),
+            OperandSpec::new(LayoutSpec::new(&[n], &[1], 0).unwrap()),
+            CSpec::Absent,
+            OperandSpec::new(LayoutSpec::new(&[m, n], &[1, m as isize], 0).unwrap()),
+            &Labels::new(&[0], &[1], &[0, 1]),
+        )
+        .unwrap();
+
+        let mut cfg_scalar = PlanConfig {
+            isa: tcontract_kernel::KernelForce::Scalar,
+            ..PlanConfig::default()
+        };
+        cfg_scalar.faer_limit.f64 = Some(1);
+        let mut cfg_packed_scalar = PlanConfig::packed();
+        cfg_packed_scalar.isa = tcontract_kernel::KernelForce::Scalar;
+
+        let p_scalar = Plan::<f64>::new(&prob, &cfg_scalar).unwrap();
+        let p_packed_scalar = Plan::<f64>::new(&prob, &cfg_packed_scalar).unwrap();
+        assert_eq!(p_scalar.report().algorithm, crate::Algorithm::Packed);
+
+        let av = StridedView::new(&a, &[m], &[1], 0).unwrap();
+        let bv = StridedView::new(&b, &[n], &[1], 0).unwrap();
+        let mut d_scalar = vec![0.0f64; m * n];
+        let mut d_packed = vec![0.0f64; m * n];
+        p_scalar
+            .execute_into(
+                &mut Exec::serial(),
+                1.35,
+                &av,
+                &bv,
+                &mut StridedViewMut::new(&mut d_scalar, &[m, n], &[1, m as isize], 0).unwrap(),
+            )
+            .unwrap();
+        p_packed_scalar
+            .execute_into(
+                &mut Exec::serial(),
+                1.35,
+                &av,
+                &bv,
+                &mut StridedViewMut::new(&mut d_packed, &[m, n], &[1, m as isize], 0).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            d_scalar, d_packed,
+            "isa=Scalar must bypass AVX-512 outer_k1 and match explicit-packed Scalar bitwise"
+        );
+    }
+
+    #[test]
+    fn outer_k1_execution_route_and_width_match_fast_path() {
+        // Exact shape where `out_bytes == MIN_OUTER_BYTES` (1 MiB) and 4T outer
+        // forks barrier-free `Cells` lanes: `execution_route` / `execution_width`
+        // must report the exact same `(kind, width)`.
+        let (m, n) = (256usize, 512usize);
+        let prob = Problem::from_labels(
+            DType::F64,
+            OperandSpec::new(LayoutSpec::new(&[m], &[1], 0).unwrap()),
+            OperandSpec::new(LayoutSpec::new(&[n], &[1], 0).unwrap()),
+            CSpec::Absent,
+            OperandSpec::new(LayoutSpec::new(&[m, n], &[1, m as isize], 0).unwrap()),
+            &Labels::new(&[0], &[1], &[0, 1]),
+        )
+        .unwrap();
+        let mut cfg = PlanConfig::default();
+        cfg.faer_limit.f64 = Some(1);
+        let plan = Plan::<f64>::new(&prob, &cfg).unwrap();
+        assert_eq!(plan.report().algorithm, crate::Algorithm::Packed);
+
+        let tp = threadteam::Pool::builder().threads(4).build().unwrap();
+        let pool = Pool::borrow(&tp);
+        let exec = Exec::new(&pool, 4).unwrap();
+
+        let r4 = plan
+            .execution_route(&exec, 1.0, crate::OutputContract::Fresh)
+            .unwrap();
+        let w4 = plan
+            .execution_width(&exec, 4, 1.0, crate::OutputContract::Fresh)
+            .unwrap()
+            .unwrap()
+            .get();
+        let w1 = plan
+            .execution_width(&exec, 1, 1.0, crate::OutputContract::Fresh)
+            .unwrap()
+            .unwrap()
+            .get();
+        assert_eq!(w1, 1);
+
+        if simd_supported::<f64>() {
+            let pp = PackedPlan::from_problem(&prob, &cfg).unwrap();
+            let narrowed = plan.batch_budget(&exec, 4);
+            let (exp_kind, exp_w4) = route::<f64>(&pp, &exec, narrowed).unwrap();
+            assert_eq!(
+                r4,
+                crate::ExecutionRoute::Packed {
+                    kind: exp_kind,
+                    width: exp_w4
+                }
+            );
+            assert_eq!(w4, exp_w4);
+            assert_eq!(exp_kind, PackedRoute::Cells);
+            assert!(exp_w4 > 1);
+        }
     }
 
     #[test]
