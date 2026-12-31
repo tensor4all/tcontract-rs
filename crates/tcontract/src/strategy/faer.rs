@@ -1200,6 +1200,29 @@ unsafe fn bi_fma1_f64_avx512(a0: &mut [f64], vp: *const f64, m0: *const f64) {
     }
 }
 
+/// Raw pointers moved into a pool closure.
+#[derive(Clone, Copy)]
+struct SendConst<T>(*const T);
+impl<T> SendConst<T> {
+    fn get(self) -> *const T {
+        self.0
+    }
+}
+// SAFETY: only dereferenced under the validated contracts documented at use.
+unsafe impl<T> core::marker::Send for SendConst<T> {}
+unsafe impl<T> Sync for SendConst<T> {}
+
+#[derive(Clone, Copy)]
+struct SendMut<T>(*mut T);
+impl<T> SendMut<T> {
+    fn get(self) -> *mut T {
+        self.0
+    }
+}
+// SAFETY: as `Send`; writes are to disjoint, injective regions.
+unsafe impl<T> core::marker::Send for SendMut<T> {}
+unsafe impl<T> Sync for SendMut<T> {}
+
 #[cfg(test)]
 mod batch_inner_gemv_tests {
     use super::*;
@@ -1400,26 +1423,3 @@ mod batch_inner_gemv_tests {
         );
     }
 }
-
-/// Raw pointers moved into a pool closure.
-#[derive(Clone, Copy)]
-struct SendConst<T>(*const T);
-impl<T> SendConst<T> {
-    fn get(self) -> *const T {
-        self.0
-    }
-}
-// SAFETY: only dereferenced under the validated contracts documented at use.
-unsafe impl<T> core::marker::Send for SendConst<T> {}
-unsafe impl<T> Sync for SendConst<T> {}
-
-#[derive(Clone, Copy)]
-struct SendMut<T>(*mut T);
-impl<T> SendMut<T> {
-    fn get(self) -> *mut T {
-        self.0
-    }
-}
-// SAFETY: as `Send`; writes are to disjoint, injective regions.
-unsafe impl<T> core::marker::Send for SendMut<T> {}
-unsafe impl<T> Sync for SendMut<T> {}

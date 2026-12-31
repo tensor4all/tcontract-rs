@@ -142,6 +142,20 @@ fn local_columns(
     cores == Some(p) && p > 1 && cols >= rows && run.1 == 1 && run.0 / mr.max(1) > p
 }
 
+/// Pure gate for splitting columns (`(1, p)`) when a shallow, wide contraction
+/// has only enough row panels to barely fill `p` threads (`panels <= p`) and an
+/// L1-resident packed row operand (`rows * k <= 1024`). Pure inputs let the
+/// rule be tested without depending on the host CPU's L3 topology.
+fn tiny_row_panel_prefers_columns(
+    rows: usize,
+    panels: usize,
+    blocks: usize,
+    k: usize,
+    p: usize,
+) -> bool {
+    p > 1 && panels <= p && blocks >= 64 * p && k <= 16 && rows.saturating_mul(k) <= 1024
+}
+
 impl PackedPlan {
     /// [`Plan::partition`] at a caller-supplied thread count.
     ///
@@ -164,19 +178,7 @@ impl PackedPlan {
         let p = threads.max(1);
 
         if panels >= p {
-            // When the row axis barely fills the threads (`panels <= p`) on a
-            // very shallow, bandwidth-bound contraction (`k <= 16`) whose packed
-            // row operand stays strictly L1-resident (`rows * k <= 1024`) while
-            // the column axis is wide (`blocks >= 64 * p`, spanning multiple NC
-            // blocks), splitting columns (`(1, p)`) removes per-`NC` `B`-packing
-            // barriers, tail-panel imbalance, and cross-thread false sharing on
-            // narrow contiguous output rows, at negligible `A` duplication cost.
-            let tiny_row_panel = p > 1
-                && panels <= p
-                && blocks >= 64 * p
-                && self.a_k.len() <= 16
-                && rows.saturating_mul(self.a_k.len()) <= 1024;
-            if tiny_row_panel {
+            if tiny_row_panel_prefers_columns(rows, panels, blocks, self.a_k.len(), p) {
                 return (1, p.min(blocks));
             }
             let domains = tcontract_kernel::blocking::l3_domains(p, self.l3_domains);
