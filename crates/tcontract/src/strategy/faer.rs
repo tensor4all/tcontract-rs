@@ -597,7 +597,10 @@ impl FaerPlan {
         if !batch_inner_simd_supported::<T>() {
             return false;
         }
-        if matches!(exec.batch_policy().strategy, BatchStrategy::Inner) {
+        if !matches!(
+            exec.batch_policy().strategy,
+            BatchStrategy::Auto | BatchStrategy::Sequential
+        ) {
             return false;
         }
         let h_len = self.h.extent;
@@ -1607,5 +1610,148 @@ mod batch_inner_gemv_tests {
                 "n==1 Accumulate batch_inner_gemv mismatch: {max_err}"
             );
         }
+    }
+
+    #[test]
+    fn batch_inner_gemv_declines_forced_outer_and_split_strategies() {
+        // Reviewer reproducer: `h=37, k=13, l=19`, `CSpec::Output(Identity)`,
+        // `Algorithm::Faer`, 4-thread `Exec` (budget 4). Forced `Outer` and
+        // `Split { lanes: 2 }` must bypass `batch_inner_gemv` so `execution_width`
+        // and execution honour the forced `BatchDecision` verbatim.
+        let (h, k, l) = (37usize, 13usize, 19usize);
+        let dims_a = [h, k, l];
+        let strides_a = [1isize, h as isize, (h * k) as isize];
+        let dims_b = [h, k];
+        let strides_b = [1isize, h as isize];
+        let dims_d = [l, h];
+        let strides_d = [1isize, l as isize];
+        let prob = Problem::from_labels(
+            DType::C64,
+            OperandSpec::new(LayoutSpec::new(&dims_a, &strides_a, 0).unwrap()),
+            OperandSpec::new(LayoutSpec::new(&dims_b, &strides_b, 0).unwrap()),
+            CSpec::Output(Op::Identity),
+            OperandSpec::new(LayoutSpec::new(&dims_d, &strides_d, 0).unwrap()),
+            &Labels::new(&[0, 1, 2], &[0, 1], &[2, 0]),
+        )
+        .unwrap();
+        let fp = super::plan(&prob).unwrap();
+        let plan_ref = Plan::<Complex<f64>>::new(&prob, &PlanConfig::packed()).unwrap();
+        let plan_faer = Plan::<Complex<f64>>::new(&prob, &PlanConfig::default()).unwrap();
+        assert_eq!(plan_faer.report().algorithm, crate::Algorithm::Faer);
+
+        let a: Vec<Complex<f64>> = (0..h * k * l)
+            .map(|i| {
+                Complex::new(
+                    ((i * 5 + 3) % 17) as f64 * 0.1,
+                    ((i * 3) % 11) as f64 * -0.1,
+                )
+            })
+            .collect();
+        let b: Vec<Complex<f64>> = (0..h * k)
+            .map(|i| Complex::new(((i * 7 + 1) % 13) as f64 * 0.1, ((i * 2) % 9) as f64 * 0.1))
+            .collect();
+        let d_init: Vec<Complex<f64>> = (0..h * l)
+            .map(|i| Complex::new((i % 7) as f64 * 0.05, -0.1))
+            .collect();
+        let av = StridedView::new(&a, &dims_a, &strides_a, 0).unwrap();
+        let bv = StridedView::new(&b, &dims_b, &strides_b, 0).unwrap();
+        let alpha = Complex::new(1.1, -0.2);
+        let beta = Complex::new(0.5, 0.25);
+
+        let mut d_ref = d_init.clone();
+        plan_ref
+            .execute_into_accum(
+                &mut Exec::serial(),
+                alpha,
+                &av,
+                &bv,
+                beta,
+                crate::api::AccumulationSource::Output,
+                &mut StridedViewMut::new(&mut d_ref, &dims_d, &strides_d, 0).unwrap(),
+            )
+            .unwrap();
+
+        let tp = threadteam::Pool::builder().threads(4).build().unwrap();
+        let pool = Pool::borrow(&tp);
+
+        // Forced `BatchStrategy::Outer`: must decline `batch_inner_gemv` and
+        // report `lanes = min(4, 37) = 4`.
+        let mut exec_outer = Exec::new(&pool, 4)
+            .unwrap()
+            .with_batch_policy(tcontract_exec::BatchPolicy::new(BatchStrategy::Outer));
+        assert!(!fp.batch_inner_gemv_eligible_within::<Complex<f64>>(&exec_outer, 4));
+        let w_outer = plan_faer
+            .execution_width(&exec_outer, 4, alpha, crate::OutputContract::Initialized)
+            .unwrap()
+            .unwrap()
+            .get();
+        assert_eq!(w_outer, 4);
+        let mut d_outer = d_init.clone();
+        plan_faer
+            .execute_into_accum(
+                &mut exec_outer,
+                alpha,
+                &av,
+                &bv,
+                beta,
+                crate::api::AccumulationSource::Output,
+                &mut StridedViewMut::new(&mut d_outer, &dims_d, &strides_d, 0).unwrap(),
+            )
+            .unwrap();
+        let err_outer = d_outer
+            .iter()
+            .zip(&d_ref)
+            .map(|(x, y)| (*x - *y).norm())
+            .fold(0.0f64, f64::max);
+        assert!(err_outer < 1e-11, "forced Outer mismatch: {err_outer}");
+
+        // Forced `BatchStrategy::Split { lanes: 2 }`: must decline
+        // `batch_inner_gemv` and honour the faer `BatchDecision` width (2 without
+        // a team, 4 with a team; never overridden to 1).
+        let mut exec_split =
+            Exec::new(&pool, 4)
+                .unwrap()
+                .with_batch_policy(tcontract_exec::BatchPolicy::new(BatchStrategy::Split {
+                    lanes: NonZeroUsize::new(2).unwrap(),
+                }));
+        assert!(!fp.batch_inner_gemv_eligible_within::<Complex<f64>>(&exec_split, 4));
+        let expected_split_w =
+            FaerPlan::participants(&exec_split, fp.decision::<Complex<f64>>(&exec_split, 4));
+        assert!(expected_split_w >= 2);
+        let w_split = plan_faer
+            .execution_width(&exec_split, 4, alpha, crate::OutputContract::Initialized)
+            .unwrap()
+            .unwrap()
+            .get();
+        assert_eq!(w_split, expected_split_w);
+        let mut d_split = d_init.clone();
+        plan_faer
+            .execute_into_accum(
+                &mut exec_split,
+                alpha,
+                &av,
+                &bv,
+                beta,
+                crate::api::AccumulationSource::Output,
+                &mut StridedViewMut::new(&mut d_split, &dims_d, &strides_d, 0).unwrap(),
+            )
+            .unwrap();
+        let err_split = d_split
+            .iter()
+            .zip(&d_ref)
+            .map(|(x, y)| (*x - *y).norm())
+            .fold(0.0f64, f64::max);
+        assert!(err_split < 1e-11, "forced Split mismatch: {err_split}");
+
+        // Forced `BatchStrategy::Sequential` stays width 1.
+        let exec_seq = Exec::new(&pool, 4)
+            .unwrap()
+            .with_batch_policy(tcontract_exec::BatchPolicy::new(BatchStrategy::Sequential));
+        let w_seq = plan_faer
+            .execution_width(&exec_seq, 4, alpha, crate::OutputContract::Initialized)
+            .unwrap()
+            .unwrap()
+            .get();
+        assert_eq!(w_seq, 1);
     }
 }

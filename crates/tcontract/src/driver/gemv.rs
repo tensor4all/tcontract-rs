@@ -1694,8 +1694,10 @@ mod tests {
                 }
             );
             assert_eq!(w4, exp_w4);
-            assert_eq!(exp_kind, PackedRoute::Cells);
-            assert!(exp_w4 > 1);
+            if narrowed > 1 {
+                assert_eq!(exp_kind, PackedRoute::Cells);
+                assert!(exp_w4 > 1);
+            }
         }
     }
 }

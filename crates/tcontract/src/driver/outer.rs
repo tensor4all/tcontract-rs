@@ -1058,9 +1058,14 @@ mod tests {
 
     #[test]
     fn outer_k1_execution_route_and_width_match_fast_path() {
-        // Exact shape where `out_bytes == MIN_OUTER_BYTES` (1 MiB) and 4T outer
-        // forks barrier-free `Cells` lanes: `execution_route` / `execution_width`
-        // must report the exact same `(kind, width)`.
+        let tp = threadteam::Pool::builder().threads(4).build().unwrap();
+        let pool = Pool::borrow(&tp);
+        let exec = Exec::new(&pool, 4).unwrap();
+
+        // 1) 1 MiB f64 outer (`256 x 512`): `execution_route` / `execution_width`
+        // must match `outer::route` at the plan's narrowed Auto batch budget on
+        // every host (on AVX-512F hosts the Auto budget narrows to 1 -> `Serial`;
+        // an unnarrowed budget 4 routes to `(Cells, w > 1)`).
         let (m, n) = (256usize, 512usize);
         let prob = Problem::from_labels(
             DType::F64,
@@ -1075,10 +1080,6 @@ mod tests {
         cfg.faer_limit.f64 = Some(1);
         let plan = Plan::<f64>::new(&prob, &cfg).unwrap();
         assert_eq!(plan.report().algorithm, crate::Algorithm::Packed);
-
-        let tp = threadteam::Pool::builder().threads(4).build().unwrap();
-        let pool = Pool::borrow(&tp);
-        let exec = Exec::new(&pool, 4).unwrap();
 
         let r4 = plan
             .execution_route(&exec, 1.0, crate::OutputContract::Fresh)
@@ -1107,8 +1108,54 @@ mod tests {
                 }
             );
             assert_eq!(w4, exp_w4);
-            assert_eq!(exp_kind, PackedRoute::Cells);
-            assert!(exp_w4 > 1);
+            let (un_kind, un_w4) = route::<f64>(&pp, &exec, 4).unwrap();
+            assert_eq!(un_kind, PackedRoute::Cells);
+            assert!(un_w4 > 1);
+        }
+
+        // 2) Large 32 MiB c64 outer (`256 x 8192`, 2.1M c64 MACs = 8.4M real MACs):
+        // Auto batch budget stays > 1 even on AVX-512F hosts, exercising the
+        // multi-lane `(Cells, w > 1)` route/width parity without allocating data.
+        let (mc, nc) = (256usize, 8192usize);
+        let prob_big = Problem::from_labels(
+            DType::C64,
+            OperandSpec::new(LayoutSpec::new(&[mc], &[1], 0).unwrap()),
+            OperandSpec::new(LayoutSpec::new(&[nc], &[1], 0).unwrap()),
+            CSpec::Absent,
+            OperandSpec::new(LayoutSpec::new(&[mc, nc], &[1, mc as isize], 0).unwrap()),
+            &Labels::new(&[0], &[1], &[0, 1]),
+        )
+        .unwrap();
+        let mut cfg_c64 = PlanConfig::default();
+        cfg_c64.faer_limit.c64 = Some(1);
+        let plan_big = Plan::<Complex<f64>>::new(&prob_big, &cfg_c64).unwrap();
+        assert_eq!(plan_big.report().algorithm, crate::Algorithm::Packed);
+
+        let alpha_c = Complex::new(1.0, 0.0);
+        let rb4 = plan_big
+            .execution_route(&exec, alpha_c, crate::OutputContract::Fresh)
+            .unwrap();
+        let wb4 = plan_big
+            .execution_width(&exec, 4, alpha_c, crate::OutputContract::Fresh)
+            .unwrap()
+            .unwrap()
+            .get();
+        if simd_supported::<Complex<f64>>() {
+            let pp_big = PackedPlan::from_problem(&prob_big, &cfg_c64).unwrap();
+            let narrowed_big = plan_big.batch_budget(&exec, 4);
+            let (exp_kind, exp_w4) = route::<Complex<f64>>(&pp_big, &exec, narrowed_big).unwrap();
+            assert_eq!(
+                rb4,
+                crate::ExecutionRoute::Packed {
+                    kind: exp_kind,
+                    width: exp_w4
+                }
+            );
+            assert_eq!(wb4, exp_w4);
+            if narrowed_big > 1 {
+                assert_eq!(exp_kind, PackedRoute::Cells);
+                assert!(exp_w4 > 1);
+            }
         }
     }
 

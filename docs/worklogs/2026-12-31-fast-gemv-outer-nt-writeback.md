@@ -36,10 +36,11 @@ explicit packed / custom partition / rank-k) behavior changes.
   `H`, `|m_k| <= |m_l|`, and non-small-batch regimes so small/dense GEMMs stay
   on faer.
 - `crates/tcontract/src/driver/outer.rs` & `crates/tcontract/src/plan/orientation.rs`:
-  output-ordered `k == 1` outer-product streaming (`try_execute_outer_k1`) with
-  64-byte-aligned non-temporal stores (`_mm512_stream_pd`) on large `beta == 0`
-  outputs, plus `tiny_row_panel` `(1, p)` column-split orientation for tiny-row
-  shallow-`K` panels.
+  output-ordered `k == 1` outer-product streaming (`try_execute_outer_k1`,
+  confined to `CSpec::Absent` so `beta == 0` is guaranteed at plan/route time)
+  with 64-byte-aligned non-temporal stores (`_mm512_stream_pd`) on large
+  outputs, plus `tiny_row_panel_prefers_columns` `(1, p)` column-split
+  orientation for tiny-row shallow-`K` panels.
 - `crates/tcontract/src/driver/tile.rs`: L1-staged 64-byte-aligned multi-column
   non-temporal slab write-back (`nt_slab_eligible`, staged inside
   `compute_block` via `stream_copy_nt`) for large `beta == 0`, shallow-`K`,
