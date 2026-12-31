@@ -168,6 +168,14 @@ The library code was identical across all candidate commits below (`git diff d3e
 - Candidate commit: `a7331446c5a353e6e266e813a3e3d963a3259c47` (clean worktree at build);
   base commit `880567eea82b7b2af40bde8857eade195a085a14`; benchmark source
   `benchmarks/benchmarks/tcontract/serial_one_item/serial_one_item.rs` at that commit.
+  Provenance relative to later review heads: `a733144` is the exact commit built and
+  timed, and the binary SHA-256 below is that build's hash (the binary was not rebuilt
+  at later heads). The library code is unchanged after `a733144`:
+  `git diff a733144..982db42 -- crates/` contains only comment changes from `982db42`,
+  and `e5930b3` changes only a doc-comment URL in the benchmark source (`git diff
+  a733144..982db42` outside `crates/` touches only that benchmark doc comment, the
+  benchmark README reproduction note and this worklog). Earlier, `git diff
+  d3e9ade..a733144 -- crates/` is empty.
 - Binary SHA-256: `476503fa85bd14e0e763bd98484083c7f0569d14bf879e7e316cd7eaf237ea42`
   (built in fresh `target/bench-297-r4` with `RUSTFLAGS="-C target-cpu=native"`, `cargo build
   --release -p tcontract-bench --bin serial_one_item`, `CARGO_BUILD_JOBS=16`, rustc 1.99.1).
