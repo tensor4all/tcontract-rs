@@ -165,17 +165,44 @@ The library code was identical across all candidate commits below (`git diff d3e
 
 ### Accepted runs on `helium` (NOT `evo2`)
 
-- Candidate commit: `a7331446c5a353e6e266e813a3e3d963a3259c47` (clean worktree at build);
-  base commit `880567eea82b7b2af40bde8857eade195a085a14`; benchmark source
-  `benchmarks/benchmarks/tcontract/serial_one_item/serial_one_item.rs` at that commit.
-  Provenance relative to later review heads: `a733144` is the exact commit built and
-  timed, and the binary SHA-256 below is that build's hash (the binary was not rebuilt
-  at later heads). The library code is unchanged after `a733144`:
-  `git diff a733144..982db42 -- crates/` contains only comment changes from `982db42`,
-  and `e5930b3` changes only a doc-comment URL in the benchmark source (`git diff
-  a733144..982db42` outside `crates/` touches only that benchmark doc comment, the
-  benchmark README reproduction note and this worklog). Earlier, `git diff
-  d3e9ade..a733144 -- crates/` is empty.
+- Timed candidate commit: `a7331446c5a353e6e266e813a3e3d963a3259c47` (clean worktree
+  at build; the exact commit whose source was built and timed, identified by the
+  binary SHA-256 below). Base commit `880567eea82b7b2af40bde8857eade195a085a14`;
+  benchmark source `benchmarks/benchmarks/tcontract/serial_one_item/serial_one_item.rs`
+  at that commit. The binary was not rebuilt at later commits and was not rerun for
+  this worklog correction.
+- Source delta from `a733144` through review head
+  `a5ff26eab2e31f07f90c7a5f1657bc5b17477b25` (the head is not byte-identical to the
+  timed commit): `git diff
+  a7331446c5a353e6e266e813a3e3d963a3259c47..a5ff26eab2e31f07f90c7a5f1657bc5b17477b25
+  -- crates/` is non-empty and contains:
+  - `982db42` (comment-only): doc-comment changes in
+    `crates/tcontract/src/plan/serial.rs`, `crates/tcontract/src/strategy/faer.rs` and
+    a test comment in `crates/tcontract/tests/serial_one_item.rs` (`git diff
+    a733144..982db42 -- crates/` is limited to those comments).
+  - `20c463e` (test-only): pool-worker warm-up added in
+    `crates/tcontract/tests/serial_one_item_alloc.rs` before the allocation-counting
+    windows; no library or benchmark source change.
+  - `a5ff26e` (classifier logic, tests and docs): in `Plan::serial_one_item`
+    (`crates/tcontract/src/plan/serial.rs`) the fused-stride comparisons on `g.as_`,
+    `g.bs`, `g.ds` are guarded per axis by `g.m > 1`, `g.k > 1` and `g.n > 1` (extent-1
+    axes only index element 0, so compact extent-1 layouts are now accepted), while
+    the `Layout::matches` compact column-major stride and offset-zero checks are
+    unchanged. It also updates allocation and safety wording in `serial.rs`
+    comments, extends `crates/tcontract/tests/serial_one_item.rs`, and updates the
+    changelog, `docs/architecture.md` and `benchmarks/README.md`. Outside `crates/`,
+    the benchmark source `serial_one_item.rs` changes only in `e5930b3` (angle
+    brackets around a doc-comment URL; no benchmark logic or shape change).
+- Why the `a733144` benchmark evidence remains applicable to `a5ff26e`: every
+  measured row is square `N = 2..=16` (`m = n = k = N` in `{2, ..., 16}` for `f64` and
+  `c64`), so all three extents are greater than one. On every measured row all three
+  `extent > 1` guards in the new predicate are true, so it reduces to the old
+  `g.as_ == (1, ms) && g.bs == (1, ks) && g.ds == (1, ms)` condition: the old and new
+  fused-stride predicates are logically equivalent on every measured shape and
+  classify all 30 rows identically. The newly accepted extent-1 shapes have no
+  benchmark rows, and the executable bodies of `execute_into` and its kernels are
+  unchanged between `a733144` and `a5ff26e`. Earlier, `git diff d3e9ade..a733144
+  -- crates/` is empty.
 - Binary SHA-256: `476503fa85bd14e0e763bd98484083c7f0569d14bf879e7e316cd7eaf237ea42`
   (built in fresh `target/bench-297-r4` with `RUSTFLAGS="-C target-cpu=native"`, `cargo build
   --release -p tcontract-bench --bin serial_one_item`, `CARGO_BUILD_JOBS=16`, rustc 1.99.1).
