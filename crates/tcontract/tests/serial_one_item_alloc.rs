@@ -52,6 +52,23 @@ fn problem(dtype: DType, n: usize) -> Problem {
 #[test]
 fn warm_serial_one_item_allocates_nothing_and_installs_no_pool_work() {
     let sp = common::placement::pool(4);
+
+    // Pool workers are spawned without a readiness barrier; each worker's first
+    // loop entry allocates its JobFifo buffer and its first Stealer::steal
+    // registers a crossbeam-epoch Local handle on that worker thread. Those are
+    // pool-startup allocations, not `execute_into` allocations, and a delayed
+    // worker can otherwise run them inside a counted window (the counter is
+    // process-wide). A broadcast runs one job on every pool worker and waits for
+    // all of them, plus fork rounds for local deque buffers. A separate token
+    // has its own ledger root, so `installs(root)` for `exec` is unchanged.
+    {
+        let mut warm = threadteam::Exec::new(&sp, 4).unwrap();
+        warm.reborrow().broadcast(|_| {}).unwrap();
+        for _ in 0..32 {
+            warm.reborrow().fork(8, |_, _| {});
+        }
+    }
+
     let pool = Pool::borrow(&sp);
     let mut exec = Exec::new(&pool, 4).unwrap();
 
