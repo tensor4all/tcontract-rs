@@ -1376,9 +1376,12 @@ mod batch_inner_gemv_tests {
 
     #[test]
     fn batch_inner_gemv_f64_and_narrow_l_4t_h_split_match_packed() {
-        // Real f64 with narrow `l = 5 < 4 * 4` so 4T splits along `H = 40`,
-        // exercising `bi_fma4_f64_avx512`, `bi_fma1_f64_avx512`, and `h_range` splitting.
-        let (h, k, l) = (40usize, 11usize, 5usize);
+        // Real f64 with narrow `l = 5 < 4 * lanes` and `H = 16384, K = 55`
+        // (4.51M MACs, so Auto `batch_budget` stays > 1 on every shipped host
+        // class including both 15.6 and 27.0 MAC/ns rows), exercising
+        // `bi_fma4_f64_avx512`, `bi_fma1_f64_avx512`, and multi-lane `h_range`
+        // splitting at `execution_width > 1`.
+        let (h, k, l) = (16_384usize, 55usize, 5usize);
         let dims_a = [h, k];
         let strides_a = [1isize, h as isize];
         let dims_b = [h, k, l];
@@ -1402,8 +1405,10 @@ mod batch_inner_gemv_tests {
             &Labels::new(&[0, 1], &[0, 1, 2], &[2, 0]),
         )
         .unwrap();
+        let fp = super::plan(&prob).unwrap();
         let plan_ref = Plan::<f64>::new(&prob, &PlanConfig::packed()).unwrap();
         let plan_cand = Plan::<f64>::new(&prob, &PlanConfig::default()).unwrap();
+        assert_eq!(plan_cand.report().algorithm, crate::Algorithm::Faer);
 
         let av = StridedView::new(&a, &dims_a, &strides_a, 0).unwrap();
         let bv = StridedView::new(&b, &dims_b, &strides_b, 0).unwrap();
@@ -1432,6 +1437,17 @@ mod batch_inner_gemv_tests {
         let tp = threadteam::Pool::builder().threads(4).build().unwrap();
         let pool = Pool::borrow(&tp);
         let mut exec = Exec::new(&pool, 4).unwrap();
+        let w4 = plan_cand
+            .execution_width(&exec, 4, 1.25, crate::OutputContract::Fresh)
+            .unwrap()
+            .unwrap()
+            .get();
+        assert!(w4 > 1, "expected multi-lane execution_width > 1, got {w4}");
+        assert!(l < 4 * w4, "narrow l must select the H-split branch");
+        if batch_inner_simd_supported::<f64>() {
+            let narrowed = plan_cand.batch_budget(&exec, 4);
+            assert_eq!(fp.batch_inner_gemv_lanes::<f64>(&exec, narrowed), Some(w4));
+        }
         plan_cand
             .execute_into(
                 &mut exec,
@@ -1753,5 +1769,131 @@ mod batch_inner_gemv_tests {
             .unwrap()
             .get();
         assert_eq!(w_seq, 1);
+    }
+
+    #[test]
+    fn batch_inner_gemv_multi_lane_l_split_and_accumulate_match_packed() {
+        // Large enough (`37 * 160 * 160 * 4 = 3.79M` real MACs) that Auto
+        // `batch_budget` stays > 1 on every shipped cost row (including AVX-512F),
+        // exercising the multi-lane L-split fork (`l >= 4 * lanes`) together with
+        // `FaerWrite::Accumulate` and `conj_d`.
+        let (h, k, l) = (37usize, 160usize, 160usize);
+        let dims_a = [h, k];
+        let strides_a = [1isize, h as isize];
+        let dims_b = [h, k, l];
+        let strides_b = [1isize, h as isize, (h * k) as isize];
+        let dims_d = [l, h];
+        let strides_d = [1isize, l as isize];
+
+        let a: Vec<Complex<f64>> = (0..h * k)
+            .map(|i| {
+                Complex::new(
+                    ((i * 3 + 1) % 13) as f64 * 0.05 - 0.3,
+                    ((i * 7 + 2) % 11) as f64 * 0.05 - 0.25,
+                )
+            })
+            .collect();
+        let b: Vec<Complex<f64>> = (0..h * k * l)
+            .map(|i| {
+                Complex::new(
+                    ((i * 5 + 3) % 17) as f64 * 0.05 - 0.4,
+                    ((i * 11 + 1) % 19) as f64 * 0.05 - 0.45,
+                )
+            })
+            .collect();
+        let d_init: Vec<Complex<f64>> = (0..h * l)
+            .map(|i| {
+                Complex::new(
+                    ((i * 13 + 7) % 23) as f64 * 0.05 - 0.5,
+                    ((i * 9 + 4) % 17) as f64 * 0.05 - 0.4,
+                )
+            })
+            .collect();
+
+        let prob = Problem::from_labels(
+            DType::C64,
+            OperandSpec::new(LayoutSpec::new(&dims_a, &strides_a, 0).unwrap())
+                .with_op(Op::Conjugate),
+            OperandSpec::new(LayoutSpec::new(&dims_b, &strides_b, 0).unwrap()),
+            CSpec::Output(Op::Identity),
+            OperandSpec::new(LayoutSpec::new(&dims_d, &strides_d, 0).unwrap())
+                .with_op(Op::Conjugate),
+            &Labels::new(&[0, 1], &[0, 1, 2], &[2, 0]),
+        )
+        .unwrap();
+        let fp = super::plan(&prob).unwrap();
+        let plan_ref = Plan::<Complex<f64>>::new(&prob, &PlanConfig::packed()).unwrap();
+        let plan_cand = Plan::<Complex<f64>>::new(&prob, &PlanConfig::default()).unwrap();
+        assert_eq!(plan_cand.report().algorithm, crate::Algorithm::Faer);
+
+        let av = StridedView::new(&a, &dims_a, &strides_a, 0).unwrap();
+        let bv = StridedView::new(&b, &dims_b, &strides_b, 0).unwrap();
+        let alpha = Complex::new(0.9, -0.2);
+        let beta = Complex::new(-0.3, 0.4);
+
+        let tp = threadteam::Pool::builder().threads(4).build().unwrap();
+        let pool = Pool::borrow(&tp);
+        let mut exec = Exec::new(&pool, 4).unwrap();
+        let w4 = plan_cand
+            .execution_width(&exec, 4, alpha, crate::OutputContract::Initialized)
+            .unwrap()
+            .unwrap()
+            .get();
+        assert!(w4 > 1, "expected multi-lane L-split width > 1, got {w4}");
+        assert!(l >= 4 * w4, "wide l must select the L-split branch");
+        if batch_inner_simd_supported::<Complex<f64>>() {
+            let narrowed = plan_cand.batch_budget(&exec, 4);
+            assert_eq!(
+                fp.batch_inner_gemv_lanes::<Complex<f64>>(&exec, narrowed),
+                Some(w4)
+            );
+        }
+
+        let mut d_ref = d_init.clone();
+        let mut d_1t = d_init.clone();
+        let mut d_4t = d_init.clone();
+        plan_ref
+            .execute_into_accum(
+                &mut Exec::serial(),
+                alpha,
+                &av,
+                &bv,
+                beta,
+                crate::api::AccumulationSource::Output,
+                &mut StridedViewMut::new(&mut d_ref, &dims_d, &strides_d, 0).unwrap(),
+            )
+            .unwrap();
+        plan_cand
+            .execute_into_accum(
+                &mut Exec::serial(),
+                alpha,
+                &av,
+                &bv,
+                beta,
+                crate::api::AccumulationSource::Output,
+                &mut StridedViewMut::new(&mut d_1t, &dims_d, &strides_d, 0).unwrap(),
+            )
+            .unwrap();
+        plan_cand
+            .execute_into_accum(
+                &mut exec,
+                alpha,
+                &av,
+                &bv,
+                beta,
+                crate::api::AccumulationSource::Output,
+                &mut StridedViewMut::new(&mut d_4t, &dims_d, &strides_d, 0).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(d_1t, d_4t, "4T L-split Accumulate must match 1T bitwise");
+        let max_err = d_1t
+            .iter()
+            .zip(&d_ref)
+            .map(|(x, y)| (*x - *y).norm())
+            .fold(0.0f64, f64::max);
+        assert!(
+            max_err < 1e-11,
+            "multi-lane L-split Accumulate mismatch: {max_err}"
+        );
     }
 }

@@ -1700,4 +1700,230 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn gemv_multi_lane_cells_and_batch_lanes_match_packed_ref() {
+        let tp = threadteam::Pool::builder().threads(4).build().unwrap();
+        let pool = Pool::borrow(&tp);
+        let mut exec = Exec::new(&pool, 4).unwrap();
+        let mut cfg = PlanConfig::default();
+        cfg.faer_limit.c64 = Some(1);
+        let alpha = Complex::new(1.1, -0.35);
+
+        // 1) Multi-lane `PackedRoute::Cells` (M-split): c64 AXPY `m=8192, k=128`
+        // (`16 MiB`, 4.19M real MACs -> Auto budget > 1 on every shipped host class).
+        let (m, k) = (8192usize, 128usize);
+        let a_cells: Vec<Complex<f64>> = (0..k)
+            .map(|i| {
+                Complex::new(
+                    ((i * 7 + 1) % 19) as f64 * 0.05 - 0.4,
+                    (i % 7) as f64 * 0.05,
+                )
+            })
+            .collect();
+        let b_cells: Vec<Complex<f64>> = (0..m * k)
+            .map(|i| {
+                Complex::new(
+                    ((i * 11 + 3) % 23) as f64 * 0.05 - 0.5,
+                    ((i * 5 + 2) % 17) as f64 * 0.05 - 0.4,
+                )
+            })
+            .collect();
+        let prob_cells = Problem::from_labels(
+            DType::C64,
+            OperandSpec::new(LayoutSpec::new(&[k], &[1], 0).unwrap()).with_op(Op::Conjugate),
+            OperandSpec::new(LayoutSpec::new(&[m, k], &[1, m as isize], 0).unwrap()),
+            CSpec::Absent,
+            OperandSpec::new(LayoutSpec::new(&[m], &[1], 0).unwrap()),
+            &Labels::new(&[0], &[1, 0], &[1]),
+        )
+        .unwrap();
+        let p_cells_ref = Plan::<Complex<f64>>::new(&prob_cells, &PlanConfig::packed()).unwrap();
+        let p_cells = Plan::<Complex<f64>>::new(&prob_cells, &cfg).unwrap();
+        assert_eq!(p_cells.report().algorithm, crate::Algorithm::Packed);
+
+        let r_cells = p_cells
+            .execution_route(&exec, alpha, crate::OutputContract::Fresh)
+            .unwrap();
+        let w_cells = p_cells
+            .execution_width(&exec, 4, alpha, crate::OutputContract::Fresh)
+            .unwrap()
+            .unwrap()
+            .get();
+        assert!(
+            w_cells > 1,
+            "expected multi-lane Cells width > 1, got {w_cells}"
+        );
+        if simd_supported::<Complex<f64>>() {
+            let pp = PackedPlan::from_problem(&prob_cells, &cfg).unwrap();
+            let narrowed = p_cells.batch_budget(&exec, 4);
+            assert_eq!(
+                route::<Complex<f64>>(&pp, &exec, narrowed),
+                Some((PackedRoute::Cells, w_cells))
+            );
+            assert_eq!(
+                r_cells,
+                crate::ExecutionRoute::Packed {
+                    kind: PackedRoute::Cells,
+                    width: w_cells
+                }
+            );
+        }
+
+        let av = StridedView::new(&a_cells, &[k], &[1], 0).unwrap();
+        let bv = StridedView::new(&b_cells, &[m, k], &[1, m as isize], 0).unwrap();
+        let mut d_ref = vec![Complex::new(0.0, 0.0); m];
+        let mut d_1t = vec![Complex::new(0.0, 0.0); m];
+        let mut d_4t = vec![Complex::new(0.0, 0.0); m];
+        p_cells_ref
+            .execute_into(
+                &mut Exec::serial(),
+                alpha,
+                &av,
+                &bv,
+                &mut StridedViewMut::new(&mut d_ref, &[m], &[1], 0).unwrap(),
+            )
+            .unwrap();
+        p_cells
+            .execute_into(
+                &mut Exec::serial(),
+                alpha,
+                &av,
+                &bv,
+                &mut StridedViewMut::new(&mut d_1t, &[m], &[1], 0).unwrap(),
+            )
+            .unwrap();
+        p_cells
+            .execute_into(
+                &mut exec,
+                alpha,
+                &av,
+                &bv,
+                &mut StridedViewMut::new(&mut d_4t, &[m], &[1], 0).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(d_1t, d_4t, "gemv multi-lane Cells 4T must match 1T bitwise");
+        let err_cells = d_1t
+            .iter()
+            .zip(&d_ref)
+            .map(|(x, y)| (*x - *y).norm())
+            .fold(0.0f64, f64::max);
+        assert!(
+            err_cells < 1e-11,
+            "gemv multi-lane Cells mismatch: {err_cells}"
+        );
+
+        // 2) Multi-lane `PackedRoute::BatchLanes` (batch-split): batched c64 AXPY
+        // `h=8, m=1024, k=128` (`16 MiB`, 4.19M real MACs, `batch >= width`).
+        let (hb, mb, kb) = (8usize, 1024usize, 128usize);
+        let dims_ab = [mb, hb, kb];
+        let strides_ab = [1isize, mb as isize, (mb * hb) as isize];
+        let dims_bb = [hb, kb];
+        let strides_bb = [1isize, hb as isize];
+        let dims_db = [mb, hb];
+        let strides_db = [1isize, mb as isize];
+        let a_bat: Vec<Complex<f64>> = (0..mb * hb * kb)
+            .map(|i| {
+                Complex::new(
+                    ((i * 7 + 3) % 19) as f64 * 0.05 - 0.45,
+                    ((i * 3 + 5) % 13) as f64 * 0.05 - 0.3,
+                )
+            })
+            .collect();
+        let b_bat: Vec<Complex<f64>> = (0..hb * kb)
+            .map(|i| {
+                Complex::new(
+                    ((i * 5 + 1) % 17) as f64 * 0.05 - 0.4,
+                    ((i * 9 + 2) % 11) as f64 * 0.05 - 0.25,
+                )
+            })
+            .collect();
+        let prob_bat = Problem::from_labels(
+            DType::C64,
+            OperandSpec::new(LayoutSpec::new(&dims_ab, &strides_ab, 0).unwrap()),
+            OperandSpec::new(LayoutSpec::new(&dims_bb, &strides_bb, 0).unwrap())
+                .with_op(Op::Conjugate),
+            CSpec::Absent,
+            OperandSpec::new(LayoutSpec::new(&dims_db, &strides_db, 0).unwrap()),
+            &Labels::new(&[1, 9, 0], &[9, 0], &[1, 9]),
+        )
+        .unwrap();
+        let p_bat_ref = Plan::<Complex<f64>>::new(&prob_bat, &PlanConfig::packed()).unwrap();
+        let p_bat = Plan::<Complex<f64>>::new(&prob_bat, &cfg).unwrap();
+        assert_eq!(p_bat.report().algorithm, crate::Algorithm::Packed);
+
+        let r_bat = p_bat
+            .execution_route(&exec, alpha, crate::OutputContract::Fresh)
+            .unwrap();
+        let w_bat = p_bat
+            .execution_width(&exec, 4, alpha, crate::OutputContract::Fresh)
+            .unwrap()
+            .unwrap()
+            .get();
+        assert!(
+            w_bat > 1,
+            "expected multi-lane BatchLanes width > 1, got {w_bat}"
+        );
+        if simd_supported::<Complex<f64>>() {
+            let pp = PackedPlan::from_problem(&prob_bat, &cfg).unwrap();
+            let narrowed = p_bat.batch_budget(&exec, 4);
+            assert_eq!(
+                route::<Complex<f64>>(&pp, &exec, narrowed),
+                Some((PackedRoute::BatchLanes, w_bat))
+            );
+            assert_eq!(
+                r_bat,
+                crate::ExecutionRoute::Packed {
+                    kind: PackedRoute::BatchLanes,
+                    width: w_bat
+                }
+            );
+        }
+
+        let avb = StridedView::new(&a_bat, &dims_ab, &strides_ab, 0).unwrap();
+        let bvb = StridedView::new(&b_bat, &dims_bb, &strides_bb, 0).unwrap();
+        let mut db_ref = vec![Complex::new(0.0, 0.0); mb * hb];
+        let mut db_1t = vec![Complex::new(0.0, 0.0); mb * hb];
+        let mut db_4t = vec![Complex::new(0.0, 0.0); mb * hb];
+        p_bat_ref
+            .execute_into(
+                &mut Exec::serial(),
+                alpha,
+                &avb,
+                &bvb,
+                &mut StridedViewMut::new(&mut db_ref, &dims_db, &strides_db, 0).unwrap(),
+            )
+            .unwrap();
+        p_bat
+            .execute_into(
+                &mut Exec::serial(),
+                alpha,
+                &avb,
+                &bvb,
+                &mut StridedViewMut::new(&mut db_1t, &dims_db, &strides_db, 0).unwrap(),
+            )
+            .unwrap();
+        p_bat
+            .execute_into(
+                &mut exec,
+                alpha,
+                &avb,
+                &bvb,
+                &mut StridedViewMut::new(&mut db_4t, &dims_db, &strides_db, 0).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            db_1t, db_4t,
+            "gemv multi-lane BatchLanes 4T must match 1T bitwise"
+        );
+        let err_bat = db_1t
+            .iter()
+            .zip(&db_ref)
+            .map(|(x, y)| (*x - *y).norm())
+            .fold(0.0f64, f64::max);
+        assert!(
+            err_bat < 1e-11,
+            "gemv multi-lane BatchLanes mismatch: {err_bat}"
+        );
+    }
 }
