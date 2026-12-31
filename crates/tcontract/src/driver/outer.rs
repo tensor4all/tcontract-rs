@@ -1,0 +1,837 @@
+//! Copy-free, output-ordered rank-1 outer-product (`k == 1`) streaming path.
+//!
+//! Covers rank-1 outer products (`k == 1`, `m > 1 && n > 1`) where five-loop
+//! GEMM packing, planar scratch tiles, and Read-For-Ownership (RFO) cache-line
+//! fetches on large overwrite-only (`beta == 0`) outputs dominate runtime.
+//!
+//! Combines `m_axes` and `n_axes` sorted by ascending `|sd|` so the innermost
+//! loop streams `D`'s unit-stride axis while holding the other operand scalar
+//! constant, splitting outer iterations (or batches) barrier-free across
+//! threads. For large overwrite-only (`beta == 0`) outputs (`>= 32 MiB`) on
+//! x86-64 with AVX-512F, emits 64-byte-aligned non-temporal streaming stores
+//! (`_mm512_stream_pd`) followed by `_mm_sfence()` per worker to eliminate RFO
+//! memory traffic while handling unaligned prefixes/tails with regular stores.
+
+use core::any::TypeId;
+use core::mem::size_of;
+
+use num_complex::Complex;
+use tcontract_exec::Exec;
+use tcontract_kernel::scatter::{ScatterCursor, ScatterMap};
+use tcontract_kernel::Element;
+
+use crate::plan::PackedPlan;
+
+/// Maximum combined output rank handled on stack for `k == 1` outer products.
+const MAX_OUT_RANK: usize = 32;
+/// Minimum contiguous inner axis length to amortize odometer stepping and
+/// sustain AVX-512F streaming stores.
+const MIN_OUTER_INNER: usize = 16;
+/// Minimum output volume (bytes) to bypass the packed driver for `k == 1`.
+const MIN_OUTER_BYTES: u64 = 1024 * 1024;
+/// Minimum total output size (bytes) to enable non-temporal streaming stores
+/// when `beta == 0` (exceeds L2/L3 residency so bypassing RFO strictly saves
+/// DRAM traffic).
+const NT_STORE_MIN_BYTES: u64 = 32 * 1024 * 1024;
+/// Streaming bandwidth policy (bytes/ns per core) for width selection.
+const BYTES_PER_NS: f64 = 20.0;
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn have_avx512f() -> bool {
+    use std::sync::OnceLock;
+    static YES: OnceLock<bool> = OnceLock::new();
+    *YES.get_or_init(|| std::is_x86_feature_detected!("avx512f"))
+}
+
+#[inline]
+fn simd_supported<T: Element>() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        have_avx512f()
+            && (TypeId::of::<T>() == TypeId::of::<Complex<f64>>()
+                || TypeId::of::<T>() == TypeId::of::<f64>())
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
+
+#[derive(Clone, Copy)]
+struct OuterPtrs<T> {
+    a: *const T,
+    b: *const T,
+    c: *const T,
+    d: *mut T,
+}
+
+// SAFETY: workers read immutable `a`, `b`, `c` and write disjoint injective
+// output slices of `d`.
+unsafe impl<T: Send> Send for OuterPtrs<T> {}
+unsafe impl<T: Send> Sync for OuterPtrs<T> {}
+
+#[derive(Clone, Copy)]
+struct OutAxis {
+    extent: usize,
+    sa: i64,
+    sb: i64,
+    sc: i64,
+    sd: i64,
+    is_m: bool,
+}
+
+struct OuterOdometer {
+    rank: usize,
+    extents: [usize; MAX_OUT_RANK],
+    sa: [i64; MAX_OUT_RANK],
+    sb: [i64; MAX_OUT_RANK],
+    sc: [i64; MAX_OUT_RANK],
+    sd: [i64; MAX_OUT_RANK],
+    da: [i64; MAX_OUT_RANK],
+    db: [i64; MAX_OUT_RANK],
+    dc: [i64; MAX_OUT_RANK],
+    dd: [i64; MAX_OUT_RANK],
+    radix: [usize; MAX_OUT_RANK],
+    total: usize,
+}
+
+impl OuterOdometer {
+    fn new(axes: &[OutAxis]) -> Option<Self> {
+        let rank = axes.len();
+        if rank == 0 || rank > MAX_OUT_RANK {
+            return None;
+        }
+        let mut o = OuterOdometer {
+            rank,
+            extents: [1; MAX_OUT_RANK],
+            sa: [0; MAX_OUT_RANK],
+            sb: [0; MAX_OUT_RANK],
+            sc: [0; MAX_OUT_RANK],
+            sd: [0; MAX_OUT_RANK],
+            da: [0; MAX_OUT_RANK],
+            db: [0; MAX_OUT_RANK],
+            dc: [0; MAX_OUT_RANK],
+            dd: [0; MAX_OUT_RANK],
+            radix: [1; MAX_OUT_RANK],
+            total: 1,
+        };
+        let (mut span_a, mut span_b, mut span_c, mut span_d) = (0i64, 0i64, 0i64, 0i64);
+        for (i, ax) in axes.iter().enumerate() {
+            o.extents[i] = ax.extent;
+            o.sa[i] = ax.sa;
+            o.sb[i] = ax.sb;
+            o.sc[i] = ax.sc;
+            o.sd[i] = ax.sd;
+            o.da[i] = ax.sa.wrapping_sub(span_a);
+            o.db[i] = ax.sb.wrapping_sub(span_b);
+            o.dc[i] = ax.sc.wrapping_sub(span_c);
+            o.dd[i] = ax.sd.wrapping_sub(span_d);
+            o.radix[i] = o.total;
+            let em1 = (ax.extent - 1) as i64;
+            span_a = span_a.wrapping_add(em1.wrapping_mul(ax.sa));
+            span_b = span_b.wrapping_add(em1.wrapping_mul(ax.sb));
+            span_c = span_c.wrapping_add(em1.wrapping_mul(ax.sc));
+            span_d = span_d.wrapping_add(em1.wrapping_mul(ax.sd));
+            o.total = o.total.checked_mul(ax.extent)?;
+        }
+        Some(o)
+    }
+
+    fn init_at(&self, start: usize) -> ([usize; MAX_OUT_RANK], i64, i64, i64, i64) {
+        let mut digits = [0usize; MAX_OUT_RANK];
+        let (mut oa, mut ob, mut oc, mut od) = (0i64, 0i64, 0i64, 0i64);
+        if start != 0 && start < self.total {
+            for k in 0..self.rank {
+                let d = (start / self.radix[k]) % self.extents[k];
+                digits[k] = d;
+                let di = d as i64;
+                oa = oa.wrapping_add(di.wrapping_mul(self.sa[k]));
+                ob = ob.wrapping_add(di.wrapping_mul(self.sb[k]));
+                oc = oc.wrapping_add(di.wrapping_mul(self.sc[k]));
+                od = od.wrapping_add(di.wrapping_mul(self.sd[k]));
+            }
+        }
+        (digits, oa, ob, oc, od)
+    }
+
+    #[inline(always)]
+    fn advance(
+        &self,
+        digits: &mut [usize; MAX_OUT_RANK],
+        oa: &mut i64,
+        ob: &mut i64,
+        oc: &mut i64,
+        od: &mut i64,
+    ) {
+        for k in 0..self.rank {
+            digits[k] += 1;
+            if digits[k] < self.extents[k] {
+                *oa = oa.wrapping_add(self.da[k]);
+                *ob = ob.wrapping_add(self.db[k]);
+                *oc = oc.wrapping_add(self.dc[k]);
+                *od = od.wrapping_add(self.dd[k]);
+                return;
+            }
+            digits[k] = 0;
+        }
+    }
+}
+
+/// Try to execute a `k == 1` rank-1 outer product via output-ordered streaming.
+///
+/// Returns `true` if handled, `false` if the caller should fall back to the
+/// five-loop packed driver.
+///
+/// # Safety
+/// Same pointer validity, non-aliasing, and `beta == 0` contracts as
+/// [`super::execute_packed`].
+pub(crate) unsafe fn try_execute_outer_k1<T: Element>(
+    plan: &PackedPlan,
+    exec: &mut Exec<'_>,
+    alpha: T,
+    a: *const T,
+    b: *const T,
+    beta: T,
+    c: *const T,
+    d: *mut T,
+) -> bool {
+    if !simd_supported::<T>() {
+        return false;
+    }
+    if beta != T::zero() {
+        return false;
+    }
+    if plan.a_k.len() != 1 || plan.a_m.len() <= 1 || plan.b_n.len() <= 1 {
+        return false;
+    }
+    let total_rank = plan.stats.m_axes.len() + plan.stats.n_axes.len();
+    if !(2..=MAX_OUT_RANK).contains(&total_rank) {
+        return false;
+    }
+    let mut axes = [OutAxis {
+        extent: 1,
+        sa: 0,
+        sb: 0,
+        sc: 0,
+        sd: 0,
+        is_m: true,
+    }; MAX_OUT_RANK];
+    let mut n_ax = 0usize;
+    for ax in &plan.stats.m_axes {
+        if ax.extent <= 1 {
+            continue;
+        }
+        axes[n_ax] = OutAxis {
+            extent: ax.extent as usize,
+            sa: ax.sa,
+            sb: 0,
+            sc: ax.sc,
+            sd: ax.sd,
+            is_m: true,
+        };
+        n_ax += 1;
+    }
+    for ax in &plan.stats.n_axes {
+        if ax.extent <= 1 {
+            continue;
+        }
+        axes[n_ax] = OutAxis {
+            extent: ax.extent as usize,
+            sa: 0,
+            sb: ax.sb,
+            sc: ax.sc,
+            sd: ax.sd,
+            is_m: false,
+        };
+        n_ax += 1;
+    }
+    if n_ax < 2 {
+        return false;
+    }
+    // Sort by ascending |sd| so axis 0 is D's fastest-varying axis.
+    axes[..n_ax].sort_by_key(|ax| ax.sd.unsigned_abs());
+    let inner = axes[0];
+    let src_stride = if inner.is_m { inner.sa } else { inner.sb };
+    if inner.sd != 1 || src_stride != 1 || inner.extent < MIN_OUTER_INNER {
+        return false;
+    }
+    let Some(outer) = OuterOdometer::new(&axes[1..n_ax]) else {
+        return false;
+    };
+
+    let beta_zero = beta == T::zero();
+    let (c_ptr, hc) = if beta_zero {
+        (d.cast_const(), &plan.h_d)
+    } else {
+        (c, &plan.h_c)
+    };
+    let batch = plan.stats.batch;
+    let out_elems = (batch as u64)
+        .saturating_mul(plan.stats.m as u64)
+        .saturating_mul(plan.stats.n as u64);
+    let out_bytes = out_elems.saturating_mul(size_of::<T>() as u64);
+    if out_bytes < MIN_OUTER_BYTES {
+        return false;
+    }
+    let use_nt = beta_zero && inner.sd == 1 && out_bytes >= NT_STORE_MIN_BYTES;
+
+    let ptrs = OuterPtrs { a, b, c: c_ptr, d };
+    let serial_ns = (out_bytes as f64) / BYTES_PER_NS;
+    let width = exec.width_for(serial_ns, 1).min(exec.budget().max(1));
+    if width > 1 && batch < width && outer.total < width {
+        return false;
+    }
+
+    let run_worker = |batches: core::ops::Range<usize>, outer_range: core::ops::Range<usize>| {
+        // SAFETY: disjoint batch or outer ranges over validated layouts.
+        unsafe {
+            run_outer_k1_worker(
+                plan,
+                hc,
+                inner,
+                &outer,
+                ptrs,
+                alpha,
+                beta,
+                use_nt,
+                batches,
+                outer_range,
+            );
+        }
+    };
+
+    if width <= 1 {
+        run_worker(0..batch, 0..outer.total);
+    } else if batch >= width {
+        let lanes = width.min(batch);
+        let ototal = outer.total;
+        exec.token().fork(lanes, |lane, _| {
+            let b0 = lane * batch / lanes;
+            let b1 = (lane + 1) * batch / lanes;
+            if b0 < b1 {
+                run_worker(b0..b1, 0..ototal);
+            }
+        });
+    } else {
+        let lanes = width.min(outer.total);
+        let ototal = outer.total;
+        if lanes <= 1 {
+            run_worker(0..batch, 0..ototal);
+        } else {
+            exec.token().fork(lanes, |lane, _| {
+                let o0 = lane * ototal / lanes;
+                let o1 = (lane + 1) * ototal / lanes;
+                if o0 < o1 {
+                    run_worker(0..batch, o0..o1);
+                }
+            });
+        }
+    }
+    true
+}
+
+unsafe fn run_outer_k1_worker<T: Element>(
+    plan: &PackedPlan,
+    hc: &ScatterMap,
+    inner: OutAxis,
+    outer: &OuterOdometer,
+    ptrs: OuterPtrs<T>,
+    alpha: T,
+    beta: T,
+    use_nt: bool,
+    batches: core::ops::Range<usize>,
+    outer_range: core::ops::Range<usize>,
+) {
+    let beta_zero = beta == T::zero();
+    let conj_a = plan.conj_a && T::IS_COMPLEX;
+    let conj_b = plan.conj_b && T::IS_COMPLEX;
+    let conj_c = plan.conj_c && T::IS_COMPLEX && !beta_zero;
+    let conj_d = plan.conj_d && T::IS_COMPLEX;
+    let inner_is_m = inner.is_m;
+    let src_stride = if inner_is_m { inner.sa } else { inner.sb };
+    let conj_src = if inner_is_m { conj_a } else { conj_b };
+    let conj_other = if inner_is_m { conj_b } else { conj_a };
+    let inner_len = inner.extent;
+    let fast_contig = beta_zero && inner.sd == 1 && src_stride == 1;
+    let mut did_nt = false;
+
+    let run_one_batch =
+        |ah: *const T, bh: *const T, ch: *const T, dh: *mut T, did_nt: &mut bool| {
+            let (mut digits, mut oa, mut ob, mut oc, mut od) = outer.init_at(outer_range.start);
+            for _ in outer_range.start..outer_range.end {
+                let other_raw = if inner_is_m {
+                    *bh.offset(ob as isize)
+                } else {
+                    *ah.offset(oa as isize)
+                };
+                let other = if conj_other {
+                    other_raw.conj()
+                } else {
+                    other_raw
+                };
+                let scalar = other.mul(alpha);
+                let src_ptr = if inner_is_m {
+                    ah.offset(oa as isize)
+                } else {
+                    bh.offset(ob as isize)
+                };
+                let dst_ptr = dh.offset(od as isize);
+
+                if fast_contig {
+                    let used = scale_contig_store::<T>(
+                        src_ptr, dst_ptr, inner_len, scalar, conj_src, conj_d, use_nt,
+                    );
+                    *did_nt |= used;
+                } else {
+                    let c_ptr = ch.offset(oc as isize);
+                    for j in 0..inner_len {
+                        let ji = j as isize;
+                        let mut sv = *src_ptr.offset(ji * (src_stride as isize));
+                        if conj_src {
+                            sv = sv.conj();
+                        }
+                        let mut val = sv.mul(scalar);
+                        if !beta_zero {
+                            let mut cv = *c_ptr.offset(ji * (inner.sc as isize));
+                            if conj_c {
+                                cv = cv.conj();
+                            }
+                            val = val.add(cv.mul(beta));
+                        }
+                        if conj_d {
+                            val = val.conj();
+                        }
+                        *dst_ptr.offset(ji * (inner.sd as isize)) = val;
+                    }
+                }
+                outer.advance(&mut digits, &mut oa, &mut ob, &mut oc, &mut od);
+            }
+        };
+
+    if plan.stats.batch <= 1 {
+        run_one_batch(ptrs.a, ptrs.b, ptrs.c, ptrs.d, &mut did_nt);
+    } else {
+        let mut cur_a: ScatterCursor<'_> = plan.h_a.cursor(batches.start);
+        let mut cur_b: ScatterCursor<'_> = plan.h_b.cursor(batches.start);
+        let mut cur_c: ScatterCursor<'_> = hc.cursor(batches.start);
+        let mut cur_d: ScatterCursor<'_> = plan.h_d.cursor(batches.start);
+        for _ in batches {
+            run_one_batch(
+                ptrs.a.offset(cur_a.offset() as isize),
+                ptrs.b.offset(cur_b.offset() as isize),
+                ptrs.c.offset(cur_c.offset() as isize),
+                ptrs.d.offset(cur_d.offset() as isize),
+                &mut did_nt,
+            );
+            cur_a.advance();
+            cur_b.advance();
+            cur_c.advance();
+            cur_d.advance();
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    if did_nt {
+        // INVARIANT: every non-temporal store issued by this worker is ordered
+        // globally before returning or joining `fork`.
+        core::arch::x86_64::_mm_sfence();
+    }
+    let _ = did_nt;
+}
+
+/// Write `dst[j] = op_d(op_src(src[j]) * scalar)` for contiguous `src`/`dst`.
+/// Returns `true` if any non-temporal store was issued.
+#[inline(always)]
+unsafe fn scale_contig_store<T: Element>(
+    src: *const T,
+    dst: *mut T,
+    len: usize,
+    scalar: T,
+    conj_src: bool,
+    conj_d: bool,
+    use_nt: bool,
+) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    if TypeId::of::<T>() == TypeId::of::<Complex<f64>>() && have_avx512f() {
+        let s_c = *(&scalar as *const T as *const Complex<f64>);
+        return scale_contig_c64_avx512(
+            src as *const Complex<f64>,
+            dst as *mut Complex<f64>,
+            len,
+            s_c,
+            conj_src,
+            conj_d,
+            use_nt,
+        );
+    }
+    #[cfg(target_arch = "x86_64")]
+    if TypeId::of::<T>() == TypeId::of::<f64>() && have_avx512f() {
+        let s_f = *(&scalar as *const T as *const f64);
+        return scale_contig_f64_avx512(src as *const f64, dst as *mut f64, len, s_f, use_nt);
+    }
+
+    let (eff_conj_src, eff_scalar) = if conj_d {
+        (!conj_src, scalar.conj())
+    } else {
+        (conj_src, scalar)
+    };
+    if eff_conj_src {
+        for j in 0..len {
+            *dst.add(j) = (*src.add(j)).conj().mul(eff_scalar);
+        }
+    } else {
+        for j in 0..len {
+            *dst.add(j) = (*src.add(j)).mul(eff_scalar);
+        }
+    }
+    false
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f")]
+unsafe fn scale_contig_c64_avx512(
+    src: *const Complex<f64>,
+    dst: *mut Complex<f64>,
+    len: usize,
+    scalar: Complex<f64>,
+    conj_src: bool,
+    conj_d: bool,
+    use_nt: bool,
+) -> bool {
+    use core::arch::x86_64::*;
+
+    // Fold conj_d: conj(op_src(x) * s) == op_src'(x) * conj(s).
+    let (eff_conj, s) = if conj_d {
+        (!conj_src, scalar.conj())
+    } else {
+        (conj_src, scalar)
+    };
+    let (v_sr, v_si) = if eff_conj {
+        (
+            _mm512_set_pd(-s.re, s.re, -s.re, s.re, -s.re, s.re, -s.re, s.re),
+            _mm512_set1_pd(s.im),
+        )
+    } else {
+        (
+            _mm512_set1_pd(s.re),
+            _mm512_set_pd(s.im, -s.im, s.im, -s.im, s.im, -s.im, s.im, -s.im),
+        )
+    };
+
+    let ps = src as *const f64;
+    let pd = dst as *mut f64;
+    let mut j = 0usize;
+
+    // Non-temporal stores require 64-byte alignment; Complex<f64> is 16 bytes,
+    // so if `dst` is 16-byte aligned at least one of the first 4 elements is
+    // 64-byte aligned.
+    if use_nt && ((dst as usize) & 15 == 0) && len >= 8 {
+        while j < len && ((dst.add(j) as usize) & 63 != 0) {
+            let x = *src.add(j);
+            *dst.add(j) = if eff_conj { x.conj() * s } else { x * s };
+            j += 1;
+        }
+        let mut issued_nt = false;
+        while j + 4 <= len {
+            let off = 2 * j;
+            let x = _mm512_loadu_pd(ps.add(off));
+            let xs = _mm512_permute_pd::<0b01010101>(x);
+            let res = _mm512_fmadd_pd(xs, v_si, _mm512_mul_pd(x, v_sr));
+            // INVARIANT: `(pd + off)` is 64-byte aligned by the prefix loop above.
+            _mm512_stream_pd(pd.add(off), res);
+            issued_nt = true;
+            j += 4;
+        }
+        while j < len {
+            let x = *src.add(j);
+            *dst.add(j) = if eff_conj { x.conj() * s } else { x * s };
+            j += 1;
+        }
+        return issued_nt;
+    }
+
+    while j + 4 <= len {
+        let off = 2 * j;
+        let x = _mm512_loadu_pd(ps.add(off));
+        let xs = _mm512_permute_pd::<0b01010101>(x);
+        let res = _mm512_fmadd_pd(xs, v_si, _mm512_mul_pd(x, v_sr));
+        _mm512_storeu_pd(pd.add(off), res);
+        j += 4;
+    }
+    while j < len {
+        let x = *src.add(j);
+        *dst.add(j) = if eff_conj { x.conj() * s } else { x * s };
+        j += 1;
+    }
+    false
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f")]
+unsafe fn scale_contig_f64_avx512(
+    src: *const f64,
+    dst: *mut f64,
+    len: usize,
+    s: f64,
+    use_nt: bool,
+) -> bool {
+    use core::arch::x86_64::*;
+
+    let vs = _mm512_set1_pd(s);
+    let mut j = 0usize;
+    if use_nt && ((dst as usize) & 7 == 0) && len >= 16 {
+        while j < len && ((dst.add(j) as usize) & 63 != 0) {
+            *dst.add(j) = *src.add(j) * s;
+            j += 1;
+        }
+        let mut issued_nt = false;
+        while j + 8 <= len {
+            let res = _mm512_mul_pd(_mm512_loadu_pd(src.add(j)), vs);
+            _mm512_stream_pd(dst.add(j), res);
+            issued_nt = true;
+            j += 8;
+        }
+        while j < len {
+            *dst.add(j) = *src.add(j) * s;
+            j += 1;
+        }
+        return issued_nt;
+    }
+    while j + 8 <= len {
+        let res = _mm512_mul_pd(_mm512_loadu_pd(src.add(j)), vs);
+        _mm512_storeu_pd(dst.add(j), res);
+        j += 8;
+    }
+    while j < len {
+        *dst.add(j) = *src.add(j) * s;
+        j += 1;
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::{CSpec, DType, Labels, LayoutSpec, Op, OperandSpec, Problem};
+    use crate::{Plan, PlanConfig};
+    use strided_view::{StridedView, StridedViewMut};
+    use tcontract_exec::{Exec, Pool};
+
+    fn check_c64(
+        dims_a: &[usize],
+        strides_a: &[isize],
+        op_a: Op,
+        dims_b: &[usize],
+        strides_b: &[isize],
+        op_b: Op,
+        dims_d: &[usize],
+        strides_d: &[isize],
+        op_d: Op,
+        la: &[i64],
+        lb: &[i64],
+        ld: &[i64],
+        alpha: Complex<f64>,
+        beta: Complex<f64>,
+        with_c: bool,
+    ) {
+        let opa = OperandSpec::new(LayoutSpec::new(dims_a, strides_a, 0).unwrap()).with_op(op_a);
+        let opb = OperandSpec::new(LayoutSpec::new(dims_b, strides_b, 0).unwrap()).with_op(op_b);
+        let opd = OperandSpec::new(LayoutSpec::new(dims_d, strides_d, 0).unwrap()).with_op(op_d);
+        let cspec = if with_c {
+            CSpec::Output(Op::Identity)
+        } else {
+            CSpec::Absent
+        };
+        let prob = Problem::from_labels(DType::C64, opa, opb, cspec, opd, &Labels::new(la, lb, ld))
+            .unwrap();
+
+        let na: usize = dims_a.iter().product();
+        let nb: usize = dims_b.iter().product();
+        let nd: usize = dims_d.iter().product();
+        let a: Vec<Complex<f64>> = (0..na)
+            .map(|i| {
+                Complex::new(
+                    ((i * 7 + 1) % 19) as f64 * 0.1 - 0.9,
+                    ((i * 5 + 3) % 17) as f64 * 0.1 - 0.8,
+                )
+            })
+            .collect();
+        let b: Vec<Complex<f64>> = (0..nb)
+            .map(|i| {
+                Complex::new(
+                    ((i * 11 + 2) % 23) as f64 * 0.1 - 1.0,
+                    ((i * 3 + 7) % 13) as f64 * 0.1 - 0.6,
+                )
+            })
+            .collect();
+        let d_init: Vec<Complex<f64>> = (0..nd)
+            .map(|i| {
+                Complex::new(
+                    ((i * 13 + 5) % 11) as f64 * 0.2 - 1.0,
+                    ((i * 9 + 1) % 7) as f64 * 0.2 - 0.5,
+                )
+            })
+            .collect();
+
+        let plan_ref = Plan::<Complex<f64>>::new(&prob, &PlanConfig::packed()).unwrap();
+        let plan_cand = Plan::<Complex<f64>>::new(&prob, &PlanConfig::default()).unwrap();
+
+        let av = StridedView::new(&a, dims_a, strides_a, 0).unwrap();
+        let bv = StridedView::new(&b, dims_b, strides_b, 0).unwrap();
+
+        let mut d_ref = d_init.clone();
+        let mut d_1t = d_init.clone();
+        let mut d_4t = d_init.clone();
+
+        let run_plan =
+            |plan: &Plan<Complex<f64>>, exec: &mut Exec<'_>, dst: &mut [Complex<f64>]| {
+                let mut dv = StridedViewMut::new(dst, dims_d, strides_d, 0).unwrap();
+                if with_c {
+                    plan.execute_into_accum(
+                        exec,
+                        alpha,
+                        &av,
+                        &bv,
+                        beta,
+                        crate::api::AccumulationSource::Output,
+                        &mut dv,
+                    )
+                    .unwrap();
+                } else {
+                    plan.execute_into(exec, alpha, &av, &bv, &mut dv).unwrap();
+                }
+            };
+
+        run_plan(&plan_ref, &mut Exec::serial(), &mut d_ref);
+        run_plan(&plan_cand, &mut Exec::serial(), &mut d_1t);
+        let tp = threadteam::Pool::builder().threads(4).build().unwrap();
+        let pool = Pool::borrow(&tp);
+        let mut exec = Exec::new(&pool, 4).unwrap();
+        run_plan(&plan_cand, &mut exec, &mut d_4t);
+
+        assert_eq!(d_1t, d_4t, "4T must match 1T bitwise");
+        let max_err = d_1t
+            .iter()
+            .zip(&d_ref)
+            .map(|(x, y)| (*x - *y).norm())
+            .fold(0.0f64, f64::max);
+        assert!(max_err < 1e-11, "outer_k1 mismatch vs packed: {max_err}");
+    }
+
+    #[test]
+    fn outer_k1_c64_matches_packed_ref_all_flags_and_batched() {
+        for &(ca, cb, cd) in &[
+            (Op::Identity, Op::Identity, Op::Identity),
+            (Op::Conjugate, Op::Identity, Op::Identity),
+            (Op::Identity, Op::Conjugate, Op::Identity),
+            (Op::Conjugate, Op::Conjugate, Op::Identity),
+            (Op::Identity, Op::Conjugate, Op::Conjugate),
+        ] {
+            // Interleaved outer product (mirrors `t2.ring_t1t1_outer`) with beta=0 and beta!=0.
+            for &with_c in &[false, true] {
+                check_c64(
+                    &[19, 7],
+                    &[1, 19],
+                    ca,
+                    &[17, 5],
+                    &[1, 17],
+                    cb,
+                    &[19, 17, 5, 7],
+                    &[1, 19, 19 * 17, 19 * 17 * 5],
+                    cd,
+                    &[0, 1],
+                    &[2, 3],
+                    &[0, 2, 3, 1],
+                    Complex::new(1.1, -0.3),
+                    if with_c {
+                        Complex::new(-0.4, 0.6)
+                    } else {
+                        Complex::new(0.0, 0.0)
+                    },
+                    with_c,
+                );
+            }
+            // Batched outer product (Hadamard index 9).
+            check_c64(
+                &[11, 5, 6],
+                &[1, 11, 55],
+                ca,
+                &[13, 3, 6],
+                &[1, 13, 39],
+                cb,
+                &[11, 13, 5, 3, 6],
+                &[1, 11, 143, 715, 2145],
+                cd,
+                &[0, 1, 9],
+                &[2, 3, 9],
+                &[0, 2, 1, 3, 9],
+                Complex::new(0.8, 0.25),
+                Complex::new(0.0, 0.0),
+                false,
+            );
+        }
+        // >= 1 MiB output (`64 * 32 * 32 = 65536` c64 = 1.0 MiB) exercises `outer.rs` fast path.
+        check_c64(
+            &[64, 8],
+            &[1, 64],
+            Op::Conjugate,
+            &[32, 4],
+            &[1, 32],
+            Op::Identity,
+            &[64, 32, 8, 4],
+            &[1, 64, 64 * 32, 64 * 32 * 8],
+            Op::Identity,
+            &[0, 1],
+            &[2, 3],
+            &[0, 2, 1, 3],
+            Complex::new(1.1, -0.3),
+            Complex::new(0.0, 0.0),
+            false,
+        );
+    }
+
+    #[test]
+    fn scale_contig_nt_unaligned_prefix_and_tail_exact() {
+        let len = 37usize;
+        let src: Vec<Complex<f64>> = (0..len)
+            .map(|i| Complex::new((i as f64) * 0.13 - 2.0, (i as f64) * -0.07 + 1.0))
+            .collect();
+        let scalar = Complex::new(0.8, -1.3);
+        for &offset in &[0usize, 1, 2, 3] {
+            for &conj_src in &[false, true] {
+                for &conj_d in &[false, true] {
+                    let mut dst = vec![Complex::new(-99.0, 99.0); len + offset];
+                    let slice_len = len - offset;
+                    unsafe {
+                        let used = scale_contig_store(
+                            src.as_ptr().add(offset),
+                            dst.as_mut_ptr().add(offset),
+                            slice_len,
+                            scalar,
+                            conj_src,
+                            conj_d,
+                            true,
+                        );
+                        #[cfg(target_arch = "x86_64")]
+                        if used {
+                            core::arch::x86_64::_mm_sfence();
+                        }
+                        let _ = used;
+                    }
+                    for j in 0..slice_len {
+                        let mut x = src[offset + j];
+                        if conj_src {
+                            x = x.conj();
+                        }
+                        let mut exp = x * scalar;
+                        if conj_d {
+                            exp = exp.conj();
+                        }
+                        assert!((dst[offset + j] - exp).norm() < 1e-12);
+                    }
+                }
+            }
+        }
+    }
+}

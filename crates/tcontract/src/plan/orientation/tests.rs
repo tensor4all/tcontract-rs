@@ -224,3 +224,45 @@ fn row_block_leaves_a_fully_regular_output_alone() {
     let p = gemm_plan(64, 64, [1, 64]);
     assert_eq!(pick(&p, &[16, 24, 8]), None);
 }
+
+#[test]
+fn tiny_row_panel_shallow_wide_uses_column_split() {
+    // Mirrors `t2.occupied`: after orientation swap, M' = 54 (4 panels of MR=16),
+    // N' = 4096 (683 NR=6 blocks), K = 4. At 4T, splitting M gives 16/16/16/6
+    // tail imbalance, false sharing on every 54-element row, and per-NC barriers;
+    // splitting N gives barrier-free (1, 4) with only 54*4 elements of A duplicated.
+    let a = lay(&[4096, 4]);
+    let b = lay(&[4, 54]);
+    let d = laying(&[4096, 54], &[54, 1]);
+    let p = build(&a, &[0, 2], &b, &[2, 1], &d, &[0, 1]);
+    assert!(p.transposes_gemm_rule(16));
+    assert_eq!(p.partition_with(16, 6, 4), (1, 4));
+    assert_eq!(p.partition_with(16, 6, 1), (1, 1));
+
+    // Moderate K (`k > 16`) stays row-split to avoid duplicating larger A panels.
+    let a_med_k = lay(&[4096, 32]);
+    let b_med_k = lay(&[32, 54]);
+    let p_med_k = build(&a_med_k, &[0, 2], &b_med_k, &[2, 1], &d, &[0, 1]);
+    assert_eq!(p_med_k.partition_with(16, 6, 4), (4, 1));
+
+    // Narrow N (`blocks < 64 * p`) stays row-split.
+    let a_narrow_n = lay(&[384, 4]);
+    let b_narrow_n = lay(&[4, 54]);
+    let d_narrow_n = laying(&[384, 54], &[54, 1]);
+    let p_narrow_n = build(
+        &a_narrow_n,
+        &[0, 2],
+        &b_narrow_n,
+        &[2, 1],
+        &d_narrow_n,
+        &[0, 1],
+    );
+    assert_eq!(p_narrow_n.partition_with(16, 6, 4), (4, 1));
+
+    // Larger M (`panels > p`) stays row-split.
+    let a_wide_m = lay(&[4096, 4]);
+    let b_wide_m = lay(&[4, 128]);
+    let d_wide_m = laying(&[4096, 128], &[128, 1]);
+    let p_wide_m = build(&a_wide_m, &[0, 2], &b_wide_m, &[2, 1], &d_wide_m, &[0, 1]);
+    assert_eq!(p_wide_m.partition_with(16, 6, 4), (4, 1));
+}

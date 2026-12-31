@@ -164,6 +164,21 @@ impl PackedPlan {
         let p = threads.max(1);
 
         if panels >= p {
+            // When the row axis barely fills the threads (`panels <= p`) on a
+            // very shallow, bandwidth-bound contraction (`k <= 16`) whose packed
+            // row operand stays strictly L1-resident (`rows * k <= 1024`) while
+            // the column axis is wide (`blocks >= 64 * p`, spanning multiple NC
+            // blocks), splitting columns (`(1, p)`) removes per-`NC` `B`-packing
+            // barriers, tail-panel imbalance, and cross-thread false sharing on
+            // narrow contiguous output rows, at negligible `A` duplication cost.
+            let tiny_row_panel = p > 1
+                && panels <= p
+                && blocks >= 64 * p
+                && self.a_k.len() <= 16
+                && rows.saturating_mul(self.a_k.len()) <= 1024;
+            if tiny_row_panel {
+                return (1, p.min(blocks));
+            }
             let domains = tcontract_kernel::blocking::l3_domains(p, self.l3_domains);
             let local = if domains == 1 {
                 let h = tcontract_kernel::blocking::hierarchy();

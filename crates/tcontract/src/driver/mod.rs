@@ -137,6 +137,8 @@ pub(crate) use route::call_workspace_req;
 pub(crate) use route::execution_geometry;
 mod dynamic;
 pub(crate) mod fused;
+mod gemv;
+mod outer;
 mod static_grid;
 #[cfg(test)]
 mod tests;
@@ -348,6 +350,9 @@ struct Ctx<'a, T: Element> {
     /// which are the problem's `(i, j)` exchanged when the call is oriented
     /// transposed; `None` for a general product.
     tri: Option<tile::TileTri>,
+    /// Whether overwrite-only (`beta == 0`) shallow-`K` multi-column tiles may
+    /// stage in L1 and stream to `D` via 64B-aligned non-temporal stores.
+    nt_slab_eligible: bool,
     alpha: T,
     beta: T,
     a: Shared<T>,
@@ -683,6 +688,42 @@ where
         return Ok(());
     }
 
+    // Direct Tensor-GEMV fast path: when one free group has extent 1 and the
+    // other has extent > 1 (not rank-k, not an explicit packed/partition request),
+    // bypass 2D packing and five-loop micro-tiles when SIMD/contiguity guards hold.
+    if !plan.explicit_packed
+        && plan.tri.is_none()
+        && stats.is_none()
+        && matches!(
+            rg.partition,
+            tcontract_kernel::PartitionPolicy::StaticGrid { pm: 0, pn: 0 }
+        )
+        && ((m == 1) ^ (n == 1))
+        // SAFETY: `execute_once`'s pointer, layout, and non-aliasing contract.
+        && unsafe { gemv::try_execute_gemv::<T>(plan, exec, alpha, a, b, beta, c, d) }
+    {
+        return Ok(());
+    }
+
+    // Output-ordered rank-1 outer-product streaming path (`k == 1`, `m > 1 && n > 1`):
+    // avoids 2D packing and eliminates RFO DRAM traffic via aligned NT stores
+    // on large `beta == 0` outputs.
+    if !plan.explicit_packed
+        && plan.tri.is_none()
+        && stats.is_none()
+        && matches!(
+            rg.partition,
+            tcontract_kernel::PartitionPolicy::StaticGrid { pm: 0, pn: 0 }
+        )
+        && k == 1
+        && m > 1
+        && n > 1
+        // SAFETY: `execute_once`'s pointer, layout, and non-aliasing contract.
+        && unsafe { outer::try_execute_outer_k1::<T>(plan, exec, alpha, a, b, beta, c, d) }
+    {
+        return Ok(());
+    }
+
     // Operand-dependent decisions, made once for the whole call: the family's
     // B access, this B's strides, and whether D can be updated in place. Both
     // are allocation-free, because the partition below depends on them and the
@@ -998,6 +1039,18 @@ where
         conj_a,
         conj_b,
         tri: tile::TileTri::of(plan, swap),
+        nt_slab_eligible: tile::nt_slab_eligible::<T>(
+            plan,
+            beta,
+            m,
+            n,
+            k,
+            mc,
+            kc,
+            nr,
+            dm,
+            blocked.is_none(),
+        ),
         alpha,
         beta,
         a: Shared(ptr_a as *mut T),

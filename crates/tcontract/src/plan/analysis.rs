@@ -194,6 +194,10 @@ pub struct PackedPlan {
     pub(crate) row_block_mode: RowBlock,
     /// Forced L3 domain count (see [`CacheModel::l3_domains`](super::CacheModel)).
     pub(crate) l3_domains: Option<usize>,
+    /// True when the caller explicitly requested a packed-only option (kernel,
+    /// partition, method, blocking, cache model or write-back); preserves the
+    /// five-loop packed driver for explicit requests.
+    pub(crate) explicit_packed: bool,
     /// The triangle of `D` a rank-k update owns (tcontract-rs#175), in the
     /// problem's own `(i, j)` coordinates; `None` for a general product. The
     /// driver skips every micro-tile wholly outside it and masks the diagonal
@@ -257,6 +261,7 @@ impl PackedPlan {
             orient: _,
             row_block_mode: _,
             l3_domains: _,
+            explicit_packed: _,
             tri: _,
             stats,
         } = self;
@@ -367,6 +372,7 @@ impl PackedPlan {
             orient: cfg.orientation,
             row_block_mode: cfg.row_block,
             l3_domains: cfg.cache_model.l3_domains,
+            explicit_packed: cfg.requires_packed(),
             stats,
         })
     }

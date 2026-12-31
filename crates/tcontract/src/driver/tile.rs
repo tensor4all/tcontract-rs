@@ -3,12 +3,173 @@
 //! write-back call. Shared by the static and the dynamic scheduler so there is one
 //! copy of the arithmetic.
 
-use tcontract_kernel::scatter::IRREGULAR;
+use core::any::TypeId;
+use core::mem::{size_of, MaybeUninit};
+
+use num_complex::Complex;
+use tcontract_kernel::scatter::{ScatterMap, IRREGULAR};
 use tcontract_kernel::{Element, Real, UkrAux, UkrFn};
 
 use super::Ctx;
-use crate::plan::Tri;
+use crate::plan::{PackedPlan, Tri};
 use tcontract_kernel::writeback::{writeback_masked, TileMask};
+
+/// Maximum `m * nr` elements staged in L1 for 64B-aligned non-temporal
+/// multi-column write-back (`1024 * 16 B = 16 KiB` for `Complex<f64>`).
+const NT_SLAB_MAX_ELEMS: usize = 1024;
+/// Maximum `m` rows for the stack row-index array.
+const NT_SLAB_MAX_M: usize = 256;
+/// Maximum `nr` columns for the stack column-index array.
+const NT_SLAB_MAX_NR: usize = 32;
+/// Maximum shallow `k` depth where output RFO traffic dominates over kernel compute.
+const NT_SLAB_MAX_K: usize = 16;
+/// Minimum total output volume (bytes) to bypass cache-allocate RFO via NT stores.
+const NT_SLAB_MIN_BYTES: u64 = 32 * 1024 * 1024;
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn have_avx512f() -> bool {
+    use std::sync::OnceLock;
+    static YES: OnceLock<bool> = OnceLock::new();
+    *YES.get_or_init(|| std::is_x86_feature_detected!("avx512f"))
+}
+
+#[inline]
+fn nt_slab_simd_supported<T: Element>() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        have_avx512f()
+            && (TypeId::of::<T>() == TypeId::of::<Complex<f64>>()
+                || TypeId::of::<T>() == TypeId::of::<f64>())
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
+
+/// Decide once per call whether full `m x nr` contiguous output column-slabs
+/// qualify for L1-staged 64-byte-aligned non-temporal streaming stores.
+pub(super) fn nt_slab_eligible<T: Element>(
+    plan: &PackedPlan,
+    beta: T,
+    m: usize,
+    n: usize,
+    k: usize,
+    mc: usize,
+    kc: usize,
+    nr: usize,
+    dm: &ScatterMap,
+    unblocked: bool,
+) -> bool {
+    if plan.explicit_packed || !unblocked || plan.tri.is_some() || !nt_slab_simd_supported::<T>() {
+        return false;
+    }
+    if beta != T::zero() || k == 0 || k > NT_SLAB_MAX_K || k > kc {
+        return false;
+    }
+    if m == 0 || m > mc || m > NT_SLAB_MAX_M || nr == 0 || nr > NT_SLAB_MAX_NR {
+        return false;
+    }
+    let Some(slab_elems) = m.checked_mul(nr) else {
+        return false;
+    };
+    if slab_elems > NT_SLAB_MAX_ELEMS || !(slab_elems * size_of::<T>()).is_multiple_of(64) {
+        return false;
+    }
+    if dm.run_structure() != Some((m, 1)) {
+        return false;
+    }
+    let out_bytes = (plan.stats.batch as u64)
+        .saturating_mul(m as u64)
+        .saturating_mul(n as u64)
+        .saturating_mul(size_of::<T>() as u64);
+    out_bytes >= NT_SLAB_MIN_BYTES
+}
+
+/// Copy `len` contiguous elements from L1-resident `src` to `dst` using
+/// 64-byte-aligned non-temporal streaming stores (`_mm512_stream_pd`), falling
+/// back to regular stores only on unaligned prefixes/tails. Returns `true` if
+/// any non-temporal store was issued (caller must execute `_mm_sfence()`).
+#[inline(always)]
+unsafe fn stream_copy_nt<T: Element>(src: *const T, dst: *mut T, len: usize) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    if TypeId::of::<T>() == TypeId::of::<Complex<f64>>() && have_avx512f() {
+        return stream_copy_nt_c64_avx512(
+            src as *const Complex<f64>,
+            dst as *mut Complex<f64>,
+            len,
+        );
+    }
+    #[cfg(target_arch = "x86_64")]
+    if TypeId::of::<T>() == TypeId::of::<f64>() && have_avx512f() {
+        return stream_copy_nt_f64_avx512(src as *const f64, dst as *mut f64, len);
+    }
+    core::ptr::copy_nonoverlapping(src, dst, len);
+    false
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f")]
+unsafe fn stream_copy_nt_c64_avx512(
+    src: *const Complex<f64>,
+    dst: *mut Complex<f64>,
+    len: usize,
+) -> bool {
+    use core::arch::x86_64::*;
+
+    if ((dst as usize) & 15 != 0) || len < 8 {
+        core::ptr::copy_nonoverlapping(src, dst, len);
+        return false;
+    }
+    let ps = src as *const f64;
+    let pd = dst as *mut f64;
+    let mut j = 0usize;
+    while j < len && ((dst.add(j) as usize) & 63 != 0) {
+        *dst.add(j) = *src.add(j);
+        j += 1;
+    }
+    let mut issued = false;
+    while j + 4 <= len {
+        let off = 2 * j;
+        // INVARIANT: `(pd + off)` is 64-byte aligned after the prefix loop.
+        _mm512_stream_pd(pd.add(off), _mm512_loadu_pd(ps.add(off)));
+        issued = true;
+        j += 4;
+    }
+    while j < len {
+        *dst.add(j) = *src.add(j);
+        j += 1;
+    }
+    issued
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f")]
+unsafe fn stream_copy_nt_f64_avx512(src: *const f64, dst: *mut f64, len: usize) -> bool {
+    use core::arch::x86_64::*;
+
+    if ((dst as usize) & 7 != 0) || len < 16 {
+        core::ptr::copy_nonoverlapping(src, dst, len);
+        return false;
+    }
+    let mut j = 0usize;
+    while j < len && ((dst.add(j) as usize) & 63 != 0) {
+        *dst.add(j) = *src.add(j);
+        j += 1;
+    }
+    let mut issued = false;
+    while j + 8 <= len {
+        _mm512_stream_pd(dst.add(j), _mm512_loadu_pd(src.add(j)));
+        issued = true;
+        j += 8;
+    }
+    while j < len {
+        *dst.add(j) = *src.add(j);
+        j += 1;
+    }
+    issued
+}
 
 /// A rank-k triangle in the driver's `(row, column)` coordinates.
 #[derive(Clone, Copy, Debug)]
@@ -404,10 +565,32 @@ pub(super) unsafe fn compute_block<T>(
     let d_n_bs = runs.slice(scatter, runs.dn);
     let one = T::one();
     let a_sliver = fam.a_per_k * pc_len;
+
+    // L1-staged multi-column non-temporal write-back: when the whole `m x nr`
+    // column slab is contiguous in `D` and an exact multiple of 64 bytes, emit
+    // all `ir` tiles into a tiny L1 stack slab via `cx.emitter` and stream the
+    // full slab once to `D` with `_mm512_stream_pd`, eliminating RFO traffic
+    // without touching any micro-kernel or `TileFormat` logic.
+    let use_nt_slab = cx.nt_slab_eligible && live == cx.m && row0 == 0 && !collect && first_k_block;
+    let mut slab = MaybeUninit::<[T; NT_SLAB_MAX_ELEMS]>::uninit();
+    let mut slab_r = [0i64; NT_SLAB_MAX_M];
+    let mut slab_c = [0i64; NT_SLAB_MAX_NR];
+    if use_nt_slab {
+        for i in 0..live {
+            slab_r[i] = i as i64;
+        }
+        for c in 0..nr {
+            slab_c[c] = (c * live) as i64;
+        }
+    }
+    let mut did_nt = false;
+
     let mut jr = jr_lo;
     while jr < jr_hi {
         let nrem = nr.min(jc_len - jr);
         let j0 = jc + jr;
+        let slab_for_jr =
+            use_nt_slab && nrem == nr && *d_n_bs.get_unchecked(j0 / nr) == live as i64;
         // Only the packed path offsets the panel: a direct-B call has none, and
         // `add` requires a zero offset on a dangling pointer. The direct-B arms
         // below read `b_base` instead, so the value is never used as a panel.
@@ -487,6 +670,7 @@ pub(super) unsafe fn compute_block<T>(
                 _ => None,
             };
             let direct_tile = !collect
+                && !slab_for_jr
                 && mask.is_none()
                 && matches!(fam.kernel, UkrFn::Direct(_))
                 && cx.call.direct_c_allowed
@@ -651,6 +835,29 @@ pub(super) unsafe fn compute_block<T>(
                         mask,
                     )
                 };
+            } else if slab_for_jr {
+                // Stage this `mrem x nrem` tile into the contiguous `live x nr`
+                // L1 stack slab using the exact `cx.emitter` (`beta == 0`,
+                // unit row stride), then stream the entire slab once after all
+                // `ir` panels finish.
+                let slab_ptr = slab.as_mut_ptr() as *mut T;
+                emit_tile::<T>(
+                    cx,
+                    tile_ptr,
+                    mrem,
+                    nrem,
+                    T::zero(),
+                    slab_ptr as *const T,
+                    &slab_r[ir..ir + mrem],
+                    &slab_c[..nrem],
+                    1,
+                    false,
+                    slab_ptr,
+                    &slab_r[ir..ir + mrem],
+                    &slab_c[..nrem],
+                    1,
+                    plan.conj_d,
+                );
             } else if first_k_block {
                 let c_rs = c_m_bs.get(ir / mr).copied().unwrap_or(IRREGULAR);
                 emit_tile::<T>(
@@ -693,8 +900,23 @@ pub(super) unsafe fn compute_block<T>(
             }
             ir += mr;
         }
+        if slab_for_jr {
+            // SAFETY: every `(ir..ir+mrem, 0..nr)` element in `0..live*nr` was
+            // initialized by `emit_tile` above, and `dm_rows` (unit stride `live`)
+            // plus `d_n_bs[j0 / nr] == live` guarantee `live * nr` contiguous
+            // destination elements starting at `dst`.
+            let dst = dh.offset((dm_rows[0] + ep.dn_cols(j0, j0 + 1)[0]) as isize);
+            did_nt |= stream_copy_nt::<T>(slab.as_ptr() as *const T, dst, live * nrem);
+        }
         jr += nr;
     }
+    #[cfg(target_arch = "x86_64")]
+    if did_nt {
+        // INVARIANT: every non-temporal store issued in this block is ordered
+        // globally before returning or joining any thread synchronization.
+        core::arch::x86_64::_mm_sfence();
+    }
+    let _ = did_nt;
 }
 
 /// One axis-aware block of the blocked outer traversal.
@@ -866,5 +1088,141 @@ pub(super) unsafe fn run_block<T>(
                 )
             };
         }
+    }
+}
+
+#[cfg(test)]
+mod nt_slab_tests {
+    use super::*;
+    use crate::api::{CSpec, DType, Labels, LayoutSpec, Op, OperandSpec, Problem};
+    use crate::{Plan, PlanConfig};
+    use strided_view::{StridedView, StridedViewMut};
+    use tcontract_exec::{Exec, Pool};
+
+    #[test]
+    fn stream_copy_nt_matches_exact_across_alignments() {
+        let src_c: Vec<Complex<f64>> = (0..328)
+            .map(|i| Complex::new(i as f64 * 0.25 - 10.0, -(i as f64) * 0.125 + 5.0))
+            .collect();
+        for off in 0..4usize {
+            let mut dst = vec![Complex::new(-1.0, -1.0); 328];
+            let len = 324;
+            unsafe {
+                let did = stream_copy_nt(src_c.as_ptr().add(off), dst.as_mut_ptr().add(off), len);
+                #[cfg(target_arch = "x86_64")]
+                if did {
+                    core::arch::x86_64::_mm_sfence();
+                }
+                let _ = did;
+            }
+            assert_eq!(&dst[off..off + len], &src_c[off..off + len]);
+        }
+        let src_f: Vec<f64> = (0..332).map(|i| i as f64 * 0.5 - 20.0).collect();
+        for off in 0..8usize {
+            let mut dst = vec![-1.0f64; 332];
+            let len = 324;
+            unsafe {
+                let did = stream_copy_nt(src_f.as_ptr().add(off), dst.as_mut_ptr().add(off), len);
+                #[cfg(target_arch = "x86_64")]
+                if did {
+                    core::arch::x86_64::_mm_sfence();
+                }
+                let _ = did;
+            }
+            assert_eq!(&dst[off..off + len], &src_f[off..off + len]);
+        }
+    }
+
+    #[test]
+    fn nt_slab_large_shallow_k_c64_bitwise_matches_packed_1t_and_4t() {
+        // Mirrors `t2.occupied`: after orientation swap, M' = 54, N' = 40002 (divisible by NR=6),
+        // K = 4 -> output = 54 * 40002 * 16 B = 34.56 MiB >= 32 MiB, exercising the live NT slab path!
+        let (m, n, k) = (54usize, 40002usize, 4usize);
+        let dims_a = [m, k];
+        let strides_a = [1isize, m as isize];
+        let dims_b = [k, n];
+        let strides_b = [1isize, k as isize];
+        let dims_d = [m, n];
+        let strides_d = [1isize, m as isize];
+
+        let a: Vec<Complex<f64>> = (0..m * k)
+            .map(|i| {
+                Complex::new(
+                    ((i * 7 + 1) % 19) as f64 * 0.1 - 0.9,
+                    ((i * 5 + 3) % 17) as f64 * 0.1 - 0.8,
+                )
+            })
+            .collect();
+        let b: Vec<Complex<f64>> = (0..k * n)
+            .map(|i| {
+                Complex::new(
+                    ((i * 11 + 2) % 23) as f64 * 0.1 - 1.0,
+                    ((i * 3 + 7) % 13) as f64 * 0.1 - 0.6,
+                )
+            })
+            .collect();
+
+        let prob = Problem::from_labels(
+            DType::C64,
+            OperandSpec::new(LayoutSpec::new(&dims_a, &strides_a, 0).unwrap())
+                .with_op(Op::Conjugate),
+            OperandSpec::new(LayoutSpec::new(&dims_b, &strides_b, 0).unwrap())
+                .with_op(Op::Identity),
+            CSpec::Absent,
+            OperandSpec::new(LayoutSpec::new(&dims_d, &strides_d, 0).unwrap())
+                .with_op(Op::Conjugate),
+            &Labels::new(&[0, 2], &[2, 1], &[0, 1]),
+        )
+        .unwrap();
+
+        let p_ref = Plan::<Complex<f64>>::new(&prob, &PlanConfig::packed()).unwrap();
+        let p_cand = Plan::<Complex<f64>>::new(&prob, &PlanConfig::default()).unwrap();
+        let av = StridedView::new(&a, &dims_a, &strides_a, 0).unwrap();
+        let bv = StridedView::new(&b, &dims_b, &strides_b, 0).unwrap();
+        let alpha = Complex::new(-1.1, 0.35);
+
+        let mut d_ref = vec![Complex::new(0.0, 0.0); m * n];
+        let mut d_1t = vec![Complex::new(0.0, 0.0); m * n];
+        let mut d_4t = vec![Complex::new(0.0, 0.0); m * n];
+
+        p_ref
+            .execute_into(
+                &mut Exec::serial(),
+                alpha,
+                &av,
+                &bv,
+                &mut StridedViewMut::new(&mut d_ref, &dims_d, &strides_d, 0).unwrap(),
+            )
+            .unwrap();
+        p_cand
+            .execute_into(
+                &mut Exec::serial(),
+                alpha,
+                &av,
+                &bv,
+                &mut StridedViewMut::new(&mut d_1t, &dims_d, &strides_d, 0).unwrap(),
+            )
+            .unwrap();
+        let tp = threadteam::Pool::builder().threads(4).build().unwrap();
+        let pool = Pool::borrow(&tp);
+        let mut exec = Exec::new(&pool, 4).unwrap();
+        p_cand
+            .execute_into(
+                &mut exec,
+                alpha,
+                &av,
+                &bv,
+                &mut StridedViewMut::new(&mut d_4t, &dims_d, &strides_d, 0).unwrap(),
+            )
+            .unwrap();
+
+        assert_eq!(
+            d_1t, d_ref,
+            "NT slab 1T must be bitwise identical to packed ref"
+        );
+        assert_eq!(
+            d_4t, d_ref,
+            "NT slab 4T must be bitwise identical to packed ref"
+        );
     }
 }
