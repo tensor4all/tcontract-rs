@@ -219,8 +219,25 @@ impl FaerPlan {
     }
 
     /// The one decision [`FaerPlan::run`] resolves, on `budget` slots of `exec`.
-    fn decision<T: Scalar>(&self, exec: &Exec<'_>, budget: usize) -> BatchDecision {
+    pub(crate) fn decision<T: Scalar>(&self, exec: &Exec<'_>, budget: usize) -> BatchDecision {
         self.decision_with_lookup::<T>(exec, budget, || faer_time::host_row(T::STORAGE))
+    }
+
+    /// The geometry and fused strides `Plan::serial_one_item` reads to run
+    /// one item directly on compact column-major slices without building views.
+    pub(crate) fn one_item_spec(&self) -> OneItemSpec {
+        OneItemSpec {
+            items: self.h.extent,
+            m: self.m.extent,
+            n: self.n.extent,
+            k: self.k.extent,
+            ds: (self.m.d, self.n.d),
+            as_: (self.m.a, self.k.a),
+            bs: (self.k.b, self.n.b),
+            conj_a: self.conj_a,
+            conj_b: self.conj_b,
+            conj_d: self.conj_d,
+        }
     }
 
     /// [`FaerPlan::decision`] with the fitted-row lookup supplied by the caller;
@@ -500,6 +517,21 @@ impl FaerPlan {
             }
         };
     }
+}
+
+/// Fused extents, strides and conjugation flags of a faer plan, for
+/// [`crate::Plan::serial_one_item`].
+pub(crate) struct OneItemSpec {
+    pub(crate) items: usize,
+    pub(crate) m: usize,
+    pub(crate) n: usize,
+    pub(crate) k: usize,
+    pub(crate) ds: (isize, isize),
+    pub(crate) as_: (isize, isize),
+    pub(crate) bs: (isize, isize),
+    pub(crate) conj_a: bool,
+    pub(crate) conj_b: bool,
+    pub(crate) conj_d: bool,
 }
 
 /// Dispatches one faer GEMM performs, declared to the token's width rule: one parallel

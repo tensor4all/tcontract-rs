@@ -146,6 +146,7 @@ pub(crate) mod sealed {
                     }
                 }
 
+                #[inline]
                 unsafe fn matmul(
                     accumulate: bool,
                     (m, n, k): (usize, usize, usize),
