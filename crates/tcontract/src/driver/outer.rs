@@ -1486,7 +1486,7 @@ mod tests {
             assert_eq!(use_nt, expected_nt);
             let mut dst = vec![0.0f64; src.len()];
             // SAFETY: `src` and `dst` hold `src.len()` elements.
-            unsafe {
+            let used = unsafe {
                 let used = scale_contig_store(
                     src.as_ptr(),
                     dst.as_mut_ptr(),
@@ -1501,7 +1501,9 @@ mod tests {
                 if used {
                     core::arch::x86_64::_mm_sfence();
                 }
-            }
+                used
+            };
+            assert_eq!(used, expected_nt && simd_supported::<f64>());
             assert_eq!(dst, want);
         }
     }
