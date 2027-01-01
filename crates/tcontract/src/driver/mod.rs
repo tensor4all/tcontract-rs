@@ -1094,7 +1094,7 @@ where
             align,
         };
         note_call();
-        if let (Some(st), true) = (stats, team_spmd) {
+        if let (Some(st), true) = (stats, team_spmd || planner_grid) {
             st.note_team_setup();
         }
         // SAFETY: `execute`'s contract covers the accesses; the cells partition
@@ -1501,6 +1501,14 @@ unsafe fn run_team<T: Element>(
                     t.domain_index(i),
                     ordinals.get(i).copied(),
                     "the section's domain map is the token's"
+                );
+            }
+        } else if map.domains == 1 {
+            for i in 0..map.width {
+                assert_eq!(
+                    t.domain_index(i),
+                    Some(0),
+                    "a one-domain planner grid stays on one domain"
                 );
             }
         }

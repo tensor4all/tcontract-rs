@@ -349,6 +349,12 @@ fn one_domain_team_keeps_the_planner_grid_when_row_panels_are_fewer_than_the_tea
         WIDTH,
         "the 2 x 2 grid left a participant without packing work: {cells:?}"
     );
+    let packed_slices: HashSet<_> = packs.iter().map(|p| p.1).collect();
+    assert_eq!(
+        packed_slices.len(),
+        2,
+        "the 2 x 2 grid should pack two distinct column-group slices: {packs:?}"
+    );
     assert_eq!(
         arena.worker_slots(),
         0,

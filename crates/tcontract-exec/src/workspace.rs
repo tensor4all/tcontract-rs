@@ -312,10 +312,14 @@ impl WorkerSlot {
 /// A team's shared storage: one packed B panel, the scatter vectors and the
 /// barriers that publish the panel between its threads.
 ///
-/// On a persistent [`threadteam::Team`] the panel is not used: each L3 domain
-/// packs its own panel in the team's per-domain storage, and the set keeps only
-/// the scatter vectors, one barrier per domain and the participant-to-domain
-/// table ([`TeamLease::domain_of`]); see [`WorkspaceProvider::take_team_domains`].
+/// On a persistent [`threadteam::Team`] the panel is normally not used: each
+/// L3 domain packs its own panel in the team's per-domain storage, and a
+/// domain-shaped set keeps only the scatter vectors, one barrier per domain and
+/// the participant-to-domain table ([`TeamLease::domain_of`]); see
+/// [`WorkspaceProvider::take_team_domains`]. A grid-shaped set keeps one barrier
+/// per column group and no domain table; a planner grid spanning several
+/// domains packs its column-group slices in the set's shared panel, which
+/// [`Workspace::prepare_for`] warms.
 #[derive(Debug, Default)]
 struct TeamSet {
     /// The packed B panel.
@@ -572,11 +576,13 @@ pub trait WorkspaceProvider: sealed::Sealed + Sync {
     /// shared scatter vectors, one barrier per domain (as wide as the domain)
     /// and each participant's domain, exclusively, until the lease drops.
     ///
-    /// This is the lease of the persistent-[`threadteam::Team`] path, where
-    /// the packed `B` panel lives in the team's per-domain storage and the
-    /// worker buffers in its per-member storage: the lease's panel stays
-    /// unused, and `req.b_bytes` is not consulted. `places` and `domains` are
-    /// the region's map ([`threadteam::Exec::places`],
+    /// This is the domain-shaped lease of the persistent-[`threadteam::Team`]
+    /// path, where the packed `B` panel lives in the team's per-domain storage
+    /// and the worker buffers in its per-member storage: the lease's panel
+    /// stays unused, and `req.b_bytes` is not consulted. (A planner grid
+    /// spanning several domains takes a grid-shaped lease through
+    /// [`WorkspaceProvider::take_team`] instead, and uses its panel.) `places`
+    /// and `domains` are the region's map ([`threadteam::Exec::places`],
     /// [`threadteam::Exec::domains`]).
     fn take_team_domains(
         &self,
@@ -1284,12 +1290,21 @@ impl Workspace {
     /// different calling thread's slot.
     ///
     /// A token minted by a persistent [`threadteam::Team`]
-    /// ([`threadteam::Exec::carries_team`]) warms nothing: the drivers keep
-    /// that route's worker buffers in the team's own workspace and never check
-    /// out a provider worker slot (tcontract-rs#239).
+    /// ([`threadteam::Exec::carries_team`]) warms no provider worker slot: the
+    /// drivers keep that route's worker buffers in the team's own workspace
+    /// (tcontract-rs#239). A team token spanning more than one L3 domain warms
+    /// one shared team set's panel and scatter capacity, because a planner grid
+    /// spanning domains packs its column-group slices in that set's panel; a
+    /// one-domain team token warms nothing.
     pub fn prepare_for(&mut self, exec: &mut crate::Exec<'_>) {
+        if exec.token_ref().carries_team() {
+            if exec.token_ref().domains().len() > 1 {
+                self.warm_shared_team();
+            }
+            return;
+        }
         let slots = exec.budget();
-        if slots <= self.slots || exec.token_ref().carries_team() {
+        if slots <= self.slots {
             return;
         }
         let (arena, req) = (&self.arena, &self.req);
