@@ -909,6 +909,8 @@ pub(super) unsafe fn compute_block<T>(
             // destination elements starting at `dst`.
             let dst = dh.offset((dm_rows[0] + ep.dn_cols(j0, j0 + 1)[0]) as isize);
             did_nt |= stream_copy_nt::<T>(slab.as_ptr() as *const T, dst, live * nrem);
+            #[cfg(test)]
+            nt_slab_trace::slab(dst as usize, live * nrem * size_of::<T>());
         }
         jr += nr;
     }
@@ -1093,138 +1095,37 @@ pub(super) unsafe fn run_block<T>(
     }
 }
 
+/// Test-only record of the slabs [`compute_block`] staged and copied out: where in `D`
+/// each one went. A test asserts from it that the slab branch ran, which equal results
+/// alone cannot show.
 #[cfg(test)]
-mod nt_slab_tests {
-    use super::*;
-    use crate::api::{CSpec, DType, Labels, LayoutSpec, Op, OperandSpec, Problem};
-    use crate::{Plan, PlanConfig};
-    use strided_view::{StridedView, StridedViewMut};
-    use tcontract_exec::{Exec, Pool};
+mod nt_slab_trace {
+    use std::sync::Mutex;
 
-    #[test]
-    fn stream_copy_nt_matches_exact_across_alignments() {
-        let src_c: Vec<Complex<f64>> = (0..328)
-            .map(|i| Complex::new(i as f64 * 0.25 - 10.0, -(i as f64) * 0.125 + 5.0))
-            .collect();
-        for off in 0..4usize {
-            let mut dst = vec![Complex::new(-1.0, -1.0); 328];
-            let len = 324;
-            unsafe {
-                let did = stream_copy_nt(src_c.as_ptr().add(off), dst.as_mut_ptr().add(off), len);
-                #[cfg(target_arch = "x86_64")]
-                if did {
-                    core::arch::x86_64::_mm_sfence();
-                }
-                let _ = did;
-            }
-            assert_eq!(&dst[off..off + len], &src_c[off..off + len]);
-        }
-        let src_f: Vec<f64> = (0..332).map(|i| i as f64 * 0.5 - 20.0).collect();
-        for off in 0..8usize {
-            let mut dst = vec![-1.0f64; 332];
-            let len = 324;
-            unsafe {
-                let did = stream_copy_nt(src_f.as_ptr().add(off), dst.as_mut_ptr().add(off), len);
-                #[cfg(target_arch = "x86_64")]
-                if did {
-                    core::arch::x86_64::_mm_sfence();
-                }
-                let _ = did;
-            }
-            assert_eq!(&dst[off..off + len], &src_f[off..off + len]);
+    /// `(first byte of the slab's destination, bytes)`.
+    pub(super) type Slab = (usize, usize);
+
+    static ON: Mutex<Option<Vec<Slab>>> = Mutex::new(None);
+
+    pub(super) fn slab(dst: usize, bytes: usize) {
+        if let Some(rec) = ON.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            rec.push((dst, bytes));
         }
     }
 
-    #[test]
-    fn nt_slab_large_shallow_k_c64_bitwise_matches_packed_1t_and_4t() {
-        // Mirrors `t2.occupied`: after orientation swap, M' = 54, N' = 40002 (divisible by NR=6),
-        // K = 4 -> output = 54 * 40002 * 16 B = 34.56 MiB >= 32 MiB, exercising the live NT slab path!
-        let (m, n, k) = (54usize, 40002usize, 4usize);
-        let dims_a = [m, k];
-        let strides_a = [1isize, m as isize];
-        let dims_b = [k, n];
-        let strides_b = [1isize, k as isize];
-        let dims_d = [m, n];
-        let strides_d = [1isize, m as isize];
-
-        let a: Vec<Complex<f64>> = (0..m * k)
-            .map(|i| {
-                Complex::new(
-                    ((i * 7 + 1) % 19) as f64 * 0.1 - 0.9,
-                    ((i * 5 + 3) % 17) as f64 * 0.1 - 0.8,
-                )
-            })
-            .collect();
-        let b: Vec<Complex<f64>> = (0..k * n)
-            .map(|i| {
-                Complex::new(
-                    ((i * 11 + 2) % 23) as f64 * 0.1 - 1.0,
-                    ((i * 3 + 7) % 13) as f64 * 0.1 - 0.6,
-                )
-            })
-            .collect();
-
-        let prob = Problem::from_labels(
-            DType::C64,
-            OperandSpec::new(LayoutSpec::new(&dims_a, &strides_a, 0).unwrap())
-                .with_op(Op::Conjugate),
-            OperandSpec::new(LayoutSpec::new(&dims_b, &strides_b, 0).unwrap())
-                .with_op(Op::Identity),
-            CSpec::Absent,
-            OperandSpec::new(LayoutSpec::new(&dims_d, &strides_d, 0).unwrap())
-                .with_op(Op::Conjugate),
-            &Labels::new(&[0, 2], &[2, 1], &[0, 1]),
-        )
-        .unwrap();
-
-        let p_ref = Plan::<Complex<f64>>::new(&prob, &PlanConfig::packed()).unwrap();
-        let p_cand = Plan::<Complex<f64>>::new(&prob, &PlanConfig::default()).unwrap();
-        let av = StridedView::new(&a, &dims_a, &strides_a, 0).unwrap();
-        let bv = StridedView::new(&b, &dims_b, &strides_b, 0).unwrap();
-        let alpha = Complex::new(-1.1, 0.35);
-
-        let mut d_ref = vec![Complex::new(0.0, 0.0); m * n];
-        let mut d_1t = vec![Complex::new(0.0, 0.0); m * n];
-        let mut d_4t = vec![Complex::new(0.0, 0.0); m * n];
-
-        p_ref
-            .execute_into(
-                &mut Exec::serial(),
-                alpha,
-                &av,
-                &bv,
-                &mut StridedViewMut::new(&mut d_ref, &dims_d, &strides_d, 0).unwrap(),
-            )
-            .unwrap();
-        p_cand
-            .execute_into(
-                &mut Exec::serial(),
-                alpha,
-                &av,
-                &bv,
-                &mut StridedViewMut::new(&mut d_1t, &dims_d, &strides_d, 0).unwrap(),
-            )
-            .unwrap();
-        let tp = threadteam::Pool::builder().threads(4).build().unwrap();
-        let pool = Pool::borrow(&tp);
-        let mut exec = Exec::new(&pool, 4).unwrap();
-        p_cand
-            .execute_into(
-                &mut exec,
-                alpha,
-                &av,
-                &bv,
-                &mut StridedViewMut::new(&mut d_4t, &dims_d, &strides_d, 0).unwrap(),
-            )
-            .unwrap();
-
-        assert_eq!(
-            d_1t, d_ref,
-            "NT slab 1T must be bitwise identical to packed ref"
-        );
-        assert_eq!(
-            d_4t, d_ref,
-            "NT slab 4T must be bitwise identical to packed ref"
-        );
+    /// Run `f` with recording on and return what was recorded, on any thread: a caller
+    /// keeps the slabs of its own output. Serialised: one recording at a time.
+    pub(super) fn record(f: impl FnOnce()) -> Vec<Slab> {
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        *ON.lock().unwrap_or_else(|e| e.into_inner()) = Some(Vec::new());
+        f();
+        ON.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .unwrap_or_default()
     }
 }
+
+#[cfg(test)]
+mod nt_slab_tests;
