@@ -1,9 +1,14 @@
 # Project guidance
 
-Before acting, read the shared tensor4all agent rules, starting from
-`https://github.com/tensor4all/tensor4all-agent-rules/blob/main/rules/index.md`
-(fallback: `../tensor4all-agent-rules/rules/index.md`); load only the files
-relevant to the task and do not vendor them here. Then read
+Before acting, read the shared tensor4all agent rules, starting from:
+
+```bash
+gh api repos/tensor4all/tensor4all-agent-rules/contents/rules/index.md -H 'Accept: application/vnd.github.raw'
+```
+
+If the command fails, stop and say so. Use the sibling checkout
+`../tensor4all-agent-rules/rules/index.md` only for work without network access.
+Load only the files relevant to the task and do not vendor them here. Then read
 `REPOSITORY_RULES.md`. Read `PERFORMANCE_TIPS.md` in full before implementing
 or reviewing kernels, planning, caches, execution/threading code or
 benchmarks, and before creating a PR that touches them. Work inside
