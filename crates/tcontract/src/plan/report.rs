@@ -51,10 +51,10 @@ pub enum Reason {
     Forced,
     /// Rule 2: an all-batch problem.
     AllBatch,
-    /// Rule 3: a copy-free fusion to one strided batched GEMM within the
-    /// dtype's [`FaerLimit`](super::FaerLimit).
+    /// Rule 3: a copy-free fusion to one strided batched GEMM, within any
+    /// caller-set [`FaerLimit`](super::FaerLimit) (the default bounds no dtype).
     Fused,
-    /// A copy-free fusion whose GEMM volume exceeds the dtype's
+    /// A copy-free fusion whose GEMM volume exceeds a caller-set
     /// [`FaerLimit`](super::FaerLimit), so the packed driver runs.
     AboveFaerLimit {
         /// The fused `m * n * k` per batch item.

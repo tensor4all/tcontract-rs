@@ -21,8 +21,10 @@
 //! 2. An all-batch problem runs the **elementwise** pass, which implements the
 //!    full `op_C` / `op_D` / separate-`C` semantics.
 //! 3. A problem that fuses to one strided batched GEMM without copying any
-//!    operand, with full semantics, runs on **faer**, unless its GEMM volume
-//!    `m * n * k` per batch item exceeds the dtype's [`FaerLimit`] (#63).
+//!    operand, with full semantics, runs on **faer**. A caller-set
+//!    [`FaerLimit`] can bound the GEMM volume `m * n * k` per batch item, above
+//!    which the packed driver runs instead (#63, #304); the default bounds no
+//!    dtype.
 //! 4. Everything else runs on the packed driver.
 //!
 //! A rank-k update (BLAS `herk`/`syrk`, #175) is not a general product and
