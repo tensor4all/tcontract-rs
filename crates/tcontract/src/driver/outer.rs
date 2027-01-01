@@ -11,6 +11,11 @@
 //! x86-64 with AVX-512F, emits 64-byte-aligned non-temporal streaming stores
 //! (`_mm512_stream_pd`) followed by `_mm_sfence()` per worker to eliminate RFO
 //! memory traffic while handling unaligned prefixes/tails with regular stores.
+//!
+//! Every element is `(src * other) * alpha`, the packed driver's order: `alpha`
+//! is never folded into `other`, which could overflow or underflow although the
+//! result is representable. Vector bodies and scalar prefixes/tails do the same
+//! unfused multiplications and additions.
 
 #[cfg(target_arch = "x86_64")]
 use core::any::TypeId;
@@ -427,7 +432,6 @@ unsafe fn run_outer_k1_worker<T: Element>(
                 } else {
                     other_raw
                 };
-                let scalar = other.mul(alpha);
                 let src_ptr = if inner_is_m {
                     ah.offset(oa as isize)
                 } else {
@@ -437,7 +441,7 @@ unsafe fn run_outer_k1_worker<T: Element>(
 
                 if fast_contig {
                     let used = scale_contig_store::<T>(
-                        src_ptr, dst_ptr, inner_len, scalar, conj_src, conj_d, use_nt,
+                        src_ptr, dst_ptr, inner_len, other, alpha, conj_src, conj_d, use_nt,
                     );
                     *did_nt |= used;
                 } else {
@@ -448,7 +452,7 @@ unsafe fn run_outer_k1_worker<T: Element>(
                         if conj_src {
                             sv = sv.conj();
                         }
-                        let mut val = sv.mul(scalar);
+                        let mut val = sv.mul(other).mul(alpha);
                         if !beta_zero {
                             let mut cv = *c_ptr.offset(ji * (inner.sc as isize));
                             if conj_c {
@@ -497,14 +501,15 @@ unsafe fn run_outer_k1_worker<T: Element>(
     let _ = did_nt;
 }
 
-/// Write `dst[j] = op_d(op_src(src[j]) * scalar)` for contiguous `src`/`dst`.
-/// Returns `true` if any non-temporal store was issued.
+/// Write `dst[j] = op_d((op_src(src[j]) * other) * alpha)` for contiguous
+/// `src`/`dst`. Returns `true` if any non-temporal store was issued.
 #[inline(always)]
 unsafe fn scale_contig_store<T: Element>(
     src: *const T,
     dst: *mut T,
     len: usize,
-    scalar: T,
+    other: T,
+    alpha: T,
     conj_src: bool,
     conj_d: bool,
     use_nt: bool,
@@ -513,12 +518,12 @@ unsafe fn scale_contig_store<T: Element>(
     let _ = use_nt;
     #[cfg(target_arch = "x86_64")]
     if TypeId::of::<T>() == TypeId::of::<Complex<f64>>() && have_avx512f() {
-        let s_c = *(&scalar as *const T as *const Complex<f64>);
         return scale_contig_c64_avx512(
             src as *const Complex<f64>,
             dst as *mut Complex<f64>,
             len,
-            s_c,
+            *(&other as *const T as *const Complex<f64>),
+            *(&alpha as *const T as *const Complex<f64>),
             conj_src,
             conj_d,
             use_nt,
@@ -526,22 +531,28 @@ unsafe fn scale_contig_store<T: Element>(
     }
     #[cfg(target_arch = "x86_64")]
     if TypeId::of::<T>() == TypeId::of::<f64>() && have_avx512f() {
-        let s_f = *(&scalar as *const T as *const f64);
-        return scale_contig_f64_avx512(src as *const f64, dst as *mut f64, len, s_f, use_nt);
+        return scale_contig_f64_avx512(
+            src as *const f64,
+            dst as *mut f64,
+            len,
+            *(&other as *const T as *const f64),
+            *(&alpha as *const T as *const f64),
+            use_nt,
+        );
     }
 
-    let (eff_conj_src, eff_scalar) = if conj_d {
-        (!conj_src, scalar.conj())
+    let (eff_conj_src, other, alpha) = if conj_d {
+        (!conj_src, other.conj(), alpha.conj())
     } else {
-        (conj_src, scalar)
+        (conj_src, other, alpha)
     };
     if eff_conj_src {
         for j in 0..len {
-            *dst.add(j) = (*src.add(j)).conj().mul(eff_scalar);
+            *dst.add(j) = (*src.add(j)).conj().mul(other).mul(alpha);
         }
     } else {
         for j in 0..len {
-            *dst.add(j) = (*src.add(j)).mul(eff_scalar);
+            *dst.add(j) = (*src.add(j)).mul(other).mul(alpha);
         }
     }
     false
@@ -553,77 +564,73 @@ unsafe fn scale_contig_c64_avx512(
     src: *const Complex<f64>,
     dst: *mut Complex<f64>,
     len: usize,
-    scalar: Complex<f64>,
+    other: Complex<f64>,
+    alpha: Complex<f64>,
     conj_src: bool,
     conj_d: bool,
     use_nt: bool,
 ) -> bool {
     use core::arch::x86_64::*;
 
-    // Fold conj_d: conj(op_src(x) * s) == op_src'(x) * conj(s).
-    let (eff_conj, s) = if conj_d {
-        (!conj_src, scalar.conj())
+    // Fold conj_d: conj((op_src(x) * o) * a) == (op_src'(x) * conj(o)) * conj(a).
+    let (eff_conj, o, a) = if conj_d {
+        (!conj_src, other.conj(), alpha.conj())
     } else {
-        (conj_src, scalar)
+        (conj_src, other, alpha)
     };
-    let (v_sr, v_si) = if eff_conj {
+    // `x * s` is `x * v_r + swap(x) * v_i`, without FMA so that it is the same
+    // arithmetic as the scalar `Complex` product of the prefix and tail.
+    let (v_or, v_oi) = if eff_conj {
         (
-            _mm512_set_pd(-s.re, s.re, -s.re, s.re, -s.re, s.re, -s.re, s.re),
-            _mm512_set1_pd(s.im),
+            _mm512_set_pd(-o.re, o.re, -o.re, o.re, -o.re, o.re, -o.re, o.re),
+            _mm512_set1_pd(o.im),
         )
     } else {
         (
-            _mm512_set1_pd(s.re),
-            _mm512_set_pd(s.im, -s.im, s.im, -s.im, s.im, -s.im, s.im, -s.im),
+            _mm512_set1_pd(o.re),
+            _mm512_set_pd(o.im, -o.im, o.im, -o.im, o.im, -o.im, o.im, -o.im),
         )
     };
+    let v_ar = _mm512_set1_pd(a.re);
+    let v_ai = _mm512_set_pd(a.im, -a.im, a.im, -a.im, a.im, -a.im, a.im, -a.im);
+    let cmul = |x: __m512d, v_r: __m512d, v_i: __m512d| {
+        let xs = _mm512_permute_pd::<0b01010101>(x);
+        _mm512_add_pd(_mm512_mul_pd(x, v_r), _mm512_mul_pd(xs, v_i))
+    };
+    let vector = |x: __m512d| cmul(cmul(x, v_or, v_oi), v_ar, v_ai);
+    let scalar = |x: Complex<f64>| (if eff_conj { x.conj() } else { x }) * o * a;
 
     let ps = src as *const f64;
     let pd = dst as *mut f64;
     let mut j = 0usize;
+    let mut issued_nt = false;
 
     // Non-temporal stores require 64-byte alignment; Complex<f64> is 16 bytes,
     // so if `dst` is 16-byte aligned at least one of the first 4 elements is
     // 64-byte aligned.
     if use_nt && ((dst as usize) & 15 == 0) && len >= 8 {
         while j < len && ((dst.add(j) as usize) & 63 != 0) {
-            let x = *src.add(j);
-            *dst.add(j) = if eff_conj { x.conj() * s } else { x * s };
+            *dst.add(j) = scalar(*src.add(j));
             j += 1;
         }
-        let mut issued_nt = false;
         while j + 4 <= len {
             let off = 2 * j;
-            let x = _mm512_loadu_pd(ps.add(off));
-            let xs = _mm512_permute_pd::<0b01010101>(x);
-            let res = _mm512_fmadd_pd(xs, v_si, _mm512_mul_pd(x, v_sr));
             // INVARIANT: `(pd + off)` is 64-byte aligned by the prefix loop above.
-            _mm512_stream_pd(pd.add(off), res);
+            _mm512_stream_pd(pd.add(off), vector(_mm512_loadu_pd(ps.add(off))));
             issued_nt = true;
             j += 4;
         }
-        while j < len {
-            let x = *src.add(j);
-            *dst.add(j) = if eff_conj { x.conj() * s } else { x * s };
-            j += 1;
-        }
-        return issued_nt;
     }
-
     while j + 4 <= len {
         let off = 2 * j;
-        let x = _mm512_loadu_pd(ps.add(off));
-        let xs = _mm512_permute_pd::<0b01010101>(x);
-        let res = _mm512_fmadd_pd(xs, v_si, _mm512_mul_pd(x, v_sr));
-        _mm512_storeu_pd(pd.add(off), res);
+        _mm512_storeu_pd(pd.add(off), vector(_mm512_loadu_pd(ps.add(off))));
         j += 4;
     }
     while j < len {
-        let x = *src.add(j);
-        *dst.add(j) = if eff_conj { x.conj() * s } else { x * s };
+        *dst.add(j) = scalar(*src.add(j));
         j += 1;
     }
-    false
+    issued_nt
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -632,41 +639,37 @@ unsafe fn scale_contig_f64_avx512(
     src: *const f64,
     dst: *mut f64,
     len: usize,
-    s: f64,
+    other: f64,
+    alpha: f64,
     use_nt: bool,
 ) -> bool {
     use core::arch::x86_64::*;
 
-    let vs = _mm512_set1_pd(s);
+    let (vo, va) = (_mm512_set1_pd(other), _mm512_set1_pd(alpha));
+    let vector = |x: __m512d| _mm512_mul_pd(_mm512_mul_pd(x, vo), va);
     let mut j = 0usize;
+    let mut issued_nt = false;
     if use_nt && ((dst as usize) & 7 == 0) && len >= 16 {
         while j < len && ((dst.add(j) as usize) & 63 != 0) {
-            *dst.add(j) = *src.add(j) * s;
+            *dst.add(j) = *src.add(j) * other * alpha;
             j += 1;
         }
-        let mut issued_nt = false;
         while j + 8 <= len {
-            let res = _mm512_mul_pd(_mm512_loadu_pd(src.add(j)), vs);
-            _mm512_stream_pd(dst.add(j), res);
+            // INVARIANT: `dst + j` is 64-byte aligned by the prefix loop above.
+            _mm512_stream_pd(dst.add(j), vector(_mm512_loadu_pd(src.add(j))));
             issued_nt = true;
             j += 8;
         }
-        while j < len {
-            *dst.add(j) = *src.add(j) * s;
-            j += 1;
-        }
-        return issued_nt;
     }
     while j + 8 <= len {
-        let res = _mm512_mul_pd(_mm512_loadu_pd(src.add(j)), vs);
-        _mm512_storeu_pd(dst.add(j), res);
+        _mm512_storeu_pd(dst.add(j), vector(_mm512_loadu_pd(src.add(j))));
         j += 8;
     }
     while j < len {
-        *dst.add(j) = *src.add(j) * s;
+        *dst.add(j) = *src.add(j) * other * alpha;
         j += 1;
     }
-    false
+    issued_nt
 }
 
 #[cfg(test)]
@@ -1001,6 +1004,79 @@ mod tests {
         }
     }
 
+    /// Runs the constant-filled `m x n` outer product at 1T and 4T and asserts
+    /// every output element equals `want` exactly.
+    fn check_constant_fill<T>(n: usize, dtype: DType, a: T, b: T, alpha: T, want: T)
+    where
+        T: crate::api::Scalar + PartialEq + core::fmt::Debug,
+    {
+        let m = 256usize;
+        let strides_d = [1isize, m as isize];
+        let prob = Problem::from_labels(
+            dtype,
+            OperandSpec::new(LayoutSpec::new(&[m], &[1], 0).unwrap()),
+            OperandSpec::new(LayoutSpec::new(&[n], &[1], 0).unwrap()),
+            CSpec::Absent,
+            OperandSpec::new(LayoutSpec::new(&[m, n], &strides_d, 0).unwrap()),
+            &Labels::new(&[0], &[1], &[0, 1]),
+        )
+        .unwrap();
+        let mut cfg = PlanConfig::default();
+        cfg.faer_limit.f64 = Some(1);
+        cfg.faer_limit.c64 = Some(1);
+        let plan = Plan::<T>::new(&prob, &cfg).unwrap();
+        assert_eq!(plan.report().algorithm, crate::Algorithm::Packed);
+        if simd_supported::<T>() {
+            let pp = PackedPlan::from_problem(&prob, &cfg).unwrap();
+            assert!(
+                route::<T>(&pp, &Exec::serial(), 1).is_some(),
+                "fixture must take the outer_k1 fast path"
+            );
+        }
+
+        let (av, bv) = (vec![a; m], vec![b; n]);
+        let av = StridedView::new(&av, &[m], &[1], 0).unwrap();
+        let bv = StridedView::new(&bv, &[n], &[1], 0).unwrap();
+        let tp = threadteam::Pool::builder().threads(4).build().unwrap();
+        let pool = Pool::borrow(&tp);
+        for mut exec in [Exec::serial(), Exec::new(&pool, 4).unwrap()] {
+            let mut d = vec![T::zero(); m * n];
+            let mut dv = StridedViewMut::new(&mut d, &[m, n], &strides_d, 0).unwrap();
+            plan.execute_into(&mut exec, alpha, &av, &bv, &mut dv)
+                .unwrap();
+            let bad = d.iter().position(|x| *x != want);
+            assert_eq!(bad.map(|i| (i, d[i])), None, "expected {want:?} everywhere");
+        }
+    }
+
+    /// `other * alpha` overflows (or underflows) here, `src * other` does not.
+    #[test]
+    fn outer_k1_applies_alpha_after_the_product() {
+        let tiny = f64::MIN_POSITIVE; // 2^-1022
+        let huge = 2.0f64.powi(1023);
+        let small = 2.0f64.powi(-60);
+        check_constant_fill(512, DType::F64, tiny, huge, 2.0, 4.0);
+        check_constant_fill(512, DType::F64, huge, tiny, small, 2.0 * small);
+
+        let c = Complex::new;
+        check_constant_fill(
+            256,
+            DType::C64,
+            c(0.0, tiny),
+            c(huge, 0.0),
+            c(0.0, 2.0),
+            c(-4.0, 0.0),
+        );
+        check_constant_fill(
+            256,
+            DType::C64,
+            c(0.0, huge),
+            c(tiny, 0.0),
+            c(0.0, small),
+            c(-2.0 * small, 0.0),
+        );
+    }
+
     #[test]
     fn outer_k1_isa_scalar_pin_matches_explicit_packed_scalar_bitwise() {
         let (m, n) = (256usize, 512usize);
@@ -1159,47 +1235,63 @@ mod tests {
         }
     }
 
-    #[test]
-    fn scale_contig_nt_unaligned_prefix_and_tail_exact() {
-        let len = 37usize;
-        let src: Vec<Complex<f64>> = (0..len)
-            .map(|i| Complex::new((i as f64) * 0.13 - 2.0, (i as f64) * -0.07 + 1.0))
-            .collect();
-        let scalar = Complex::new(0.8, -1.3);
-        for &offset in &[0usize, 1, 2, 3] {
-            for &conj_src in &[false, true] {
-                for &conj_d in &[false, true] {
-                    let mut dst = vec![Complex::new(-99.0, 99.0); len + offset];
-                    let slice_len = len - offset;
-                    unsafe {
-                        let used = scale_contig_store(
-                            src.as_ptr().add(offset),
-                            dst.as_mut_ptr().add(offset),
-                            slice_len,
-                            scalar,
-                            conj_src,
-                            conj_d,
-                            true,
-                        );
-                        #[cfg(target_arch = "x86_64")]
-                        if used {
-                            core::arch::x86_64::_mm_sfence();
+    /// Prefix, vector body and tail all equal the scalar `(src * other) * alpha`
+    /// bitwise, for regular and non-temporal stores at every output alignment.
+    fn check_scale_contig<T>(src: &[T], other: T, alpha: T, conjs: &[bool])
+    where
+        T: Element + PartialEq + core::fmt::Debug,
+    {
+        for offset in 0..8usize {
+            for &conj_src in conjs {
+                for &conj_d in conjs {
+                    for use_nt in [false, true] {
+                        let src = &src[offset..];
+                        let mut dst = vec![T::zero(); src.len() + offset];
+                        // SAFETY: `dst[offset..]` and `src` both hold `src.len()` elements.
+                        unsafe {
+                            let _used = scale_contig_store(
+                                src.as_ptr(),
+                                dst.as_mut_ptr().add(offset),
+                                src.len(),
+                                other,
+                                alpha,
+                                conj_src,
+                                conj_d,
+                                use_nt,
+                            );
+                            #[cfg(target_arch = "x86_64")]
+                            if _used {
+                                core::arch::x86_64::_mm_sfence();
+                            }
                         }
-                        let _ = used;
-                    }
-                    for j in 0..slice_len {
-                        let mut x = src[offset + j];
-                        if conj_src {
-                            x = x.conj();
+                        for (x, got) in src.iter().zip(&dst[offset..]) {
+                            let x = if conj_src { x.conj() } else { *x };
+                            let val = x.mul(other).mul(alpha);
+                            let want = if conj_d { val.conj() } else { val };
+                            assert_eq!(*got, want, "offset {offset}, nt {use_nt}");
                         }
-                        let mut exp = x * scalar;
-                        if conj_d {
-                            exp = exp.conj();
-                        }
-                        assert!((dst[offset + j] - exp).norm() < 1e-12);
                     }
                 }
             }
         }
+    }
+
+    #[test]
+    fn scale_contig_prefix_body_and_tail_exact() {
+        let c = Complex::new;
+        let re: Vec<f64> = (0..45).map(|i| (i as f64) * 0.13 - 2.0).collect();
+        let src: Vec<Complex<f64>> = re.iter().map(|&x| c(x, 1.0 - 0.7 * x)).collect();
+        check_scale_contig(&re, 0.8, -1.3, &[false]);
+        check_scale_contig(&src, c(0.8, -1.3), c(-0.7, 0.45), &[false, true]);
+
+        // `other * alpha` is not representable, the results are.
+        let (tiny, huge) = (f64::MIN_POSITIVE, 2.0f64.powi(1023));
+        check_scale_contig(&[tiny; 45], huge, 2.0, &[false]);
+        check_scale_contig(
+            &[c(0.0, tiny); 45],
+            c(huge, 0.0),
+            c(0.0, 2.0),
+            &[false, true],
+        );
     }
 }
