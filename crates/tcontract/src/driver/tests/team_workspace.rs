@@ -320,6 +320,116 @@ fn one_domain_team_is_bitwise_the_pool_route() {
 }
 
 #[test]
+fn one_domain_team_keeps_the_planner_grid_when_row_panels_are_fewer_than_the_team() {
+    let _serial = serial();
+    let Some(team) = team(&[&[0, 1, 2, 3]]) else {
+        eprintln!("skipped: CPUs 0..4 are not available to pin a one-domain team");
+        return;
+    };
+    let arena = ArenaProvider::new();
+    // 8 rows are two 4-row MR panels at width 4: the planner chooses a 2 x 2
+    // grid so every participant gets work, while a domain-based 4 x 1 row
+    // split leaves half the row strips empty.
+    let c = case("ref.f64.real.4x4", 8, 256, 256);
+    let (cells, packs) = team_trace::record(|| {
+        let got = on_team::<f64>(c, &team, &arena);
+        let want = on_pool::<f64>(c);
+        assert_eq!(
+            bits(&got),
+            bits(&want),
+            "the planner grid changed the result"
+        );
+    });
+    assert_eq!(cells.len(), WIDTH, "one cell per participant: {cells:?}");
+    let threads: HashSet<_> = cells.iter().map(|c| c.0).collect();
+    assert_eq!(threads.len(), WIDTH, "four distinct team threads");
+    let pack_threads: HashSet<_> = packs.iter().map(|p| p.0).collect();
+    assert_eq!(
+        pack_threads.len(),
+        WIDTH,
+        "the 2 x 2 grid left a participant without packing work: {cells:?}"
+    );
+    let packed_slices: HashSet<_> = packs.iter().map(|p| p.1).collect();
+    assert_eq!(
+        packed_slices.len(),
+        2,
+        "the 2 x 2 grid should pack two distinct column-group slices: {packs:?}"
+    );
+    assert_eq!(
+        arena.worker_slots(),
+        0,
+        "the underfilled grid left the team route"
+    );
+    assert!(
+        team.workspace_stats().entries > 0,
+        "the team's workspace was unused"
+    );
+}
+
+#[test]
+fn multi_domain_underfilled_team_uses_the_planner_grid() {
+    let _serial = serial();
+    let Some(team) = team(&[&[0, 1, 2], &[3]]) else {
+        eprintln!("skipped: CPUs 0..4 are not available to pin a multi-domain team");
+        return;
+    };
+    let arena = ArenaProvider::new();
+    let c = case("ref.f64.real.4x4", 8, 256, 256);
+    let (cells, _) = team_trace::record(|| {
+        let got = on_team::<f64>(c, &team, &arena);
+        let want = on_pool::<f64>(c);
+        assert_eq!(
+            bits(&got),
+            bits(&want),
+            "the multi-domain grid changed the result"
+        );
+    });
+    assert_eq!(cells.len(), WIDTH, "one cell per participant: {cells:?}");
+    assert_eq!(
+        arena.worker_slots(),
+        0,
+        "the underfilled multi-domain grid left the team route"
+    );
+    assert!(
+        arena.retained_panel_bytes() > 0,
+        "the multi-domain planner grid did not use the lease panel"
+    );
+}
+
+#[test]
+fn multi_domain_underfilled_dynamic_team_runs_the_dynamic_jobs() {
+    let _serial = serial();
+    let Some(team) = team(&[&[0, 1, 2], &[3]]) else {
+        eprintln!("skipped: CPUs 0..4 are not available to pin a multi-domain team");
+        return;
+    };
+    let arena = ArenaProvider::new();
+    let c = Case {
+        dynamic: true,
+        ..case("ref.f64.real.4x4", 8, 256, 256)
+    };
+    let (cells, _) = team_trace::record(|| {
+        let got = on_team::<f64>(c, &team, &arena);
+        let want = on_pool::<f64>(c);
+        assert_eq!(
+            bits(&got),
+            bits(&want),
+            "the multi-domain dynamic team changed the result"
+        );
+    });
+    assert_eq!(cells.len(), WIDTH, "one cell per participant: {cells:?}");
+    assert_eq!(
+        arena.worker_slots(),
+        0,
+        "the underfilled dynamic team left the team route"
+    );
+    assert!(
+        arena.retained_panel_bytes() > 0,
+        "the multi-domain dynamic team did not use the lease panel"
+    );
+}
+
+#[test]
 fn two_domain_team_is_bitwise_the_pool_route() {
     let _serial = serial();
     let Some(team) = team(&[&[0, 1], &[2, 3]]) else {
