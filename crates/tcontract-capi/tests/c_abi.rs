@@ -210,8 +210,9 @@ fn consumer_of_the_pinned_standard_headers_only() {
     run_c_consumer("standard_consumer.c");
 }
 
-/// The packed route of the production library: a c64 contraction above the faer
-/// bound needs the built-in kernel families, which the library links itself.
+/// The packed route of the production library: a c64 contraction that cannot
+/// fuse to faer needs the built-in kernel families, which the library links
+/// itself.
 #[test]
 fn packed_route_consumer_runs_on_the_production_library() {
     run_c_consumer("packed_consumer.c");

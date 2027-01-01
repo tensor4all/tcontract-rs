@@ -122,8 +122,8 @@ fn check<T: Scalar + Element>(
         &Labels::new(&shape.la, &shape.lb, &shape.ld).with_c(&shape.ld),
     )
     .unwrap();
-    // The separate-C routing under test, without rule 3's volume bound (#63),
-    // which would send the large c64 shapes to packed at every beta.
+    // The separate-C routing under test, with the explicit unbounded limit
+    // (also the default since #304) so no caller-set volume bound interferes.
     let config = PlanConfig {
         faer_limit: FaerLimit::NONE,
         ..PlanConfig::default()
