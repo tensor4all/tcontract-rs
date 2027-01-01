@@ -46,7 +46,14 @@ explicit packed / custom partition / rank-k) behavior changes.
   `compute_block` via `stream_copy_nt`) for large `beta == 0`, shallow-`K`,
   unit-stride-`M` tiles (`k <= 16`, `m <= 256`, `nr <= 32`, `m * nr <= 1024`,
   `(m * nr * size_of::<T>()) % 64 == 0`, output `>= 32 MiB`), with scalar
-  fallback and bitwise parity against packed output.
+  fallback. Parity is bitwise between slab on and slab off for one resolved
+  kernel, blocking and grid; the tests assert on AVX-512F hosts that the slab ran,
+  and elsewhere that it did not. Against another engine (the default plan sends
+  this fusable shape to faer) agreement is to rounding only. A Direct kernel
+  loses its in-place write under the slab, which moves the `alpha` scaling from
+  the kernel to the emitter: that is bitwise equal for the registered reference
+  Direct kernels, and not promised for one that folds `alpha` into its
+  multiply-adds.
 - `crates/tcontract/src/driver/mod.rs`, `driver/fused.rs`, `plan/analysis.rs`,
   `plan/execution.rs`: explicit-packed / ISA-pin bypass (`explicit_packed`),
   `has_c` plan-time flag for `k == 1` outer products, and shared

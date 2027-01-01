@@ -58,7 +58,7 @@
 //! | Rule | Source | Encoding here |
 //! |---|---|---|
 //! | packed balanced lanes | `crates/tcontract/src/driver/batch.rs:38`, `plan/mod.rs:641`, `driver/route.rs:49` | `Auto` + `balanced_lanes` + the default [`WorkModel`] (its item cost is `ns_per_flop()`) |
-//! | faer item-width-1 | `crates/tcontract/src/strategy/faer.rs` | `Auto` + `item_parallel` + faer's [`ItemTime`] (`strategy/faer_time.rs`); a decision with `item_threads > 1` is the inner route, `lanes > 1` with item threads one is the outer route |
+//! | faer batched GEMM | `crates/tcontract/src/strategy/faer.rs` | `Auto` + `item_parallel` + `outer_only_when_item_serial` + faer's [`ItemTime`] (`strategy/faer_time.rs`); a decision with `item_threads > 1` is the inner (team) route, `lanes > 1` with item threads one is the outer (lanes) route. When both routes are possible it takes the smaller predicted time: lanes pay `ceil(items / lanes)` item times plus one dispatch, the team pays `items` times one item at its width plus a dispatch per item. |
 //! | `contract_batched` item count | `crates/tcontract/src/batch.rs:140` | forced strategies, not `Auto`: [`BatchStrategy::Outer`] when the items fill the budget; below that one lane, the caller running each item on the whole budget (`Sequential`/`Inner`). It has no work threshold. |
 //!
 //! The packed rule is two-stage. `plan/mod.rs` first narrows the `Exec` to the
@@ -311,10 +311,13 @@ pub struct BatchQuery {
     /// near-even and the batch alone fills the narrowed budget: the packed
     /// driver's balanced-lanes rule.
     pub balanced_lanes: bool,
-    /// `Auto` prefers the inner route (one lane, the item kernel gets a team) and
-    /// fans out over items only when one item alone cannot use a team: the faer
-    /// batched-GEMM rule. The item width is then the width of one item, not the
-    /// whole budget.
+    /// `Auto` applies the faer batched-GEMM rule: one lane runs the items on a
+    /// team when one item alone can use a team, or the items run over lanes.
+    /// When both routes are possible it compares their predicted times (lanes:
+    /// `ceil(items / lanes)` item times plus one dispatch; team: `items` times
+    /// one item at the team width plus a dispatch per item) and takes the
+    /// smaller. The field name is kept for the public API; the rule is no
+    /// longer "outer only when an item is serial".
     pub outer_only_when_item_serial: bool,
     /// Sections (dispatches) one item performs when it runs on a team: 1 for a
     /// kernel that publishes its region once (the packed driver's grid, one faer
@@ -383,8 +386,9 @@ impl BatchQuery {
         self
     }
 
-    /// Return this query with the "outer only when one item cannot use a team"
-    /// capability set (the faer batched-GEMM rule).
+    /// Return this query with the faer batched-GEMM rule set: when one item can
+    /// use a team, `Auto` compares the predicted time of the team route with the
+    /// lanes route and takes the smaller (see the field documentation).
     #[must_use]
     pub fn with_outer_only_when_item_serial(mut self, value: bool) -> Self {
         self.outer_only_when_item_serial = value;
@@ -594,13 +598,16 @@ fn auto_decision(
     }
 }
 
-/// The faer batched-GEMM rule: prefer the inner route, and fan out over items
-/// only when one item alone does not use a team (its item width is one) and
-/// there are at least two items with work enough to leave the caller.
+/// The faer batched-GEMM rule: when one item alone cannot use a team (its
+/// width is one) the items take the lanes; when it can, the team route (one
+/// lane, every item on the team) and the lanes route (items spread over lanes,
+/// each item serial) are both possible, and the smaller predicted time wins.
 ///
-/// This is the item-width-1 rule of `strategy/faer.rs`: an item gets the width
-/// its time at a width says, one that does not scale gets lanes so the team would
-/// not pay barriers for nothing.
+/// The predicted times use the same per-item model as the width choice: the
+/// provider's [`ItemTime::at`] when the query carries one, ideal division of
+/// `item_ns` otherwise, plus the token's dispatch cost for each parallel
+/// section. Lanes are one fork over the items (one dispatch); a team section is
+/// one dispatch per item. Ties keep the team route, as before.
 fn faer_auto(
     widths: Widths<'_>,
     budget: usize,
@@ -608,6 +615,7 @@ fn faer_auto(
     item_ns: f64,
     total_ns: f64,
 ) -> BatchDecision {
+    let items = query.items;
     // A route without item parallelism (a faer item on a token without a team)
     // has no inner width: the items take the lanes.
     let inner = if query.item_parallel {
@@ -616,18 +624,52 @@ fn faer_auto(
         1
     };
     if inner > 1 {
+        // One item or a lane width that does not pay leaves only the team.
+        if items <= 1 {
+            return one_lane(inner);
+        }
+        let total = (widths.widths)(total_ns, 1);
+        if total > 1 {
+            let lanes = budget.min(items).min(total);
+            if lanes > 1 {
+                let sections = f64::from(query.item_sections);
+                let team_item_ns =
+                    item_time_at(query, item_ns, inner) + sections * (widths.dispatch_ns)(inner);
+                let team_ns = items as f64 * team_item_ns;
+                let rounds = items.div_ceil(lanes);
+                let lanes_ns =
+                    rounds as f64 * item_time_at(query, item_ns, 1) + (widths.dispatch_ns)(lanes);
+                if lanes_ns < team_ns {
+                    return BatchDecision {
+                        lanes,
+                        item_threads: 1,
+                    };
+                }
+            }
+        }
         return one_lane(inner);
     }
-    // The lanes are one fork over the items: one section.
+    // One item cannot use a team: the lanes are the only parallel route, one
+    // fork over the items (one section).
     let total = (widths.widths)(total_ns, 1);
-    if total > 1 && query.items > 1 {
-        let lanes = budget.min(query.items).min(total);
+    if total > 1 && items > 1 {
+        let lanes = budget.min(items).min(total);
         return BatchDecision {
             lanes,
             item_threads: 1,
         };
     }
     one_lane(1)
+}
+
+/// Predicted time of one item at `width` under the query's model: the
+/// provider's [`ItemTime::at`] when present, ideal division of `item_ns`
+/// otherwise (the same model [`item_width`] uses for the team width).
+fn item_time_at(query: &BatchQuery, item_ns: f64, width: usize) -> f64 {
+    match query.item_time {
+        Some(time) => time.at(width),
+        None => item_ns / width.max(1) as f64,
+    }
 }
 
 /// The issue's generic `auto_lanes`: lanes from the work model alone.
