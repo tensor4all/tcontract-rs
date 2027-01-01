@@ -20,23 +20,17 @@ use crate::api::{ConfigError, DType, Error, Result};
 
 /// Per-dtype upper bound on the GEMM volume `m * n * k` (per batch item) of a
 /// fused problem that the planner sends to faer (rule 3 of
-/// [`Plan`](super::Plan)). Above it the packed driver runs instead. `None`
-/// means no bound.
+/// [`Plan`](super::Plan)). Above it the packed driver runs instead and the
+/// plan reports [`Reason::AboveFaerLimit`](super::Reason::AboveFaerLimit).
+/// `None` means no bound.
 ///
-/// The default bounds only `c64`, at `2^17`: on the #61 corpus (Apple M5 Max,
-/// 1 thread) faer wins the MPS steps up to chi = 16 (`2 chi^3 = 8192`), ties
-/// at chi = 32 (`65536`) and loses by 1.17x at chi = 64 (`524288`). The value
-/// is provisional until the crossover sweep of
-/// [#63](https://github.com/tensor4all/tcontract-rs/issues/63) fixes the
-/// predicate and the per-dtype values; the other dtypes are unbounded until
-/// measured. The 2026-10-09 sweep of
-/// [#69](https://github.com/tensor4all/tcontract-rs/issues/69) measures both C modes,
-/// and with a [`NONE`](Self::NONE) arm both sides of the c64 bound: on the host it
-/// ran on, faer is ahead of the packed driver at every fusable volume it measured
-/// at one thread — including above the bound, by 1.05x to 1.58x — while at four
-/// threads the packed driver is ahead there for 18 of 79 groups. The crossover is
-/// therefore host- and width-dependent, no single per-dtype volume is justified by
-/// that evidence, and these values stay provisional. See
+/// The default, [`FaerLimit::NONE`], bounds no dtype: every copy-free fusion to
+/// one strided batched GEMM goes to faer for every dtype and size (maintainer
+/// decision in
+/// [#304](https://github.com/tensor4all/tcontract-rs/issues/304)). The earlier
+/// provisional `c64` bound of `2^17` from
+/// [#63](https://github.com/tensor4all/tcontract-rs/issues/63) is removed. A
+/// caller may still set any per-dtype bound; it is honoured as before. See
 /// `docs/decision-log.md`.
 ///
 /// # Examples
@@ -46,9 +40,14 @@ use crate::api::{ConfigError, DType, Error, Result};
 /// use tcontract::FaerLimit;
 ///
 /// let l = FaerLimit::default();
-/// assert_eq!(l.get(DType::C64), Some(1 << 17));
+/// assert_eq!(l.get(DType::C64), None);
 /// assert_eq!(l.get(DType::F64), None);
 /// assert_eq!(FaerLimit::NONE.get(DType::C64), None);
+/// let limited = FaerLimit {
+///     c64: Some(1 << 17),
+///     ..FaerLimit::NONE
+/// };
+/// assert_eq!(limited.get(DType::C64), Some(1 << 17));
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FaerLimit {
@@ -63,8 +62,8 @@ pub struct FaerLimit {
 }
 
 impl FaerLimit {
-    /// No bound for any dtype: every fusable problem goes to faer (the rule
-    /// before #63).
+    /// No bound for any dtype: every fusable problem goes to faer. This is
+    /// the default (also the rule before #63).
     pub const NONE: Self = Self {
         f32: None,
         f64: None,
@@ -87,10 +86,7 @@ impl FaerLimit {
 
 impl Default for FaerLimit {
     fn default() -> Self {
-        Self {
-            c64: Some(1 << 17),
-            ..Self::NONE
-        }
+        Self::NONE
     }
 }
 

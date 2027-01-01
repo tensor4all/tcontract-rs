@@ -67,7 +67,7 @@ fn check_execution_width<T: crate::api::Scalar>(
         &Labels::new(&[0, 2], &[2, 1], &[0, 1]),
     )
     .unwrap();
-    // Every shape a Faer plan, also above the default c64 volume bound.
+    // Every shape a Faer plan (the default FaerLimit is unbounded since #304).
     let config = PlanConfig {
         faer_limit: FaerLimit::NONE,
         ..PlanConfig::default()

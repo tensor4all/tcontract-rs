@@ -137,14 +137,6 @@ fn operand(dims: &[usize], labels: &[i64]) -> (Vec<usize>, Vec<isize>, Vec<i64>)
     (dims.to_vec(), col_major(dims), labels.to_vec())
 }
 
-/// faer, except that a c64 GEMM volume above the default `FaerLimit` runs packed.
-fn faer_below_c64_limit(dtype: DType) -> Algorithm {
-    match dtype {
-        DType::C64 => Algorithm::Packed,
-        _ => Algorithm::Faer,
-    }
-}
-
 fn cases() -> Vec<Case> {
     let seq = |n: i64| (0..n).collect::<Vec<i64>>();
     // Rank 17, extent 2: every metadata vector spills its inline storage.
@@ -239,7 +231,7 @@ fn cases() -> Vec<Case> {
             ),
             c: None,
             config: PlanConfig::default(),
-            algorithm: faer_below_c64_limit,
+            algorithm: |_| Algorithm::Faer,
         },
     ]
 }
