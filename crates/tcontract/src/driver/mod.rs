@@ -793,22 +793,7 @@ where
     // `NoWorkspace`), so it keeps the provider route below unchanged.
     let team_width = if lanes > 1 { lanes } else { p };
     let on_team = exec.token_ref().carries_team();
-    let team = match on_team {
-        false => None,
-        true => {
-            let map = TeamMap::read(exec, team_width);
-            // The barrier-bearing team route cuts the rows into one strip per
-            // participant of each domain. When a domain has more participants
-            // than whole `MR` panels, the extra strips are empty; that is the
-            // case in which the planner picked `pn > 1` precisely because
-            // `panels < p`. Keep the planner's `pm x pn` grid on the provider
-            // route instead of collapsing it to a `p x 1` domain grid.
-            let strips = m.div_ceil(mr).max(1);
-            let underfilled =
-                lanes == 1 && p > 1 && pm > 1 && dyn_jobs.is_none() && map.max_width > strips;
-            (!underfilled).then_some(map)
-        }
-    };
+    let team = on_team.then(|| TeamMap::read(exec, team_width));
     // INVARIANT: `execution_geometry` keeps lanes and `p` within the budget,
     // so the narrowed token has exactly one participant per cell.
     assert!(
@@ -816,15 +801,30 @@ where
         "team of {team_width} exceeds budget {}",
         exec.budget()
     );
+    // The barrier-bearing team route normally cuts the rows into one strip per
+    // participant of each domain. When a domain has more participants than
+    // whole `MR` panels, the extra strips are empty; that is the case in which
+    // the planner picked `pn > 1` precisely because `panels < p`. Keep the
+    // planner's `pm x pn` grid on the team route instead of collapsing it to a
+    // `p x 1` domain grid (and instead of falling back to provider slots). A
+    // one-domain dynamic call uses the dynamic scheduler and has no row
+    // strips; a multi-domain dynamic call has no dynamic team route and uses
+    // the static domain grid, so it is checked here too.
+    let strips = m.div_ceil(mr).max(1);
+    let domain_dynamic = dyn_jobs.is_some() && team.as_ref().is_some_and(|t| t.domains == 1);
+    let planner_grid = team.as_ref().is_some_and(|map| {
+        lanes == 1 && p > 1 && pm > 1 && !domain_dynamic && map.max_width > strips
+    });
     // On the team route a barrier-bearing call's column groups are the L3
     // domains (BLIS's `jc` split): domain `g` of `D` packs its own panel and
     // its members are that group's row strips. At one domain that is `p x 1`
-    // when the row panels can fill it (`team` above declines the route
-    // otherwise); the arithmetic of every output element is unchanged (the
-    // partition only decides who computes it). The dynamic route keeps its
-    // shape at one domain and becomes the domain grid at more.
+    // when the row panels can fill it; an underfilled grid keeps the planner's
+    // `pm x pn` shape (`planner_grid` above). The arithmetic of every output
+    // element is unchanged (the partition only decides who computes it). The
+    // dynamic route keeps its shape at one domain and becomes the domain grid
+    // at more.
     let team_spmd = match &team {
-        Some(_) => lanes == 1 && p > 1 && (pm > 1 || dyn_jobs.is_some()),
+        Some(_) => lanes == 1 && p > 1 && (pm > 1 || dyn_jobs.is_some()) && !planner_grid,
         None => false,
     };
     let team_dyn = team_spmd && dyn_jobs.is_some() && team.as_ref().is_some_and(|t| t.domains == 1);
@@ -867,20 +867,28 @@ where
             },
         barriers: if pm > 1 { pn } else { 0 },
     };
+    // A planner-grid call spanning domains cannot share one domain's panel;
+    // its column-group slices live in the lease's shared panel instead.
+    let team_panel_in_lease = planner_grid && team.as_ref().is_some_and(|t| t.domains > 1);
     // The team route's storage: one per-member slot holding this participant's
     // `A` block, tile and scatter windows, and one panel per domain. A
     // barrier-free cell (lanes, `pm == 1`, serial) packs into slice
     // `domain_rank` of its domain's panel; a barrier-bearing domain shares one
-    // slice; the dynamic route's one domain shares the whole panel.
+    // slice; the dynamic route's one domain shares the whole panel; a
+    // one-domain planner grid packs `pn` slices, one per column group.
     let member = req.member_layout();
     let team_req = team.as_ref().map(|map| {
-        let slices = match team_spmd {
+        let slices = match planner_grid {
+            true if map.domains == 1 => pn,
             true => 1,
-            false => map.max_width,
+            false => match team_spmd {
+                true => 1,
+                false => map.max_width,
+            },
         };
         threadteam::WorkspaceReq {
             per_member: member.layout,
-            per_domain: (!direct_b).then(|| {
+            per_domain: (!direct_b && !team_panel_in_lease).then(|| {
                 std::alloc::Layout::from_size_align(
                     (slices * b_group * element).max(1),
                     TEAM_PANEL_ALIGN,
@@ -898,9 +906,11 @@ where
     if let (Some(st), true, None) = (stats, pm > 1, &team) {
         st.note_team_setup();
     }
-    // On the team route the lease holds the shared scatter vectors, one
-    // barrier per domain and the participants' domains; its panel is unused.
-    // Without an owner the set is call-local, as the provider route's is.
+    // On the domain-shaped team route the lease holds the shared scatter
+    // vectors, one barrier per domain and the participants' domains, and its
+    // panel is unused. A planner-grid team call takes a grid-shaped lease for
+    // its `pn` barriers (and its panel when the grid spans domains). Without
+    // an owner the set is call-local, as the provider route's is.
     let local_arena;
     let mut lease = match &team {
         Some(map) => {
@@ -911,24 +921,31 @@ where
                     &local_arena as &dyn WorkspaceProvider
                 }
             };
-            let tok = exec
-                .token()
-                .limit(NonZeroUsize::new(map.width).unwrap_or(NonZeroUsize::MIN));
-            Some(owner.take_team_domains(&req, tok.places(), tok.domains()))
+            if planner_grid {
+                Some(owner.take_team(&req, pm, pn))
+            } else {
+                let tok = exec
+                    .token()
+                    .limit(NonZeroUsize::new(map.width).unwrap_or(NonZeroUsize::MIN));
+                Some(owner.take_team_domains(&req, tok.places(), tok.domains()))
+            }
         }
         None => workspace.map(|ws| ws.take_team(&req, pm, pn)),
     };
     // The panel lives in the lease when there is one, and in a call-local
     // allocation otherwise; a direct-B call sizes it to zero either way. The
     // pointer is taken before the scatter borrow, which is held to the end.
-    // The team route's panels are its domains' and are taken per participant.
+    // The team route's panels are its domains' and are taken per participant,
+    // except when a planner grid spanning domains uses the lease's panel.
     let has_lease = lease.is_some();
     let mut local_bp = match has_lease || direct_b {
         true => None,
         false => Some(Panel::<T::Real>::new(panels * b_group)),
     };
     let bp_ptr = match lease.as_mut() {
-        Some(_) if team.is_some() => std::ptr::NonNull::<T::Real>::dangling().as_ptr(),
+        Some(_) if team.is_some() && !team_panel_in_lease => {
+            std::ptr::NonNull::<T::Real>::dangling().as_ptr()
+        }
         Some(l) => l.panel(req.b_bytes) as *mut T::Real,
         None => match local_bp.as_mut() {
             Some(p) => p.as_mut_ptr(),
@@ -1069,9 +1086,11 @@ where
         let shape = TeamCells {
             lanes,
             p,
+            pm,
             pn,
             spmd: team_spmd,
-            dyn_jobs: dyn_jobs.filter(|_| team_dyn),
+            grid: planner_grid,
+            dyn_jobs: dyn_jobs.filter(|_| team_dyn || planner_grid),
             align,
         };
         note_call();
@@ -1311,10 +1330,14 @@ struct TeamCells {
     lanes: usize,
     /// Participants of an in-item call.
     p: usize,
-    /// The planner's column groups (the barrier-free `pm == 1` grid).
+    /// The planner's row strips.
+    pm: usize,
+    /// The planner's column groups.
     pn: usize,
     /// Barrier-bearing: domains are the column groups.
     spmd: bool,
+    /// Barrier-bearing: the planner's `pm x pn` grid on the team.
+    grid: bool,
     /// The dynamic route at one domain.
     dyn_jobs: Option<(usize, usize, usize)>,
     /// C-line alignment of the row strips.
@@ -1371,7 +1394,7 @@ unsafe fn run_team<T: Element>(
         let win = Windows::new(sc, mc, nc, kd);
         // SAFETY: inside `tile`'s region, as on the provider route.
         let scratch = unsafe { tile.add(scratch_off) };
-        let ord = ordinals[t];
+        let ord = ordinals.get(t).copied().unwrap_or(0);
         #[cfg(test)]
         team_trace::cell(t, ord, place, base as usize, panel_len);
         if let Some((job_m, job_n, _)) = shape.dyn_jobs {
@@ -1384,21 +1407,21 @@ unsafe fn run_team<T: Element>(
                 grid2: grid_base(tile, cx.grid_off, cx.grid_elems, true),
                 ntiles: (cx.n.div_ceil(cx.nr)).max(1),
             };
-            // SAFETY: as the provider route's dynamic cell; one domain, so the
-            // domain's barrier has all `p` participants and its panel is the
-            // whole call's.
+            // One domain: its domain-shaped barrier has all `p` participants
+            // and its panel is the whole call's. A multi-domain planner grid
+            // has no domain barrier; its grid-shaped lease has one `p`-wide
+            // barrier and the shared panel.
+            let bar = if shape.grid { &bars[0] } else { &bars[ord] };
+            let panel = if shape.grid && map.domains > 1 {
+                cx.bp.0
+            } else {
+                base.cast()
+            };
+            // SAFETY: as the provider route's dynamic cell; `bar` has all `p`
+            // participants and `panel` is the whole call's panel.
             unsafe {
                 dynamic::run_dynamic::<T>(
-                    cx,
-                    t,
-                    shape.p,
-                    job_m,
-                    job_n,
-                    &claim,
-                    &bars[ord],
-                    bufs,
-                    stats,
-                    base.cast(),
+                    cx, t, shape.p, job_m, job_n, &claim, bar, bufs, stats, panel,
                 )
             };
             return;
@@ -1416,6 +1439,27 @@ unsafe fn run_team<T: Element>(
                 cx.m,
                 part,
             )
+        } else if shape.grid {
+            // Planner `pm x pn` grid on the team: column group `g`, row strip
+            // `r`. One domain packs `pn` slices in its per-domain panel; a grid
+            // spanning domains shares the lease panel (`base` null selects it).
+            let (g, r) = (t % shape.pn, t / shape.pn);
+            let base = match map.domains {
+                1 => base,
+                _ => core::ptr::null_mut(),
+            };
+            let part = BPart {
+                g,
+                panel: g,
+                pn: shape.pn,
+                r,
+                pm: shape.pm,
+                bar: (shape.pm > 1).then(|| &bars[g]),
+                base,
+            };
+            let (lo, hi) =
+                tcontract_kernel::partition::strip(r, shape.pm, cx.m, cx.mr, shape.align);
+            (0..items, lo, hi, part)
         } else if shape.spmd {
             // Column group = domain; row strip = rank in the domain.
             let w = place.domain_width;
@@ -1451,12 +1495,14 @@ unsafe fn run_team<T: Element>(
         // The lease's barriers were sized from the token's map; the section's
         // is the same placement (threadteam resolves both from the team's).
         assert_eq!(t.size().get(), map.width, "team section width");
-        for i in 0..map.width {
-            assert_eq!(
-                t.domain_index(i),
-                ordinals.get(i).copied(),
-                "the section's domain map is the token's"
-            );
+        if !shape.grid {
+            for i in 0..map.width {
+                assert_eq!(
+                    t.domain_index(i),
+                    ordinals.get(i).copied(),
+                    "the section's domain map is the token's"
+                );
+            }
         }
         let mut r = t.reserve(&team_req)?;
         r.run_with(|p, ws| {

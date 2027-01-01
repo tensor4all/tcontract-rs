@@ -98,6 +98,68 @@ fn execute_raw_in_on_a_team_needs_no_provider_worker_slots() {
     );
 }
 
+/// An underfilled shape (fewer whole `MR` panels than the team width) keeps
+/// the planner's `pm x pn` grid on the team route: `execute_raw_in` on a
+/// `workspace_req`-sized workspace creates no provider worker slot and no
+/// arena panel for the call.
+#[test]
+fn execute_raw_in_on_an_underfilled_team_shape_stays_on_the_team_route() {
+    let Some(team) = team() else {
+        eprintln!("skipped: no idle pool for a team of {WIDTH}");
+        return;
+    };
+    let (m, n, k) = (48usize, 256usize, 256usize);
+    let plan = Plan::<f64>::new(&matmul_problem(m, n, k), &PlanConfig::packed()).unwrap();
+    let arena = ArenaProvider::new();
+    let mut exec = Exec::from_token(
+        team.exec(WIDTH),
+        Some(&arena),
+        BatchPolicy::new(BatchStrategy::Inner),
+    );
+    let mut ws = Workspace::with_req(&plan.workspace_req(&exec, OutputContract::Initialized));
+    let before = ws.retained_bytes();
+    ws.prepare_for(&mut exec);
+    assert_eq!(ws.slots(), 1, "prepare_for warmed slots on a team token");
+    assert_eq!(
+        ws.retained_bytes(),
+        before,
+        "prepare_for grew the workspace"
+    );
+
+    let (a, b, want) = operands(m, n, k);
+    let mut d = vec![f64::NAN; m * n];
+    // SAFETY: the buffers cover the plan's column-major ranges; D is exclusive.
+    unsafe {
+        plan.execute_raw_in(
+            &mut ws,
+            &mut exec,
+            1.0,
+            a.as_ptr(),
+            b.as_ptr(),
+            0.0,
+            core::ptr::null(),
+            d.as_mut_ptr(),
+            OutputContract::Initialized,
+        )
+    }
+    .expect("a workspace_req-sized workspace serves an underfilled team shape");
+    assert_eq!(d, want);
+    assert_eq!(
+        arena.worker_slots(),
+        0,
+        "a provider worker slot was created"
+    );
+    assert!(
+        ws.retained_bytes().saturating_sub(before) < 4096,
+        "the underfilled team call grew the workspace by {} bytes",
+        ws.retained_bytes().saturating_sub(before)
+    );
+    assert!(
+        team.workspace_stats().entries > 0,
+        "the team's workspace was unused"
+    );
+}
+
 /// The fused grouped GEMM on a Team token runs its workers on the team's
 /// per-member slots: no provider worker slot, and the exact result, including
 /// the `k == 0` job's output-only pass.
