@@ -359,11 +359,11 @@ impl FaerPlan {
             return Ok(());
         }
         // The one batch decision, resolved before any item runs. The faer
-        // capability keeps the inner route unless one item alone is too small
-        // for a team, at which point the items take the lanes. `Auto` reproduces
-        // the pre-#123 `inner`/`total` widths exactly, and a forced strategy is
-        // honoured as-is. [`FaerPlan::width_within`] answers from this same
-        // decision for a lane narrower than the context (#176).
+        // capability keeps the inner (team) route unless one item alone is too
+        // small for a team, or the items on lanes are predicted to finish sooner
+        // (#308); a forced strategy is honoured as-is. [`FaerPlan::width_within`]
+        // answers from this same decision for a lane narrower than the context
+        // (#176).
         let team = exec.token_ref().carries_team();
         let decision = self.decision::<T>(exec, exec.budget());
         let (ap, bp, dp) = (SendConst(a), SendConst(b), SendMut(d));
