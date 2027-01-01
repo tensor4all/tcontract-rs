@@ -320,6 +320,33 @@ fn one_domain_team_is_bitwise_the_pool_route() {
 }
 
 #[test]
+fn one_domain_team_keeps_the_planner_grid_when_row_panels_are_fewer_than_the_team() {
+    let _serial = serial();
+    let Some(team) = team(&[&[0, 1, 2, 3]]) else {
+        eprintln!("skipped: CPUs 0..4 are not available to pin a one-domain team");
+        return;
+    };
+    let arena = ArenaProvider::new();
+    // 8 rows are two 4-row MR panels at width 4: the planner chooses a 2 x 2
+    // grid so every participant gets work, while a domain-based 4 x 1 row
+    // split leaves half the row strips empty.
+    let c = case("ref.f64.real.4x4", 8, 256, 256);
+    let (cells, _) = team_trace::record(|| {
+        let got = on_team::<f64>(c, &team, &arena);
+        let want = on_pool::<f64>(c);
+        assert_eq!(bits(&got), bits(&want), "the fallback changed the result");
+    });
+    assert!(
+        cells.is_empty(),
+        "team route collapsed the planner's 2 x 2 grid: {cells:?}"
+    );
+    assert!(
+        arena.worker_slots() >= 1,
+        "the underfilled grid did not take the provider route"
+    );
+}
+
+#[test]
 fn two_domain_team_is_bitwise_the_pool_route() {
     let _serial = serial();
     let Some(team) = team(&[&[0, 1], &[2, 3]]) else {

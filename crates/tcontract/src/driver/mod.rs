@@ -795,7 +795,19 @@ where
     let on_team = exec.token_ref().carries_team();
     let team = match on_team {
         false => None,
-        true => Some(TeamMap::read(exec, team_width)),
+        true => {
+            let map = TeamMap::read(exec, team_width);
+            // The barrier-bearing team route cuts the rows into one strip per
+            // participant of each domain. When a domain has more participants
+            // than whole `MR` panels, the extra strips are empty; that is the
+            // case in which the planner picked `pn > 1` precisely because
+            // `panels < p`. Keep the planner's `pm x pn` grid on the provider
+            // route instead of collapsing it to a `p x 1` domain grid.
+            let strips = m.div_ceil(mr).max(1);
+            let underfilled =
+                lanes == 1 && p > 1 && pm > 1 && dyn_jobs.is_none() && map.max_width > strips;
+            (!underfilled).then_some(map)
+        }
     };
     // INVARIANT: `execution_geometry` keeps lanes and `p` within the budget,
     // so the narrowed token has exactly one participant per cell.
@@ -806,10 +818,11 @@ where
     );
     // On the team route a barrier-bearing call's column groups are the L3
     // domains (BLIS's `jc` split): domain `g` of `D` packs its own panel and
-    // its members are that group's row strips. At one domain that is `p x 1`;
-    // the arithmetic of every output element is unchanged (the partition only
-    // decides who computes it). The dynamic route keeps its shape at one
-    // domain and becomes the domain grid at more.
+    // its members are that group's row strips. At one domain that is `p x 1`
+    // when the row panels can fill it (`team` above declines the route
+    // otherwise); the arithmetic of every output element is unchanged (the
+    // partition only decides who computes it). The dynamic route keeps its
+    // shape at one domain and becomes the domain grid at more.
     let team_spmd = match &team {
         Some(_) => lanes == 1 && p > 1 && (pm > 1 || dyn_jobs.is_some()),
         None => false,
