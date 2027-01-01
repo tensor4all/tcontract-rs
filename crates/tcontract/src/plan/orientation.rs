@@ -142,6 +142,20 @@ fn local_columns(
     cores == Some(p) && p > 1 && cols >= rows && run.1 == 1 && run.0 / mr.max(1) > p
 }
 
+/// Pure gate for splitting columns (`(1, p)`) when a shallow, wide contraction
+/// has only enough row panels to barely fill `p` threads (`panels <= p`) and an
+/// L1-resident packed row operand (`rows * k <= 1024`). Pure inputs let the
+/// rule be tested without depending on the host CPU's L3 topology.
+fn tiny_row_panel_prefers_columns(
+    rows: usize,
+    panels: usize,
+    blocks: usize,
+    k: usize,
+    p: usize,
+) -> bool {
+    p > 1 && panels <= p && blocks >= 64 * p && k <= 16 && rows.saturating_mul(k) <= 1024
+}
+
 impl PackedPlan {
     /// [`Plan::partition`] at a caller-supplied thread count.
     ///
@@ -164,6 +178,9 @@ impl PackedPlan {
         let p = threads.max(1);
 
         if panels >= p {
+            if tiny_row_panel_prefers_columns(rows, panels, blocks, self.a_k.len(), p) {
+                return (1, p.min(blocks));
+            }
             let domains = tcontract_kernel::blocking::l3_domains(p, self.l3_domains);
             let local = if domains == 1 {
                 let h = tcontract_kernel::blocking::hierarchy();
