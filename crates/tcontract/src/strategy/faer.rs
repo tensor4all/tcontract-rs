@@ -586,6 +586,7 @@ fn batch_inner_simd_supported<T: Scalar>() -> bool {
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
+        let _ = core::any::TypeId::of::<T>();
         false
     }
 }

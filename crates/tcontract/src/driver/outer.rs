@@ -86,6 +86,7 @@ fn simd_supported<T: Element>() -> bool {
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
+        let _ = core::any::TypeId::of::<T>();
         false
     }
 }
