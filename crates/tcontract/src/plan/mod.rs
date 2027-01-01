@@ -21,8 +21,10 @@
 //! 2. An all-batch problem runs the **elementwise** pass, which implements the
 //!    full `op_C` / `op_D` / separate-`C` semantics.
 //! 3. A problem that fuses to one strided batched GEMM without copying any
-//!    operand, with full semantics, runs on **faer**, unless its GEMM volume
-//!    `m * n * k` per batch item exceeds the dtype's [`FaerLimit`] (#63).
+//!    operand, with full semantics, runs on **faer**. A caller-set
+//!    [`FaerLimit`] can bound the GEMM volume `m * n * k` per batch item, above
+//!    which the packed driver runs instead (#63, #304); the default bounds no
+//!    dtype.
 //! 4. Everything else runs on the packed driver.
 //!
 //! A rank-k update (BLAS `herk`/`syrk`, #175) is not a general product and
@@ -608,7 +610,8 @@ impl<T: Scalar> Plan<T> {
             .into());
         }
         config.validate()?;
-        let plan = PackedPlan::from_problem(problem, config)?;
+        let mut plan = PackedPlan::from_problem(problem, config)?;
+        plan.explicit_packed = true;
         let handle = crate::select::choose::<T>(problem, &plan, config, catalog, selector)?;
         let rg = resolve::resolve_handle::<T>(&plan, config, &handle)?;
         let strategy = Strategy::Packed(Box::new(Packed { plan, rg }));
@@ -1797,5 +1800,79 @@ impl<T: Scalar> PreparedContraction<T> for Plan<T> {
 
     fn diagnostics(&self) -> &Diagnostics {
         &self.diagnostics
+    }
+}
+
+#[cfg(test)]
+mod selector_tests {
+    use super::*;
+    use crate::api::{CSpec, DType, DotGeneral, Labels, LayoutSpec, OperandSpec, Problem};
+    use tcontract_exec::Exec;
+    use tcontract_kernel::KernelCatalog;
+
+    fn matmul_no_c(m: usize, n: usize, k: usize) -> Problem {
+        let spec = |dims: &[usize], strides: &[isize]| {
+            OperandSpec::new(LayoutSpec::new(dims, strides, 0).unwrap())
+        };
+        Problem::from_labels(
+            DType::F64,
+            spec(&[m, k], &[1, m as isize]),
+            spec(&[k, n], &[1, k as isize]),
+            CSpec::Absent,
+            spec(&[m, n], &[1, m as isize]),
+            &Labels::new(&[0, 2], &[2, 1], &[0, 1]),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn selector_plan_sets_explicit_packed_and_bypasses_fast_path_route() {
+        let cat = KernelCatalog::<f64>::builtin();
+        let exec = Exec::serial();
+        for prob in [matmul_no_c(16, 1, 4), matmul_no_c(256, 512, 1)] {
+            let plan = Plan::<f64>::new_with_selector(
+                &prob,
+                &PlanConfig::default(),
+                &cat,
+                &mut |_, cands| Ok(cands[0].handle),
+            )
+            .unwrap();
+            let Strategy::Packed(pk) = &plan.strategy else {
+                panic!("selector plan must use Strategy::Packed");
+            };
+            assert!(
+                pk.plan.explicit_packed,
+                "selector-built plan must mark explicit_packed even under PlanConfig::default()"
+            );
+            assert!(
+                driver::fast_path_route::<f64>(&pk.plan, &pk.rg, &exec, 1).is_none(),
+                "selector-built plan must not route through GEMV or k==1 outer fast paths"
+            );
+        }
+    }
+
+    #[test]
+    fn default_config_packed_plan_without_selector_keeps_explicit_packed_false() {
+        // Non-fusable permuted contraction falls through to Strategy::Packed
+        // under PlanConfig::default() with Reason::NotFusable.
+        let spec = |dims: &[usize], strides: &[isize]| {
+            OperandSpec::new(LayoutSpec::new(dims, strides, 0).unwrap())
+        };
+        let prob = Problem::from_dot_general(
+            DType::F64,
+            spec(&[3, 4, 5], &[1, 3, 12]),
+            spec(&[5, 6, 4], &[1, 5, 30]),
+            spec(&[3, 6], &[1, 3]),
+            &DotGeneral::new(&[1, 2], &[2, 0], &[], &[]),
+        )
+        .unwrap();
+        let plan = Plan::<f64>::new(&prob, &PlanConfig::default()).unwrap();
+        let Strategy::Packed(pk) = &plan.strategy else {
+            panic!("non-fusable problem must use Strategy::Packed");
+        };
+        assert!(
+            !pk.plan.explicit_packed,
+            "default PlanConfig without a selector must leave explicit_packed false"
+        );
     }
 }

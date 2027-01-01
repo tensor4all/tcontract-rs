@@ -224,3 +224,59 @@ fn row_block_leaves_a_fully_regular_output_alone() {
     let p = gemm_plan(64, 64, [1, 64]);
     assert_eq!(pick(&p, &[16, 24, 8]), None);
 }
+
+#[test]
+fn tiny_row_panel_shallow_wide_uses_column_split() {
+    // Pure gate truth table (independent of host L3 topology).
+    assert!(tiny_row_panel_prefers_columns(54, 4, 683, 4, 4));
+    assert!(!tiny_row_panel_prefers_columns(54, 4, 683, 4, 1));
+    assert!(!tiny_row_panel_prefers_columns(54, 4, 683, 17, 4));
+    assert!(!tiny_row_panel_prefers_columns(65, 5, 683, 4, 4));
+    assert!(!tiny_row_panel_prefers_columns(54, 4, 255, 4, 4));
+    assert!(!tiny_row_panel_prefers_columns(65, 4, 683, 16, 4)); // 65 * 16 = 1040 > 1024
+
+    // Mirrors `t2.occupied`: after orientation swap, M' = 54 (4 panels of MR=16),
+    // N' = 4096 (683 NR=6 blocks), K = 4. Pin single L3 domain so multi-domain
+    // hosts do not trigger the separate cross-domain `columns_beat_rows` rule on
+    // the negative controls below (`run.0 / 16 <= 4` keeps `local_columns` false
+    // on every host core count).
+    let a = lay(&[4096, 4]);
+    let b = lay(&[4, 54]);
+    let d = laying(&[4096, 54], &[54, 1]);
+    let mut p = build(&a, &[0, 2], &b, &[2, 1], &d, &[0, 1]);
+    p.l3_domains = Some(1);
+    assert!(p.transposes_gemm_rule(16));
+    assert_eq!(p.partition_with(16, 6, 4), (1, 4));
+    assert_eq!(p.partition_with(16, 6, 1), (1, 1));
+
+    // Moderate K (`k > 16`) stays row-split to avoid duplicating larger A panels.
+    let a_med_k = lay(&[4096, 32]);
+    let b_med_k = lay(&[32, 54]);
+    let mut p_med_k = build(&a_med_k, &[0, 2], &b_med_k, &[2, 1], &d, &[0, 1]);
+    p_med_k.l3_domains = Some(1);
+    assert_eq!(p_med_k.partition_with(16, 6, 4), (4, 1));
+
+    // Narrow N (`blocks < 64 * p`) stays row-split.
+    let a_narrow_n = lay(&[384, 4]);
+    let b_narrow_n = lay(&[4, 54]);
+    let d_narrow_n = laying(&[384, 54], &[54, 1]);
+    let mut p_narrow_n = build(
+        &a_narrow_n,
+        &[0, 2],
+        &b_narrow_n,
+        &[2, 1],
+        &d_narrow_n,
+        &[0, 1],
+    );
+    p_narrow_n.l3_domains = Some(1);
+    assert_eq!(p_narrow_n.partition_with(16, 6, 4), (4, 1));
+
+    // Larger M (`panels = 5 > p = 4`, `run.0 / 16 = 4 <= 4` so `local_columns`
+    // stays false even on 4-core L3 hosts) stays row-split.
+    let a_wide_m = lay(&[4096, 4]);
+    let b_wide_m = lay(&[4, 65]);
+    let d_wide_m = laying(&[4096, 65], &[65, 1]);
+    let mut p_wide_m = build(&a_wide_m, &[0, 2], &b_wide_m, &[2, 1], &d_wide_m, &[0, 1]);
+    p_wide_m.l3_domains = Some(1);
+    assert_eq!(p_wide_m.partition_with(16, 6, 4), (4, 1));
+}

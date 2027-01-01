@@ -169,8 +169,11 @@ fn legacy_faer(count: usize, item_muladds: f64, budget: usize) -> (usize, usize)
     }
 }
 
+/// Where only one faer route is possible (one item, one slot, no width the
+/// item or the batch pays for, or an item no width divides) the new rule keeps
+/// the old route unchanged.
 #[test]
-fn auto_matches_legacy_faer_table() {
+fn faer_auto_keeps_the_single_possible_route() {
     let policy = BatchPolicy::default();
     let items = [1usize, 2, 3, 8, 16, 64, 512];
     let muladds = [
@@ -183,9 +186,16 @@ fn auto_matches_legacy_faer_table() {
         8_000_000.0,
     ];
     let budgets = [1usize, 2, 3, 4, 8, 16];
+    let mut checked = 0usize;
     for &count in &items {
         for &m in &muladds {
             for &b in &budgets {
+                let item_ns = m / crate::host::muladds_per_ns();
+                let inner = legacy_width_for(item_ns, b);
+                let total = legacy_width_for(item_ns * count as f64, b);
+                if inner > 1 && count > 1 && total > 1 {
+                    continue;
+                }
                 let query = BatchQuery::new(count, m).with_outer_only_when_item_serial(true);
                 let got = bd(&policy, budget(b), &query);
                 let want = legacy_faer(count, m, b);
@@ -194,7 +204,124 @@ fn auto_matches_legacy_faer_table() {
                     (want.0, want.1),
                     "count={count} item_muladds={m} budget={b}"
                 );
+                checked += 1;
             }
+        }
+    }
+    assert!(
+        checked > 100,
+        "the single-route table checked only {checked} cases"
+    );
+}
+
+/// The production faer query on a team token of `class` and `budget` slots,
+/// with the shared cost model of that class and the measured dispatch row.
+/// Returns the decision after `Plan::batch_budget`'s stage-one narrowing.
+fn faer_decision_for_class(
+    class: crate::host::HostClass,
+    budget: usize,
+    items: usize,
+    item_muladds: f64,
+) -> BatchDecision {
+    let rate = crate::host::muladds_per_ns_of(class);
+    let costs = threadteam::DispatchCosts::for_class(class);
+    let kind = threadteam::DispatchKind::Team;
+    let dispatch = |w: usize| {
+        let d = costs.cost(kind, NonZeroUsize::new(w).unwrap_or(NonZeroUsize::MIN));
+        if d == core::time::Duration::MAX {
+            f64::INFINITY
+        } else {
+            d.as_secs_f64() * 1e9
+        }
+    };
+    let widths = |ns: f64, sections: u32| {
+        let d = if ns.is_nan() || ns <= 0.0 {
+            core::time::Duration::ZERO
+        } else {
+            core::time::Duration::from_secs_f64(ns * 1e-9)
+        };
+        threadteam::width_for_by(d, sections, NonZeroUsize::new(budget).unwrap(), |w| {
+            costs.cost(kind, w)
+        })
+        .get()
+    };
+    let rules = Rules {
+        widths: &widths,
+        dispatch_ns: &dispatch,
+    };
+    let policy = BatchPolicy::default().with_model(WorkModel::default().with_muladds_per_ns(rate));
+    let item_ns = item_muladds / rate;
+    // No fitted row on these classes: `Plan::batch_budget` narrows Auto over
+    // the whole batch with one section before the faer decision.
+    let narrowed = widths(item_ns * items as f64, 1);
+    let query = BatchQuery::new(items, item_muladds)
+        .with_item_parallel(true)
+        .with_outer_only_when_item_serial(true)
+        .with_item_sections(1);
+    decide(&policy, narrowed, &rules, &query)
+}
+
+/// #308: the faer chooser compares the predicted time of the items over lanes
+/// (`ceil(items / lanes)` item times plus one dispatch) with the team route
+/// (`items` times one item at its team width plus a dispatch per item). Fixed
+/// cases on the measured x86_64-avx512 row at 8 threads: `b = 16` and `b = 64`
+/// take lanes, `b = 12` takes the team; the Apple row at 4 threads takes lanes
+/// for the gate batches `b = 16, 32, 64`.
+#[test]
+fn faer_auto_chooses_lanes_or_team_by_predicted_time() {
+    let c64_n64 = 4.0 * 64.0 * 64.0 * 64.0;
+    for &(items, lanes) in &[(16usize, true), (64, true), (32, true), (12, false)] {
+        let d = faer_decision_for_class(crate::host::HostClass::X86_64Avx512, 8, items, c64_n64);
+        if lanes {
+            assert_eq!(
+                d,
+                BatchDecision {
+                    lanes: 8,
+                    item_threads: 1
+                },
+                "x86 b={items}"
+            );
+        } else {
+            assert_eq!(d.lanes, 1, "x86 b={items}: {d:?}");
+            assert_eq!(d.item_threads, 8, "x86 b={items}: {d:?}");
+        }
+    }
+    for items in [16usize, 32, 64] {
+        let d = faer_decision_for_class(crate::host::HostClass::Aarch64Apple, 4, items, c64_n64);
+        assert_eq!(
+            d,
+            BatchDecision {
+                lanes: 4,
+                item_threads: 1
+            },
+            "apple b={items}"
+        );
+    }
+    // One item, and a batch with only one lane available, stay on the team.
+    let one = faer_decision_for_class(crate::host::HostClass::X86_64Avx512, 8, 1, c64_n64);
+    assert_eq!((one.lanes, one.item_threads), (1, 8));
+    let one_slot = faer_decision_for_class(crate::host::HostClass::X86_64Avx512, 1, 16, c64_n64);
+    assert_eq!((one_slot.lanes, one_slot.item_threads), (1, 1));
+}
+
+/// Count before you time: prints the route the default faer chooser takes for
+/// the 0.24.0 gate shapes (c64 64^3 batches) on both host rows, with the
+/// dispatch and serial rate of each class. Run with `--nocapture`.
+#[test]
+fn faer_auto_gate_shape_choices() {
+    let c64_n64 = 4.0 * 64.0 * 64.0 * 64.0;
+    for (name, class, budget) in [
+        ("x86_64-avx512", crate::host::HostClass::X86_64Avx512, 8),
+        ("aarch64-apple", crate::host::HostClass::Aarch64Apple, 4),
+    ] {
+        for items in [12usize, 16, 32, 64] {
+            let d = faer_decision_for_class(class, budget, items, c64_n64);
+            let route = if d.lanes > 1 { "lanes" } else { "team" };
+            println!(
+                "count: {name} {budget}T c64 64x64x64 b={items}: {route} \
+                 (lanes={}, item_threads={})",
+                d.lanes, d.item_threads
+            );
         }
     }
 }

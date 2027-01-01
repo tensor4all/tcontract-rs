@@ -4,22 +4,27 @@
 //!
 //! Its own binary with the counting allocator.
 use std::alloc::{GlobalAlloc, Layout as AllocLayout, System};
+use std::cell::Cell;
 use std::mem::MaybeUninit;
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use tcontract::api::{CSpec, DType, Labels, LayoutSpec, OperandSpec, Problem};
 use tcontract::{Plan, PlanConfig, SliceAccumulationSource};
 use tcontract_exec::{ArenaProvider, Exec};
 
-static COUNT: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    // Const-initialised, so touching it from the allocator never allocates.
+    // The counter is per-thread: the test harness and sibling test threads
+    // allocate too, and counting them made the measured windows flaky.
+    static COUNT: Cell<usize> = const { Cell::new(0) };
+}
 
 struct Counting;
 
 // SAFETY: every method forwards to the system allocator unchanged; the counter
-// is an atomic with no aliasing.
+// is a thread-local cell with no aliasing.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: AllocLayout) -> *mut u8 {
-        COUNT.fetch_add(1, Relaxed);
+        COUNT.with(|c| c.set(c.get() + 1));
         unsafe { System.alloc(l) }
     }
     unsafe fn dealloc(&self, p: *mut u8, l: AllocLayout) {
@@ -30,14 +35,8 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOC: Counting = Counting;
 
-/// The counter is process-global and the test harness runs tests on parallel
-/// threads, so measured regions run one at a time.
-static MEASURE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn measured() -> std::sync::MutexGuard<'static, ()> {
-    MEASURE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+fn allocations() -> usize {
+    COUNT.with(Cell::get)
 }
 
 const N: usize = 4;
@@ -59,7 +58,6 @@ fn problem() -> Problem {
 
 #[test]
 fn beta_pass_is_allocation_free_and_fresh_d_is_not_read() {
-    let _measured = measured();
     let config = PlanConfig {
         fresh_output: true,
         ..PlanConfig::default()
@@ -87,9 +85,9 @@ fn beta_pass_is_allocation_free_and_fresh_d_is_not_read() {
         .unwrap();
     };
     run(&mut d);
-    let before = COUNT.load(Relaxed);
+    let before = allocations();
     run(&mut d);
-    let allocs = COUNT.load(Relaxed) - before;
+    let allocs = allocations() - before;
     assert_eq!(allocs, 0, "the output pass allocated {allocs} times");
 
     // A fresh (NaN-poisoned) destination is written, never read: D = 0.5 * C.
@@ -117,7 +115,6 @@ fn beta_pass_is_allocation_free_and_fresh_d_is_not_read() {
 /// plan-reuse contract).
 #[test]
 fn fresh_faer_route_is_allocation_free_once_warm() {
-    let _measured = measured();
     let spec = |d: &[usize], s: &[isize]| OperandSpec::new(LayoutSpec::new(d, s, 0).unwrap());
     let (dims, strides) = ([N, N], [1isize, N as isize]);
     let problem = Problem::from_labels(
@@ -151,8 +148,8 @@ fn fresh_faer_route_is_allocation_free_once_warm() {
         assert!(out.iter().all(|&x| x == N as f64));
     };
     run(&mut d);
-    let before = COUNT.load(Relaxed);
+    let before = allocations();
     run(&mut d);
-    let allocs = COUNT.load(Relaxed) - before;
+    let allocs = allocations() - before;
     assert_eq!(allocs, 0, "the fresh faer route allocated {allocs} times");
 }

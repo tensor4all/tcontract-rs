@@ -426,6 +426,11 @@ impl<T: Scalar> Plan<T> {
         budget: usize,
     ) -> Result<ExecutionRoute> {
         let budget = self.batch_budget(exec, budget);
+        if let Some((kind, width)) =
+            crate::driver::fast_path_route::<T>(&pk.plan, &pk.rg, exec, budget)
+        {
+            return Ok(ExecutionRoute::Packed { kind, width });
+        }
         let mut geometry = crate::driver::execution_geometry::<T>(
             &pk.plan,
             &pk.rg,

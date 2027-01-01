@@ -1,5 +1,6 @@
-//! Rule 3's per-dtype GEMM volume bound (#63): large fused problems take the
-//! packed driver, small ones and unbounded dtypes keep faer.
+//! Rule 3's per-dtype GEMM volume bound (#63, #304): the default bounds no
+//! dtype, so large fused problems keep faer; a caller-set bound still sends
+//! volumes above it to the packed driver.
 
 use num_complex::Complex64;
 use strided_view::{StridedView, StridedViewMut};
@@ -32,27 +33,45 @@ fn mps_step(dtype: DType, chi: usize) -> Problem {
 }
 
 #[test]
-fn c64_above_the_bound_runs_packed() {
-    let plan = Plan::<Complex64>::new(&mps_step(DType::C64, 64), &PlanConfig::default()).unwrap();
+fn c64_above_2_pow_17_fuses_to_faer_by_default() {
+    let cfg = PlanConfig::default();
+    assert_eq!(cfg.faer_limit, FaerLimit::NONE);
+    let plan = Plan::<Complex64>::new(&mps_step(DType::C64, 64), &cfg).unwrap();
     let r = plan.report();
-    assert_eq!(r.algorithm, Algorithm::Packed);
-    assert_eq!(
-        r.reason,
-        Reason::AboveFaerLimit {
-            volume: 2 * 64 * 64 * 64,
-            limit: 1 << 17
-        }
-    );
+    assert_eq!(r.algorithm, Algorithm::Faer);
+    assert_eq!(r.reason, Reason::Fused);
+    assert_eq!(2 * 64 * 64 * 64, 524288);
 }
 
 #[test]
-fn c64_below_the_bound_keeps_faer() {
+fn c64_below_the_old_bound_keeps_faer() {
     for chi in [4, 16, 32] {
         let plan =
             Plan::<Complex64>::new(&mps_step(DType::C64, chi), &PlanConfig::default()).unwrap();
         assert_eq!(plan.report().algorithm, Algorithm::Faer, "chi = {chi}");
         assert_eq!(plan.report().reason, Reason::Fused);
     }
+}
+
+#[test]
+fn a_caller_set_bound_still_forces_the_packed_driver() {
+    let cfg = PlanConfig {
+        faer_limit: FaerLimit {
+            c64: Some(1 << 17),
+            ..FaerLimit::NONE
+        },
+        ..PlanConfig::default()
+    };
+    assert!(!cfg.requires_packed());
+    let plan = Plan::<Complex64>::new(&mps_step(DType::C64, 64), &cfg).unwrap();
+    assert_eq!(plan.report().algorithm, Algorithm::Packed);
+    assert_eq!(
+        plan.report().reason,
+        Reason::AboveFaerLimit {
+            volume: 2 * 64 * 64 * 64,
+            limit: 1 << 17
+        }
+    );
 }
 
 #[test]
@@ -124,18 +143,23 @@ fn reasons_of_the_other_rules() {
 }
 
 #[test]
-fn the_packed_route_above_the_bound_is_correct() {
+fn the_caller_set_bound_packed_route_is_correct() {
     let chi = 64;
     let p = mps_step(DType::C64, chi);
-    let packed = Plan::<Complex64>::new(&p, &PlanConfig::default()).unwrap();
-    let faer = Plan::<Complex64>::new(
+    let packed = Plan::<Complex64>::new(
         &p,
         &PlanConfig {
-            faer_limit: FaerLimit::NONE,
+            faer_limit: FaerLimit {
+                c64: Some(1 << 17),
+                ..FaerLimit::NONE
+            },
             ..PlanConfig::default()
         },
     )
     .unwrap();
+    assert_eq!(packed.report().algorithm, Algorithm::Packed);
+    let faer = Plan::<Complex64>::new(&p, &PlanConfig::default()).unwrap();
+    assert_eq!(faer.report().algorithm, Algorithm::Faer);
     let a: Vec<Complex64> = (0..chi * chi)
         .map(|i| Complex64::new((i % 7) as f64 - 3.0, (i % 5) as f64))
         .collect();

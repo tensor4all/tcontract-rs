@@ -252,3 +252,106 @@ fn a_split_on_large_items_nests_team_parallelism_and_matches_sequential() {
         assert!(err < 1e-9, "the split changed the result: {err}");
     }
 }
+
+/// `D[i,j,h] = sum_k A[i,k,h] B[k,j,h]` on compact column-major c64 items.
+fn batched_c64(
+    n: usize,
+    items: usize,
+) -> (
+    Plan<num_complex::Complex64>,
+    Vec<num_complex::Complex64>,
+    Vec<num_complex::Complex64>,
+) {
+    use tcontract::api::{CSpec, Labels};
+    let spec = |d: &[usize]| {
+        let mut s = vec![1isize];
+        for &x in &d[..d.len() - 1] {
+            s.push(s.last().unwrap() * x as isize);
+        }
+        OperandSpec::new(LayoutSpec::new(d, &s, 0).unwrap())
+    };
+    let problem = Problem::from_labels(
+        DType::C64,
+        spec(&[n, n, items]),
+        spec(&[n, n, items]),
+        CSpec::Absent,
+        spec(&[n, n, items]),
+        &Labels::new(&[0, 1, 3], &[1, 2, 3], &[0, 2, 3]),
+    )
+    .unwrap();
+    let plan = Plan::<num_complex::Complex64>::new(&problem, &PlanConfig::default()).unwrap();
+    assert_eq!(plan.report().algorithm, Algorithm::Faer, "fuses copy-free");
+    let a = (0..n * n * items)
+        .map(|i| num_complex::Complex64::new((i % 13) as f64 - 6.0, (i % 7) as f64 * 0.5 - 1.5))
+        .collect();
+    let b = (0..n * n * items)
+        .map(|i| num_complex::Complex64::new((i % 11) as f64 * 0.25 - 1.0, (i % 5) as f64 - 2.0))
+        .collect();
+    (plan, a, b)
+}
+
+fn run_c64(
+    plan: &Plan<num_complex::Complex64>,
+    n: usize,
+    items: usize,
+    a: &[num_complex::Complex64],
+    b: &[num_complex::Complex64],
+    exec: &mut Exec<'_>,
+) -> Vec<num_complex::Complex64> {
+    let mut d = vec![num_complex::Complex64::new(0.0, 0.0); n * n * items];
+    plan.execute_into(
+        exec,
+        num_complex::Complex64::new(1.0, 0.0),
+        &StridedView::new(a, &[n, n, items], &[1, n as isize, (n * n) as isize], 0).unwrap(),
+        &StridedView::new(b, &[n, n, items], &[1, n as isize, (n * n) as isize], 0).unwrap(),
+        &mut StridedViewMut::new(
+            &mut d,
+            &[n, n, items],
+            &[1, n as isize, (n * n) as isize],
+            0,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    d
+}
+
+/// #308: the chosen faer route (lanes or team) gives the same result as the
+/// serial and the two forced routes, bitwise. `b = 16` takes lanes on the
+/// 8-thread x86 row and `b = 12` takes the team there.
+#[test]
+fn chosen_faer_route_matches_the_forced_routes_bitwise() {
+    use std::time::Duration;
+    use tcontract_exec::{BatchPolicy, BatchStrategy};
+
+    let n = 48;
+    let run_team = |plan: &Plan<num_complex::Complex64>,
+                    items: usize,
+                    a: &[num_complex::Complex64],
+                    b: &[num_complex::Complex64],
+                    policy: BatchPolicy|
+     -> Option<Vec<num_complex::Complex64>> {
+        let sp = threadteam::Pool::builder()
+            .threads(8)
+            .acquire_timeout(Duration::from_secs(10))
+            .build()
+            .ok()?;
+        let team = sp.into_team(8).ok()?;
+        let mut exec = Exec::from_token(team.exec(8), None, policy);
+        Some(run_c64(plan, n, items, a, b, &mut exec))
+    };
+    for items in [16usize, 12] {
+        let (plan, a, b) = batched_c64(n, items);
+        let serial = run_c64(&plan, n, items, &a, &b, &mut Exec::serial());
+        for (name, policy) in [
+            ("Auto", BatchPolicy::default()),
+            ("Outer", BatchPolicy::new(BatchStrategy::Outer)),
+            ("Inner", BatchPolicy::new(BatchStrategy::Inner)),
+        ] {
+            let Some(got) = run_team(&plan, items, &a, &b, policy) else {
+                return;
+            };
+            assert_eq!(got, serial, "{name} b={items} changed the result");
+        }
+    }
+}
