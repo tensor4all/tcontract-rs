@@ -195,9 +195,10 @@ pub struct PackedPlan {
     /// Forced L3 domain count (see [`CacheModel::l3_domains`](super::CacheModel)).
     pub(crate) l3_domains: Option<usize>,
     /// True when the caller explicitly requested a packed-only option (kernel,
-    /// partition, method, blocking, cache model, write-back) or pinned
-    /// [`PlanConfig::isa`]; preserves the five-loop packed driver for explicit
-    /// requests.
+    /// partition, method, blocking, cache model, write-back), pinned
+    /// [`PlanConfig::isa`], or built the plan with a custom kernel selector
+    /// ([`super::Plan::new_with_selector`]); preserves the five-loop packed
+    /// driver and selected kernel for explicit requests.
     pub(crate) explicit_packed: bool,
     /// True when the problem carries a `C` operand (`CSpec::Output` or
     /// `CSpec::Separate`); `false` guarantees `beta == 0` at execution time.
