@@ -406,6 +406,10 @@ unsafe fn emit_slice<T: Element>(
         let dst = core::slice::from_raw_parts_mut(d_ptr, mlen);
         if alpha_one && !conj_d {
             dst.copy_from_slice(acc);
+        } else if alpha_one {
+            for (o, &s) in dst.iter_mut().zip(acc) {
+                *o = s.conj();
+            }
         } else if !conj_d {
             let a = v.alpha;
             for (o, &s) in dst.iter_mut().zip(acc) {
@@ -878,19 +882,36 @@ unsafe fn axpy4_c64_avx512(
         _mm512_storeu_pd(ap.add(off), a);
         j += 4;
     }
-    while j < n {
-        let mut a = acc[j];
-        let u0 = *x0.add(j);
-        let u1 = *x1.add(j);
-        let u2 = *x2.add(j);
-        let u3 = *x3.add(j);
-        if conj_x {
-            a += u0.conj() * ys[0] + u1.conj() * ys[1] + u2.conj() * ys[2] + u3.conj() * ys[3];
-        } else {
-            a += u0 * ys[0] + u1 * ys[1] + u2 * ys[2] + u3 * ys[3];
-        }
-        acc[j] = a;
-        j += 1;
+    // Masked AVX-512F tail executes the exact same lane-wise FMA sequence as
+    // the full vector loop, so worker cuts inside an odd-length input run stay
+    // bitwise identical to single-threaded execution.
+    let rem = n - j;
+    if rem > 0 {
+        let off = 2 * j;
+        let mask: __mmask8 = (1u8 << (2 * rem)) - 1;
+        let mut a = _mm512_maskz_loadu_pd(mask, ap.add(off));
+
+        let v0 = _mm512_maskz_loadu_pd(mask, p0.add(off));
+        let s0 = _mm512_permute_pd::<0b01010101>(v0);
+        a = _mm512_fmadd_pd(v0, yr0, a);
+        a = _mm512_fmadd_pd(s0, yi0, a);
+
+        let v1 = _mm512_maskz_loadu_pd(mask, p1.add(off));
+        let s1 = _mm512_permute_pd::<0b01010101>(v1);
+        a = _mm512_fmadd_pd(v1, yr1, a);
+        a = _mm512_fmadd_pd(s1, yi1, a);
+
+        let v2 = _mm512_maskz_loadu_pd(mask, p2.add(off));
+        let s2 = _mm512_permute_pd::<0b01010101>(v2);
+        a = _mm512_fmadd_pd(v2, yr2, a);
+        a = _mm512_fmadd_pd(s2, yi2, a);
+
+        let v3 = _mm512_maskz_loadu_pd(mask, p3.add(off));
+        let s3 = _mm512_permute_pd::<0b01010101>(v3);
+        a = _mm512_fmadd_pd(v3, yr3, a);
+        a = _mm512_fmadd_pd(s3, yi3, a);
+
+        _mm512_mask_storeu_pd(ap.add(off), mask, a);
     }
 }
 
@@ -929,10 +950,16 @@ unsafe fn axpy1_c64_avx512(
         _mm512_storeu_pd(ap.add(off), a);
         j += 4;
     }
-    while j < n {
-        let u = *xp.add(j);
-        acc[j] += if conj_x { u.conj() * y } else { u * y };
-        j += 1;
+    let rem = n - j;
+    if rem > 0 {
+        let off = 2 * j;
+        let mask: __mmask8 = (1u8 << (2 * rem)) - 1;
+        let mut a = _mm512_maskz_loadu_pd(mask, ap.add(off));
+        let v = _mm512_maskz_loadu_pd(mask, px.add(off));
+        let s = _mm512_permute_pd::<0b01010101>(v);
+        a = _mm512_fmadd_pd(v, yr, a);
+        a = _mm512_fmadd_pd(s, yi, a);
+        _mm512_mask_storeu_pd(ap.add(off), mask, a);
     }
 }
 
@@ -964,9 +991,18 @@ unsafe fn axpy4_f64_avx512(
         _mm512_storeu_pd(ap.add(j), a);
         j += 8;
     }
-    while j < n {
-        acc[j] += *x0.add(j) * ys[0] + *x1.add(j) * ys[1] + *x2.add(j) * ys[2] + *x3.add(j) * ys[3];
-        j += 1;
+    // Masked AVX-512F tail executes the exact same lane-wise FMA sequence as
+    // the full vector loop, so worker cuts inside an odd-length input run stay
+    // bitwise identical to single-threaded execution.
+    let rem = n - j;
+    if rem > 0 {
+        let mask: __mmask8 = (1u8 << rem) - 1;
+        let mut a = _mm512_maskz_loadu_pd(mask, ap.add(j));
+        a = _mm512_fmadd_pd(_mm512_maskz_loadu_pd(mask, x0.add(j)), y0, a);
+        a = _mm512_fmadd_pd(_mm512_maskz_loadu_pd(mask, x1.add(j)), y1, a);
+        a = _mm512_fmadd_pd(_mm512_maskz_loadu_pd(mask, x2.add(j)), y2, a);
+        a = _mm512_fmadd_pd(_mm512_maskz_loadu_pd(mask, x3.add(j)), y3, a);
+        _mm512_mask_storeu_pd(ap.add(j), mask, a);
     }
 }
 
@@ -1174,9 +1210,15 @@ unsafe fn axpy1_f64_avx512(acc: &mut [f64], xp: *const f64, y: f64) {
         _mm512_storeu_pd(ap.add(j), a);
         j += 8;
     }
-    while j < n {
-        acc[j] += *xp.add(j) * y;
-        j += 1;
+    let rem = n - j;
+    if rem > 0 {
+        let mask: __mmask8 = (1u8 << rem) - 1;
+        let a = _mm512_fmadd_pd(
+            _mm512_maskz_loadu_pd(mask, xp.add(j)),
+            yv,
+            _mm512_maskz_loadu_pd(mask, ap.add(j)),
+        );
+        _mm512_mask_storeu_pd(ap.add(j), mask, a);
     }
 }
 
@@ -1925,5 +1967,234 @@ mod tests {
             err_bat < 1e-11,
             "gemv multi-lane BatchLanes mismatch: {err_bat}"
         );
+    }
+
+    #[test]
+    fn gemv_axpy_odd_run_multi_lane_cells_matches_serial_bitwise() {
+        // Regression for #299: 17-row contiguous input runs along `M` with a
+        // multi-lane `Cells` worker cut at row 24 (`m = 17 * 5 = 85`, `chunk = 24`,
+        // `lanes = 4`). Lane 0 processes rows 17..24 as a 7-element tail of the
+        // second 17-row run while serial processes rows 17..25 as a full vector;
+        // masked AVX-512F tails keep every lane bitwise identical across thread counts.
+        let mut cfg = PlanConfig::default();
+        cfg.faer_limit.f64 = Some(1);
+        cfg.faer_limit.c64 = Some(1);
+
+        let tp = threadteam::Pool::builder().threads(4).build().unwrap();
+        let pool = Pool::borrow(&tp);
+
+        // 1) f64: 5 contiguous runs of 17 rows (`m = 85`), `k = 50003` (`k % 4 == 3`
+        // so both `axpy4_f64_avx512` and `axpy1_f64_avx512` run; > 4.2M real MACs
+        // so Auto budget is 4 on every host class).
+        let (run_len, n_runs, k_f64) = (17usize, 5usize, 50_003usize);
+        let m = run_len * n_runs;
+        let dims_a = [k_f64];
+        let strides_a = [1isize];
+        let dims_b = [run_len, k_f64, n_runs];
+        let strides_b = [1isize, run_len as isize, (run_len * k_f64) as isize];
+        let dims_d = [run_len, n_runs];
+        let strides_d = [1isize, run_len as isize];
+
+        let a_f64: Vec<f64> = (0..k_f64)
+            .map(|i| (((i * 13 + 7) % 89) as f64) / 37.0 - 1.15)
+            .collect();
+        let b_f64: Vec<f64> = (0..m * k_f64)
+            .map(|i| (((i * 17 + 3) % 97) as f64) / 41.0 - 1.2)
+            .collect();
+
+        let prob_f64 = Problem::from_labels(
+            DType::F64,
+            OperandSpec::new(LayoutSpec::new(&dims_a, &strides_a, 0).unwrap()),
+            OperandSpec::new(LayoutSpec::new(&dims_b, &strides_b, 0).unwrap()),
+            CSpec::Absent,
+            OperandSpec::new(LayoutSpec::new(&dims_d, &strides_d, 0).unwrap()),
+            &Labels::new(&[0], &[1, 0, 2], &[1, 2]),
+        )
+        .unwrap();
+        let p_ref = Plan::<f64>::new(&prob_f64, &PlanConfig::packed()).unwrap();
+        let p_cand = Plan::<f64>::new(&prob_f64, &cfg).unwrap();
+        assert_eq!(p_cand.report().algorithm, crate::Algorithm::Packed);
+
+        let pp_f64 = PackedPlan::from_problem(&prob_f64, &cfg).unwrap();
+        assert_eq!(pp_f64.b_n.run_structure(), Some((17, 1)));
+        let exec4_check = Exec::new(&pool, 4).unwrap();
+        let narrowed_f64 = p_cand.batch_budget(&exec4_check, 4);
+        assert_eq!(
+            narrowed_f64, 4,
+            "expected full 4-lane Auto budget for odd-run f64 GEMV regression"
+        );
+        if simd_supported::<f64>() {
+            let disp = plan_dispatch::<f64>(&pp_f64, &exec4_check, narrowed_f64)
+                .expect("f64 17-row AXPY must dispatch to direct GEMV on AVX-512F");
+            assert!(disp.use_axpy, "expected AXPY mode for 17-row unit M runs");
+            assert_eq!(disp.kind, PackedRoute::Cells);
+            assert_eq!(disp.lanes, 4);
+            assert_eq!(
+                disp.chunk, 24,
+                "expected f64 worker cut at row 24 inside second 17-row run"
+            );
+        }
+
+        let av = StridedView::new(&a_f64, &dims_a, &strides_a, 0).unwrap();
+        let bv = StridedView::new(&b_f64, &dims_b, &strides_b, 0).unwrap();
+        let alpha_f64 = 1.375;
+        let mut d_ref = vec![0.0f64; m];
+        let mut d_1t = vec![0.0f64; m];
+        p_ref
+            .execute_into(
+                &mut Exec::serial(),
+                alpha_f64,
+                &av,
+                &bv,
+                &mut StridedViewMut::new(&mut d_ref, &dims_d, &strides_d, 0).unwrap(),
+            )
+            .unwrap();
+        p_cand
+            .execute_into(
+                &mut Exec::serial(),
+                alpha_f64,
+                &av,
+                &bv,
+                &mut StridedViewMut::new(&mut d_1t, &dims_d, &strides_d, 0).unwrap(),
+            )
+            .unwrap();
+        let bits_1t: Vec<u64> = d_1t.iter().map(|x| x.to_bits()).collect();
+        for threads in [2usize, 3, 4] {
+            let mut exec = Exec::new(&pool, threads).unwrap();
+            let mut d_pt = vec![0.0f64; m];
+            p_cand
+                .execute_into(
+                    &mut exec,
+                    alpha_f64,
+                    &av,
+                    &bv,
+                    &mut StridedViewMut::new(&mut d_pt, &dims_d, &strides_d, 0).unwrap(),
+                )
+                .unwrap();
+            let bits_pt: Vec<u64> = d_pt.iter().map(|x| x.to_bits()).collect();
+            assert_eq!(
+                bits_1t, bits_pt,
+                "f64 17-row AXPY {threads}T must match 1T bitwise"
+            );
+        }
+        let max_err_f64 = d_1t
+            .iter()
+            .zip(&d_ref)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0f64, f64::max);
+        assert!(
+            max_err_f64 < 1e-9,
+            "f64 17-row AXPY mismatch vs packed ref: {max_err_f64}"
+        );
+
+        // 2) c64: 5 contiguous runs of 17 rows (`m = 85`), `k = 16387` (`k % 4 == 3`
+        // so both `axpy4_c64_avx512` and `axpy1_c64_avx512` run; > 5.5M real MACs),
+        // exercising both unconjugated and conjugated `X`.
+        let k_c64 = 16_387usize;
+        let dims_ac = [k_c64];
+        let dims_bc = [run_len, k_c64, n_runs];
+        let strides_bc = [1isize, run_len as isize, (run_len * k_c64) as isize];
+        let a_c64: Vec<Complex<f64>> = (0..k_c64)
+            .map(|i| {
+                Complex::new(
+                    (((i * 11 + 5) % 83) as f64) / 37.0 - 1.1,
+                    (((i * 7 + 2) % 79) as f64) / 41.0 - 0.95,
+                )
+            })
+            .collect();
+        let b_c64: Vec<Complex<f64>> = (0..m * k_c64)
+            .map(|i| {
+                Complex::new(
+                    (((i * 17 + 3) % 97) as f64) / 43.0 - 1.1,
+                    (((i * 13 + 1) % 89) as f64) / 47.0 - 0.9,
+                )
+            })
+            .collect();
+        let avc = StridedView::new(&a_c64, &dims_ac, &[1], 0).unwrap();
+        let bvc = StridedView::new(&b_c64, &dims_bc, &strides_bc, 0).unwrap();
+        let alpha_c64 = Complex::new(0.85, -0.35);
+
+        for op_x in [Op::Identity, Op::Conjugate] {
+            let prob_c64 = Problem::from_labels(
+                DType::C64,
+                OperandSpec::new(LayoutSpec::new(&dims_ac, &[1], 0).unwrap()),
+                OperandSpec::new(LayoutSpec::new(&dims_bc, &strides_bc, 0).unwrap()).with_op(op_x),
+                CSpec::Absent,
+                OperandSpec::new(LayoutSpec::new(&dims_d, &strides_d, 0).unwrap()),
+                &Labels::new(&[0], &[1, 0, 2], &[1, 2]),
+            )
+            .unwrap();
+            let pc_ref = Plan::<Complex<f64>>::new(&prob_c64, &PlanConfig::packed()).unwrap();
+            let pc_cand = Plan::<Complex<f64>>::new(&prob_c64, &cfg).unwrap();
+            assert_eq!(pc_cand.report().algorithm, crate::Algorithm::Packed);
+
+            let pp_c64 = PackedPlan::from_problem(&prob_c64, &cfg).unwrap();
+            assert_eq!(pp_c64.b_n.run_structure(), Some((17, 1)));
+            let narrowed_c64 = pc_cand.batch_budget(&exec4_check, 4);
+            assert_eq!(narrowed_c64, 4);
+            if simd_supported::<Complex<f64>>() {
+                let disp = plan_dispatch::<Complex<f64>>(&pp_c64, &exec4_check, narrowed_c64)
+                    .expect("c64 17-row AXPY must dispatch to direct GEMV on AVX-512F");
+                assert!(disp.use_axpy);
+                assert_eq!(disp.kind, PackedRoute::Cells);
+                assert_eq!(disp.lanes, 4);
+                assert_eq!(disp.chunk, 24);
+            }
+
+            let mut dc_ref = vec![Complex::new(0.0, 0.0); m];
+            let mut dc_1t = vec![Complex::new(0.0, 0.0); m];
+            pc_ref
+                .execute_into(
+                    &mut Exec::serial(),
+                    alpha_c64,
+                    &avc,
+                    &bvc,
+                    &mut StridedViewMut::new(&mut dc_ref, &dims_d, &strides_d, 0).unwrap(),
+                )
+                .unwrap();
+            pc_cand
+                .execute_into(
+                    &mut Exec::serial(),
+                    alpha_c64,
+                    &avc,
+                    &bvc,
+                    &mut StridedViewMut::new(&mut dc_1t, &dims_d, &strides_d, 0).unwrap(),
+                )
+                .unwrap();
+            let bits_1t: Vec<(u64, u64)> = dc_1t
+                .iter()
+                .map(|z| (z.re.to_bits(), z.im.to_bits()))
+                .collect();
+            for threads in [2usize, 3, 4] {
+                let mut exec = Exec::new(&pool, threads).unwrap();
+                let mut dc_pt = vec![Complex::new(0.0, 0.0); m];
+                pc_cand
+                    .execute_into(
+                        &mut exec,
+                        alpha_c64,
+                        &avc,
+                        &bvc,
+                        &mut StridedViewMut::new(&mut dc_pt, &dims_d, &strides_d, 0).unwrap(),
+                    )
+                    .unwrap();
+                let bits_pt: Vec<(u64, u64)> = dc_pt
+                    .iter()
+                    .map(|z| (z.re.to_bits(), z.im.to_bits()))
+                    .collect();
+                assert_eq!(
+                    bits_1t, bits_pt,
+                    "c64 17-row AXPY ({op_x:?}) {threads}T must match 1T bitwise"
+                );
+            }
+            let max_err_c64 = dc_1t
+                .iter()
+                .zip(&dc_ref)
+                .map(|(x, y)| (*x - *y).norm())
+                .fold(0.0f64, f64::max);
+            assert!(
+                max_err_c64 < 1e-9,
+                "c64 17-row AXPY ({op_x:?}) mismatch vs packed ref: {max_err_c64}"
+            );
+        }
     }
 }
