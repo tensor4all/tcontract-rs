@@ -7,8 +7,9 @@
 //! Combines `m_axes` and `n_axes` sorted by ascending `|sd|` so the innermost
 //! loop streams `D`'s unit-stride axis while holding the other operand scalar
 //! constant, splitting outer iterations (or batches) barrier-free across
-//! threads. For large overwrite-only (`beta == 0`) outputs (`>= 32 MiB`) on
-//! x86-64 with AVX-512F, emits 64-byte-aligned non-temporal streaming stores
+//! threads. For large overwrite-only (`beta == 0`) outputs (`>= 64 MiB`) that
+//! exceed the L3 capacity of the active threads' cores on x86-64 with
+//! AVX-512F, emits 64-byte-aligned non-temporal streaming stores
 //! (`_mm512_stream_pd`) followed by `_mm_sfence()` per worker to eliminate RFO
 //! memory traffic while handling unaligned prefixes/tails with regular stores.
 //!
@@ -24,6 +25,7 @@ use core::mem::size_of;
 #[cfg(any(target_arch = "x86_64", test))]
 use num_complex::Complex;
 use tcontract_exec::{BatchStrategy, Exec};
+use tcontract_kernel::blocking::CacheHierarchy;
 use tcontract_kernel::scatter::{ScatterCursor, ScatterMap};
 use tcontract_kernel::Element;
 
@@ -32,14 +34,17 @@ use crate::plan::{PackedPlan, PackedRoute};
 /// Maximum combined output rank handled on stack for `k == 1` outer products.
 const MAX_OUT_RANK: usize = 32;
 /// Minimum contiguous inner axis length to amortize odometer stepping and
-/// sustain AVX-512F streaming stores.
-const MIN_OUTER_INNER: usize = 16;
+/// sustain AVX-512F streaming stores. Measured at 1 MiB f64 / 2 MiB c64:
+/// inner extent 16 loses to the packed driver (1.58x / 1.18x slower), while
+/// inner extent 32 wins (0.95x / 0.84x).
+const MIN_OUTER_INNER: usize = 32;
 /// Minimum output volume (bytes) to bypass the packed driver for `k == 1`.
 const MIN_OUTER_BYTES: u64 = 1024 * 1024;
-/// Minimum total output size (bytes) to enable non-temporal streaming stores
-/// when `beta == 0` (exceeds L2/L3 residency so bypassing RFO strictly saves
-/// DRAM traffic).
-const NT_STORE_MIN_BYTES: u64 = 32 * 1024 * 1024;
+/// Minimum output size (bytes) before non-temporal stores are considered.
+/// They also require the output to exceed the active threads' L3 capacity:
+/// a 32 MiB output fits a 32 MiB L3 domain and is faster with regular stores,
+/// while 64 MiB c64 still wins with non-temporal stores.
+const NT_STORE_MIN_BYTES: u64 = 64 * 1024 * 1024;
 /// Streaming bandwidth policy (bytes/ns per core) for width selection.
 const BYTES_PER_NS: f64 = 20.0;
 
@@ -49,6 +54,26 @@ fn have_avx512f() -> bool {
     use std::sync::OnceLock;
     static YES: OnceLock<bool> = OnceLock::new();
     *YES.get_or_init(|| std::is_x86_feature_detected!("avx512f"))
+}
+
+/// Whether non-temporal streaming stores are allowed for an output of
+/// `out_bytes` split across `width` active workers. Regular stores are used
+/// when the output fits the L3 capacity of the active threads' cores or is
+/// below the minimum streaming volume.
+fn nt_store_allowed_with(out_bytes: u64, width: usize, h: &CacheHierarchy) -> bool {
+    if out_bytes < NT_STORE_MIN_BYTES {
+        return false;
+    }
+    let Some(l3) = h.l3 else {
+        return true;
+    };
+    let capacity = (l3.size as u64).saturating_mul(h.l3_domains(width) as u64);
+    out_bytes > capacity
+}
+
+#[inline]
+fn nt_store_allowed(out_bytes: u64, width: usize) -> bool {
+    nt_store_allowed_with(out_bytes, width, &tcontract_kernel::blocking::hierarchy())
 }
 
 #[inline]
@@ -340,7 +365,7 @@ pub(crate) unsafe fn try_execute_outer_k1<T: Element>(
 
     let (c_ptr, hc) = (d.cast_const(), &plan.h_d);
     let batch = plan.stats.batch;
-    let use_nt = disp.inner.sd == 1 && disp.out_bytes >= NT_STORE_MIN_BYTES;
+    let use_nt = disp.inner.sd == 1 && nt_store_allowed(disp.out_bytes, disp.lanes);
     let ptrs = OuterPtrs { a, b, c: c_ptr, d };
     let inner = disp.inner;
     let outer = &disp.outer;
@@ -918,9 +943,9 @@ mod tests {
             .fold(0.0f64, f64::max);
         assert!(max_err < 1e-11, "f64 outer_k1 mismatch: {max_err}");
 
-        // 2) End-to-end >= 32 MiB NT streaming (c64 and f64) with an unaligned
+        // 2) End-to-end >= 64 MiB NT streaming (c64 and f64) with an unaligned
         // +1 element destination offset at 4T.
-        let (mc, nc) = (256usize, 8192usize); // 2,097,152 c64 = 32 MiB
+        let (mc, nc) = (512usize, 8192usize); // 4,194,304 c64 = 64 MiB
         let ac: Vec<Complex<f64>> = (0..mc)
             .map(|i| Complex::new((i as f64) * 0.01 - 1.0, (i as f64) * -0.02 + 0.5))
             .collect();
@@ -966,7 +991,7 @@ mod tests {
             }
         }
 
-        let (mf, nf) = (512usize, 8192usize); // 4,194,304 f64 = 32 MiB
+        let (mf, nf) = (1024usize, 8192usize); // 8,388,608 f64 = 64 MiB
         let af: Vec<f64> = (0..mf).map(|i| (i as f64) * 0.005 - 1.1).collect();
         let bf: Vec<f64> = (0..nf).map(|j| ((j % 89) as f64) * 0.02 - 0.9).collect();
         let prob_f64_nt = Problem::from_labels(
@@ -1274,6 +1299,213 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// Inner-axis extent is the fast-path guard: one element below
+    /// `MIN_OUTER_INNER` stays on the packed driver (bitwise equal to
+    /// `PlanConfig::packed`), while the threshold itself takes `outer_k1`
+    /// and agrees with the packed reference.
+    #[test]
+    fn outer_k1_inner_extent_guard_border() {
+        fn check_f64(m: usize, fast: bool) {
+            let n = (MIN_OUTER_BYTES as usize).div_ceil(m * size_of::<f64>());
+            let a: Vec<f64> = (0..m).map(|i| (i as f64) * 0.013 - 1.5).collect();
+            let b: Vec<f64> = (0..n).map(|i| (i as f64) * -0.007 + 2.0).collect();
+            let prob = Problem::from_labels(
+                DType::F64,
+                OperandSpec::new(LayoutSpec::new(&[m], &[1], 0).unwrap()),
+                OperandSpec::new(LayoutSpec::new(&[n], &[1], 0).unwrap()),
+                CSpec::Absent,
+                OperandSpec::new(LayoutSpec::new(&[m, n], &[1, m as isize], 0).unwrap()),
+                &Labels::new(&[0], &[1], &[0, 1]),
+            )
+            .unwrap();
+            let mut cfg = PlanConfig::default();
+            cfg.faer_limit.f64 = Some(1);
+            if simd_supported::<f64>() {
+                let pp = PackedPlan::from_problem(&prob, &cfg).unwrap();
+                assert_eq!(
+                    route::<f64>(&pp, &Exec::serial(), 1).is_some(),
+                    fast,
+                    "f64 inner extent {m}: route eligibility"
+                );
+            }
+            let p_ref = Plan::<f64>::new(&prob, &PlanConfig::packed()).unwrap();
+            let p_def = Plan::<f64>::new(&prob, &cfg).unwrap();
+            let av = StridedView::new(&a, &[m], &[1], 0).unwrap();
+            let bv = StridedView::new(&b, &[n], &[1], 0).unwrap();
+            let mut d_ref = vec![0.0f64; m * n];
+            let mut d_def = vec![0.0f64; m * n];
+            p_ref
+                .execute_into(
+                    &mut Exec::serial(),
+                    1.35,
+                    &av,
+                    &bv,
+                    &mut StridedViewMut::new(&mut d_ref, &[m, n], &[1, m as isize], 0).unwrap(),
+                )
+                .unwrap();
+            p_def
+                .execute_into(
+                    &mut Exec::serial(),
+                    1.35,
+                    &av,
+                    &bv,
+                    &mut StridedViewMut::new(&mut d_def, &[m, n], &[1, m as isize], 0).unwrap(),
+                )
+                .unwrap();
+            if fast {
+                let max_err = d_def
+                    .iter()
+                    .zip(&d_ref)
+                    .map(|(x, y)| (x - y).abs())
+                    .fold(0.0f64, f64::max);
+                assert!(max_err < 1e-11, "f64 inner extent {m}: {max_err}");
+            } else {
+                assert_eq!(
+                    d_def, d_ref,
+                    "f64 inner extent {m} must match packed bitwise"
+                );
+            }
+        }
+
+        fn check_c64(m: usize, fast: bool) {
+            let n = (MIN_OUTER_BYTES as usize).div_ceil(m * size_of::<Complex<f64>>());
+            let a: Vec<Complex<f64>> = (0..m)
+                .map(|i| Complex::new((i as f64) * 0.013 - 1.5, (i as f64) * 0.007 + 0.5))
+                .collect();
+            let b: Vec<Complex<f64>> = (0..n)
+                .map(|i| Complex::new((i as f64) * -0.007 + 2.0, (i as f64) * 0.005 - 0.4))
+                .collect();
+            let prob = Problem::from_labels(
+                DType::C64,
+                OperandSpec::new(LayoutSpec::new(&[m], &[1], 0).unwrap()),
+                OperandSpec::new(LayoutSpec::new(&[n], &[1], 0).unwrap()),
+                CSpec::Absent,
+                OperandSpec::new(LayoutSpec::new(&[m, n], &[1, m as isize], 0).unwrap()),
+                &Labels::new(&[0], &[1], &[0, 1]),
+            )
+            .unwrap();
+            let mut cfg = PlanConfig::default();
+            cfg.faer_limit.c64 = Some(1);
+            if simd_supported::<Complex<f64>>() {
+                let pp = PackedPlan::from_problem(&prob, &cfg).unwrap();
+                assert_eq!(
+                    route::<Complex<f64>>(&pp, &Exec::serial(), 1).is_some(),
+                    fast,
+                    "c64 inner extent {m}: route eligibility"
+                );
+            }
+            let p_ref = Plan::<Complex<f64>>::new(&prob, &PlanConfig::packed()).unwrap();
+            let p_def = Plan::<Complex<f64>>::new(&prob, &cfg).unwrap();
+            let av = StridedView::new(&a, &[m], &[1], 0).unwrap();
+            let bv = StridedView::new(&b, &[n], &[1], 0).unwrap();
+            let alpha = Complex::new(1.1, -0.3);
+            let mut d_ref = vec![Complex::new(0.0, 0.0); m * n];
+            let mut d_def = vec![Complex::new(0.0, 0.0); m * n];
+            p_ref
+                .execute_into(
+                    &mut Exec::serial(),
+                    alpha,
+                    &av,
+                    &bv,
+                    &mut StridedViewMut::new(&mut d_ref, &[m, n], &[1, m as isize], 0).unwrap(),
+                )
+                .unwrap();
+            p_def
+                .execute_into(
+                    &mut Exec::serial(),
+                    alpha,
+                    &av,
+                    &bv,
+                    &mut StridedViewMut::new(&mut d_def, &[m, n], &[1, m as isize], 0).unwrap(),
+                )
+                .unwrap();
+            if fast {
+                let max_err = d_def
+                    .iter()
+                    .zip(&d_ref)
+                    .map(|(x, y)| (*x - *y).norm())
+                    .fold(0.0f64, f64::max);
+                assert!(max_err < 1e-11, "c64 inner extent {m}: {max_err}");
+            } else {
+                assert_eq!(
+                    d_def, d_ref,
+                    "c64 inner extent {m} must match packed bitwise"
+                );
+            }
+        }
+
+        check_f64(MIN_OUTER_INNER - 1, false);
+        check_f64(MIN_OUTER_INNER, true);
+        check_c64(MIN_OUTER_INNER - 1, false);
+        check_c64(MIN_OUTER_INNER, true);
+    }
+
+    /// Non-temporal stores are chosen only above the minimum streaming volume
+    /// and above the L3 capacity of the active threads' cores. Both sides of
+    /// the border produce the same values.
+    #[test]
+    fn outer_k1_nt_store_rule_border() {
+        let mut h = tcontract_kernel::blocking::BUILTIN;
+        h.l3 = Some(tcontract_kernel::blocking::CacheLevel {
+            level: 3,
+            size: 32 * 1024 * 1024,
+            line: 64,
+            ways: 16,
+            sets: 32 * 1024 * 1024 / (64 * 16),
+            shared_by: 8,
+        });
+        // 8 workers in one 32 MiB L3 domain: 32 MiB fits, 64 MiB exceeds it.
+        assert!(!nt_store_allowed_with(32 * 1024 * 1024, 8, &h));
+        assert!(nt_store_allowed_with(NT_STORE_MIN_BYTES, 8, &h));
+
+        // Small L3: the minimum streaming volume is the border.
+        let mut small = h;
+        small.l3.as_mut().unwrap().size = 8 * 1024 * 1024;
+        assert!(!nt_store_allowed_with(NT_STORE_MIN_BYTES - 1, 8, &small));
+        assert!(nt_store_allowed_with(NT_STORE_MIN_BYTES, 8, &small));
+
+        // Equal to the L3 capacity fits; one byte over streams.
+        let mut exact = h;
+        exact.l3.as_mut().unwrap().size = NT_STORE_MIN_BYTES as usize;
+        assert!(!nt_store_allowed_with(NT_STORE_MIN_BYTES, 8, &exact));
+        assert!(nt_store_allowed_with(NT_STORE_MIN_BYTES + 1, 8, &exact));
+
+        // Spanning two 32 MiB domains counts both domains' capacity.
+        let mut chiplet = h;
+        chiplet.l3.as_mut().unwrap().shared_by = 4;
+        assert!(!nt_store_allowed_with(NT_STORE_MIN_BYTES, 8, &chiplet));
+        assert!(nt_store_allowed_with(NT_STORE_MIN_BYTES + 1, 8, &chiplet));
+
+        // The border decision drives the store body; both sides match scalar.
+        let src: Vec<f64> = (0..45).map(|i| (i as f64) * 0.13 - 2.0).collect();
+        let want: Vec<f64> = src.iter().map(|x| *x * 0.8 * -1.3).collect();
+        for (bytes, expected_nt) in [(NT_STORE_MIN_BYTES - 1, false), (NT_STORE_MIN_BYTES, true)] {
+            let use_nt = nt_store_allowed_with(bytes, 8, &small);
+            assert_eq!(use_nt, expected_nt);
+            let mut dst = vec![0.0f64; src.len()];
+            // SAFETY: `src` and `dst` hold `src.len()` elements.
+            let used = unsafe {
+                let used = scale_contig_store(
+                    src.as_ptr(),
+                    dst.as_mut_ptr(),
+                    src.len(),
+                    0.8,
+                    -1.3,
+                    false,
+                    false,
+                    use_nt,
+                );
+                #[cfg(target_arch = "x86_64")]
+                if used {
+                    core::arch::x86_64::_mm_sfence();
+                }
+                used
+            };
+            assert_eq!(used, expected_nt && simd_supported::<f64>());
+            assert_eq!(dst, want);
         }
     }
 
