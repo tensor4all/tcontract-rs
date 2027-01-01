@@ -455,3 +455,235 @@ fn a_builtin_fallback_is_explicit() {
     assert_eq!(report.family_id, "ref.f64.real.4x4");
     assert_eq!(report.origin, tcontract_kernel::Origin::Portable);
 }
+
+mod selector_bypass_regression {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    use strided_view::{StridedView, StridedViewMut};
+    use tcontract::api::{CSpec, DType, Labels, LayoutSpec, OperandSpec, Problem};
+    use tcontract::{Algorithm, Plan, PlanConfig};
+    use tcontract_exec::Exec;
+    use tcontract_kernel::{
+        portable, Axis, BAccess, Blocksizes, CPref, CUpdate, Caps, CpuFeatures, Isa, KernelCatalog,
+        KernelFamily, KernelImpl, Origin, UkrAux, UkrFn,
+    };
+
+    static LOCK: Mutex<()> = Mutex::new(());
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    static IN_PLACE_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static SCRATCH_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static D_LO: AtomicUsize = AtomicUsize::new(0);
+    static D_HI: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe fn recording_direct_4x4(
+        m: usize,
+        n: usize,
+        k: usize,
+        d: *mut f64,
+        rs_d: isize,
+        cs_d: isize,
+        a: *const f64,
+        a_cs: isize,
+        b: *const f64,
+        b_rs: isize,
+        b_cs: isize,
+        alpha_d: f64,
+        beta_ab: f64,
+        aux: &UkrAux<f64>,
+    ) {
+        CALLS.fetch_add(1, Ordering::Relaxed);
+        let addr = d as usize;
+        let lo = D_LO.load(Ordering::Relaxed);
+        let hi = D_HI.load(Ordering::Relaxed);
+        if addr >= lo && addr < hi {
+            IN_PLACE_CALLS.fetch_add(1, Ordering::Relaxed);
+        } else {
+            SCRATCH_CALLS.fetch_add(1, Ordering::Relaxed);
+        }
+        // SAFETY: forwards the exact micro-kernel contract unchanged.
+        unsafe {
+            portable::real_direct::<f64, 4, 4>(
+                m, n, k, d, rs_d, cs_d, a, a_cs, b, b_rs, b_cs, alpha_d, beta_ab, aux,
+            );
+        }
+    }
+
+    static F64_RECORDING_DIRECT: KernelFamily<f64> = KernelFamily {
+        id: "custom.f64.recording.direct.4x4",
+        origin: Origin::External {
+            crate_name: "tcontract-tests",
+            license: "MIT OR Apache-2.0",
+        },
+        isa: Isa::Portable,
+        required: CpuFeatures::NONE,
+        imp: KernelImpl::Reference,
+        priority: 0,
+        complex: None,
+        mr: 4,
+        nr: 4,
+        a_per_k: 4,
+        b_per_k: 4,
+        tile_bound: 16,
+        c_pref: CPref::Any,
+        ukr: UkrFn::Direct(recording_direct_4x4),
+        edge: None,
+        b_access: BAccess::Direct {
+            unit_stride: Axis::Col,
+        },
+        c_update: CUpdate::Direct,
+        blocks: Blocksizes {
+            mc: (64, 64),
+            kc: (256, 256),
+            nc: (1024, 1024),
+        },
+        caps: Caps {
+            scatter_pack: true,
+            conj_a: true,
+            conj_b: true,
+        },
+        opaque: core::ptr::null(),
+        inner: None,
+        allow_auto: false,
+    };
+
+    fn recording_catalog() -> KernelCatalog<f64> {
+        static LIST: [&KernelFamily<f64>; 1] = [&F64_RECORDING_DIRECT];
+        // SAFETY: static immutable descriptor satisfying the 4x4 Direct ABI.
+        unsafe { KernelCatalog::<f64>::from_static_families(&LIST) }.unwrap()
+    }
+
+    fn reset_counters(d: &[f64]) {
+        let lo = d.as_ptr() as usize;
+        let hi = lo + std::mem::size_of_val(d);
+        D_LO.store(lo, Ordering::Relaxed);
+        D_HI.store(hi, Ordering::Relaxed);
+        CALLS.store(0, Ordering::Relaxed);
+        IN_PLACE_CALLS.store(0, Ordering::Relaxed);
+        SCRATCH_CALLS.store(0, Ordering::Relaxed);
+    }
+
+    fn matmul_no_c(m: usize, n: usize, k: usize) -> Problem {
+        let spec = |dims: &[usize], strides: &[isize]| {
+            OperandSpec::new(LayoutSpec::new(dims, strides, 0).unwrap())
+        };
+        Problem::from_labels(
+            DType::F64,
+            spec(&[m, k], &[1, m as isize]),
+            spec(&[k, n], &[1, k as isize]),
+            CSpec::Absent,
+            spec(&[m, n], &[1, m as isize]),
+            &Labels::new(&[0, 2], &[2, 1], &[0, 1]),
+        )
+        .unwrap()
+    }
+
+    fn run_and_check(m: usize, n: usize, k: usize, alpha: f64) -> (usize, usize, usize) {
+        let _guard = LOCK.lock().unwrap();
+        let cat = recording_catalog();
+        let prob = matmul_no_c(m, n, k);
+        let plan =
+            Plan::<f64>::new_with_selector(&prob, &PlanConfig::default(), &cat, &mut |_, cands| {
+                Ok(cands[0].handle)
+            })
+            .unwrap();
+        assert_eq!(plan.report().algorithm, Algorithm::Packed);
+        assert_eq!(
+            plan.report().packed.as_ref().unwrap().family_id,
+            F64_RECORDING_DIRECT.id
+        );
+
+        let a: Vec<f64> = (0..m * k)
+            .map(|idx| {
+                let i = idx % m;
+                let p = idx / m;
+                ((i % 7) as f64 - 3.0) + (p as f64)
+            })
+            .collect();
+        let b: Vec<f64> = (0..k * n)
+            .map(|idx| {
+                let p = idx % k;
+                let j = idx / k;
+                ((j % 5) as f64 - 2.0) + 2.0 * (p as f64)
+            })
+            .collect();
+        let mut d = vec![f64::NAN; m * n];
+        reset_counters(&d);
+
+        let av = StridedView::new(&a, &[m, k], &[1, m as isize], 0).unwrap();
+        let bv = StridedView::new(&b, &[k, n], &[1, k as isize], 0).unwrap();
+        let mut dv = StridedViewMut::new(&mut d, &[m, n], &[1, m as isize], 0).unwrap();
+        plan.execute_into(&mut Exec::serial(), alpha, &av, &bv, &mut dv)
+            .unwrap();
+
+        for j in 0..n {
+            for i in 0..m {
+                let mut sum = 0.0;
+                for p in 0..k {
+                    sum += a[i + m * p] * b[p + k * j];
+                }
+                assert_eq!(
+                    d[i + m * j],
+                    alpha * sum,
+                    "mismatch at ({i}, {j}) for {m}x{n}x{k}"
+                );
+            }
+        }
+        (
+            CALLS.load(Ordering::Relaxed),
+            IN_PLACE_CALLS.load(Ordering::Relaxed),
+            SCRATCH_CALLS.load(Ordering::Relaxed),
+        )
+    }
+
+    #[test]
+    fn selected_kernel_is_not_bypassed_by_gemv_fast_path() {
+        // Both `(m > 1, n == 1)` and `(m == 1, n > 1)` satisfy the GEMV fast
+        // path when `explicit_packed` is false.
+        let (calls, in_place, scratch) = run_and_check(16, 1, 4, 2.0);
+        assert_eq!(
+            calls, 4,
+            "selected 4x4 Direct kernel must serve 16x1x4 GEMV"
+        );
+        assert_eq!(in_place, 4);
+        assert_eq!(scratch, 0);
+
+        let (calls, in_place, scratch) = run_and_check(1, 16, 4, 2.0);
+        assert_eq!(
+            calls, 4,
+            "selected 4x4 Direct kernel must serve 1x16x4 GEMV"
+        );
+        assert_eq!(in_place, 4);
+        assert_eq!(scratch, 0);
+    }
+
+    #[test]
+    fn selected_kernel_is_not_bypassed_by_outer_k1_fast_path() {
+        // 256 x 512 x 1 f64 (1 MiB output, CSpec::Absent) satisfies the
+        // `k == 1` outer-product fast path when `explicit_packed` is false.
+        let expected_tiles = (256 / 4) * (512 / 4);
+        let (calls, in_place, scratch) = run_and_check(256, 512, 1, 2.0);
+        assert_eq!(
+            calls, expected_tiles,
+            "selected 4x4 Direct kernel must serve 256x512x1 outer product"
+        );
+        assert_eq!(in_place, expected_tiles);
+        assert_eq!(scratch, 0);
+    }
+
+    #[test]
+    fn selected_direct_kernel_is_not_diverted_to_scratch_by_nt_slab() {
+        // 32 x 131_072 x 2 f64 (32 MiB output, k <= 16, m <= mc, m*nr = 128
+        // elems = 1024 B multiple of 64, beta = 0) satisfies `nt_slab_eligible`
+        // when `explicit_packed` is false, which would replace the Direct
+        // kernel's in-place update with scratch-tile emission.
+        let expected_tiles = (32 / 4) * (131_072 / 4);
+        let (calls, in_place, scratch) = run_and_check(32, 131_072, 2, 2.5);
+        assert_eq!(calls, expected_tiles);
+        assert_eq!(
+            in_place, expected_tiles,
+            "Direct kernel must update D in place rather than emit into scratch for NT slab"
+        );
+        assert_eq!(scratch, 0);
+    }
+}
