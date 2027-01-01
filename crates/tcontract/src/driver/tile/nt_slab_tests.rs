@@ -323,12 +323,15 @@ fn default_faer_plan_matches_packed_within_rounding_1t_and_4t() {
     let k = case.k as f64;
     let bound = (k + 5.0) * f64::EPSILON * norm1(&case.alpha) * k * max1(&case.a) * max1(&case.b);
     let check = |label: &str, got: &[Complex<f64>]| {
-        let err = got
-            .iter()
-            .zip(&d_ref)
-            .map(|(x, y)| norm1(&(x - y)))
-            .fold(0.0, f64::max);
-        assert!(err <= bound, "{label}: max abs error {err:e} > {bound:e}");
+        assert_eq!(got.len(), d_ref.len(), "{label}: length");
+        // Element by element: a NaN error fails `<=`, where a fold by `f64::max` drops it.
+        for (i, (x, y)) in got.iter().zip(&d_ref).enumerate() {
+            let err = norm1(&(x - y));
+            assert!(
+                err <= bound,
+                "{label}: element {i}: {x} vs {y}, abs error {err:e} not within {bound:e}"
+            );
+        }
     };
     check("faer 1T", &case.run_plan(&p_faer, &mut Exec::serial()).0);
     with_four_threads(|exec| check("faer 4T", &case.run_plan(&p_faer, exec).0));
