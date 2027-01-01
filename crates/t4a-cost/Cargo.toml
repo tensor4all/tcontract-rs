@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 license = "MIT OR Apache-2.0"
 publish = true
+repository = "https://github.com/tensor4all/tcontract-rs"
+homepage = "https://github.com/tensor4all/tcontract-rs"
+documentation = "https://docs.rs/t4a-cost"
 description = "Neutral cost-model types for the tensor4all stack: the host CPU class of offline-fitted rows, a provider's item time at a width, and the generic fitted row behind it"
 readme = "README.md"
 
