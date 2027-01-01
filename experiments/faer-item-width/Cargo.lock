@@ -812,7 +812,7 @@ dependencies = [
 
 [[package]]
 name = "t4a-cost"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "t4a-desc"
@@ -956,7 +956,7 @@ dependencies = [
 
 [[package]]
 name = "tcontract"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "colmat",
  "num-complex",
@@ -975,7 +975,7 @@ dependencies = [
 
 [[package]]
 name = "tcontract-exec"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "colmat",
  "t4a-cost",
@@ -985,7 +985,7 @@ dependencies = [
 
 [[package]]
 name = "tcontract-kernel"
-version = "0.18.1"
+version = "0.18.2"
 dependencies = [
  "num-complex",
 ]
