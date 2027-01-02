@@ -89,7 +89,7 @@ pub(crate) mod sealed {
         #[allow(clippy::too_many_arguments)] // INVARIANT: the GEMM argument set.
         unsafe fn matmul_uninit(
             mnk: (usize, usize, usize),
-            d: *mut Self,
+            d: *mut MaybeUninit<Self>,
             d_strides: (isize, isize),
             a: *const Self,
             a_strides: (isize, isize),
@@ -176,7 +176,7 @@ pub(crate) mod sealed {
 
                 unsafe fn matmul_uninit(
                     (m, n, k): (usize, usize, usize),
-                    d: *mut Self,
+                    d: *mut MaybeUninit<Self>,
                     (drs, dcs): (isize, isize),
                     a: *const Self,
                     (ars, acs): (isize, isize),
@@ -193,13 +193,7 @@ pub(crate) mod sealed {
                         (
                             MatRef::<$t>::from_raw_parts(a, m, k, ars, acs),
                             MatRef::<$t>::from_raw_parts(b, k, n, brs, bcs),
-                            MatUninitMut::<$t>::from_raw_parts_mut(
-                                d as *mut MaybeUninit<$t>,
-                                m,
-                                n,
-                                drs,
-                                dcs,
-                            ),
+                            MatUninitMut::<$t>::from_raw_parts_mut(d, m, n, drs, dcs),
                         )
                     };
                     let conj = |c: bool| if c { Conj::Yes } else { Conj::No };
@@ -262,7 +256,7 @@ pub(crate) mod sealed {
 
         unsafe fn matmul_uninit(
             _mnk: (usize, usize, usize),
-            _d: *mut Self,
+            _d: *mut MaybeUninit<Self>,
             _d_strides: (isize, isize),
             _a: *const Self,
             _a_strides: (isize, isize),

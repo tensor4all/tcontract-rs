@@ -2,6 +2,7 @@
 //! of a compact column-major faer plan without building views or acquiring an
 //! `Exec` token per call (tensor4all/tcontract-rs#297).
 
+use core::mem::MaybeUninit;
 use tcontract_exec::Exec;
 
 use super::{Plan, SmallGemm, Strategy};
@@ -9,7 +10,7 @@ use crate::api::scalar::sealed::Sealed;
 use crate::api::Scalar;
 use crate::strategy::small_gemm;
 
-type SmallSerialKernel<T> = fn(&[T], &[T], &mut [T], T);
+type SmallSerialKernel<T> = fn(&[T], &[T], &mut [MaybeUninit<T>], T);
 
 /// A prepared one-item serial GEMM step for a compact column-major plan.
 ///
@@ -82,19 +83,23 @@ impl<T: Scalar> Copy for SerialOneItem<T> {}
 fn small_kernel<T: Scalar, const N: usize, const CA: bool, const CB: bool>(
     a: &[T],
     b: &[T],
-    d: &mut [T],
+    d: &mut [MaybeUninit<T>],
     alpha: T,
 ) {
-    // SAFETY: `execute_into` checked slice lengths >= N*N for all three;
-    // `d` is an exclusive slice borrow disjoint from `a` and `b`, and is only
-    // written because `accumulate` is false. `MaybeUninit<T>` has `T`'s layout.
-    unsafe {
-        let d = core::slice::from_raw_parts_mut(
-            d.as_mut_ptr() as *mut core::mem::MaybeUninit<T>,
-            d.len(),
-        );
-        small_gemm::matmul_compact::<T, N>(false, d, a, CA, b, CB, alpha);
-    }
+    // SAFETY: `execute_into` and `execute_into_uninit` checked slice lengths
+    // >= N*N for all three; `d` is an exclusive slice borrow disjoint from
+    // `a` and `b`, and is only written because `accumulate` is false.
+    unsafe { small_gemm::matmul_compact::<T, N>(false, d, a, CA, b, CB, alpha) };
+}
+
+/// Reinterpret an initialized mutable slice as `MaybeUninit` for a
+/// full-overwrite call: `MaybeUninit<T>` has `T`'s layout and the callee
+/// writes every element without reading the old value.
+#[inline]
+fn as_uninit_mut<T>(d: &mut [T]) -> &mut [MaybeUninit<T>] {
+    // SAFETY: `MaybeUninit<T>` has the same size and alignment as `T`; the
+    // exclusive borrow keeps aliasing rules, and the callee only writes.
+    unsafe { core::slice::from_raw_parts_mut(d.as_mut_ptr().cast(), d.len()) }
 }
 
 impl<T: Scalar> Plan<T> {
@@ -290,7 +295,12 @@ impl<T: Scalar> SerialOneItem<T> {
             return false;
         }
         if let Some(f) = self.small {
-            f(&a[..self.na], &b[..self.nb], &mut d[..self.nd], alpha);
+            f(
+                &a[..self.na],
+                &b[..self.nb],
+                as_uninit_mut(&mut d[..self.nd]),
+                alpha,
+            );
             return true;
         }
         // SAFETY: slices above cover every element of the m*n, m*k and k*n
@@ -300,6 +310,76 @@ impl<T: Scalar> SerialOneItem<T> {
         unsafe {
             <T as Sealed>::matmul(
                 false,
+                (self.m, self.n, self.k),
+                d.as_mut_ptr(),
+                (1, self.ms),
+                a.as_ptr(),
+                (1, self.ms),
+                self.conj_a,
+                b.as_ptr(),
+                (1, self.ks),
+                self.conj_b,
+                alpha,
+                faer::Par::Seq,
+            );
+        }
+        true
+    }
+
+    /// Overwrite `d[..m*n]` with `alpha * op_A(A) * op_B(B)` for compact
+    /// column-major slices `a` (`m * k`) and `b` (`k * n`), serially on the
+    /// calling thread, writing into an uninitialised output slice.
+    ///
+    /// The output's previous contents are never read: every element of
+    /// `d[..m*n]` is initialized before this returns, and any trailing slice
+    /// elements are left alone. Otherwise this is
+    /// [`execute_into`](Self::execute_into) with the same length checks and
+    /// the same arithmetic: returns `false` without writing anything when a
+    /// slice is shorter than its operand.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use core::mem::MaybeUninit;
+    /// use tcontract::api::{CSpec, DType, Labels, LayoutSpec, OperandSpec, Problem};
+    /// use tcontract::{Plan, PlanConfig};
+    /// use tcontract_exec::Exec;
+    ///
+    /// let l = |d: &[usize]| OperandSpec::new(LayoutSpec::new(d, &[1, d[0] as isize], 0).unwrap());
+    /// let p = Problem::from_labels(
+    ///     DType::F64, l(&[2, 2]), l(&[2, 2]), CSpec::Absent, l(&[2, 2]),
+    ///     &Labels::new(&[0, 2], &[2, 1], &[0, 1]),
+    /// ).unwrap();
+    /// let plan = Plan::<f64>::new(&p, &PlanConfig::default()).unwrap();
+    /// let entry = plan.serial_one_item(&Exec::serial()).unwrap();
+    /// let mut d = [MaybeUninit::<f64>::uninit(); 4];
+    /// assert!(entry.execute_into_uninit(1.0, &[1.0, 2.0, 3.0, 4.0], &[1.0, 0.0, 0.0, 1.0], &mut d));
+    /// // SAFETY: `execute_into_uninit` returned true, so `d[..4]` is initialized.
+    /// assert_eq!(unsafe { d[0].assume_init() }, 1.0);
+    /// ```
+    #[must_use = "false means nothing was written and the general plan entry should run"]
+    #[inline]
+    pub fn execute_into_uninit(
+        &self,
+        alpha: T,
+        a: &[T],
+        b: &[T],
+        d: &mut [MaybeUninit<T>],
+    ) -> bool {
+        if a.len() < self.na || b.len() < self.nb || d.len() < self.nd {
+            return false;
+        }
+        if let Some(f) = self.small {
+            f(&a[..self.na], &b[..self.nb], &mut d[..self.nd], alpha);
+            return true;
+        }
+        // SAFETY: slices above cover every element of the m*n, m*k and k*n
+        // matrices; construction checked compact column-major strides
+        // `(1, m)`, `(1, k)`, `(1, m)`, `d` is an exclusive borrow, so the
+        // caller's slice borrows cannot alias `a` or `b`, and the callee
+        // writes every element of `d[..m*n]` without reading it.
+        unsafe {
+            <T as Sealed>::matmul_uninit(
                 (self.m, self.n, self.k),
                 d.as_mut_ptr(),
                 (1, self.ms),

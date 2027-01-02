@@ -445,3 +445,98 @@ fn short_slices_write_nothing_and_zero_alpha_scales_product() {
         assert_eq!(d, vec![sentinel; ld]);
     }
 }
+
+#[test]
+fn execute_into_uninit_matches_execute_into_bytes_and_refuses_short_slices() {
+    use std::mem::MaybeUninit;
+
+    fn check<T: Case>(label: &str, m: usize, n: usize, k: usize, check_bytes: bool) {
+        let plan = Plan::<T>::new(
+            &matmul_problem::<T>(m, n, k, true, false, false),
+            &PlanConfig::default(),
+        )
+        .unwrap();
+        let entry = plan
+            .serial_one_item(&Exec::serial())
+            .unwrap_or_else(|| panic!("{label}: compact one-item plan must have an entry"));
+        let trailing = T::make(1, 7)[0];
+        let sentinel = T::make(1, 9)[0];
+        for &alpha in T::alphas().iter() {
+            let a = T::make(m * k, 31);
+            let b = T::make(k * n, 47);
+            let mut initialized = vec![trailing; m * n + 2];
+            assert!(entry.execute_into(alpha, &a, &b, &mut initialized));
+            let mut uninit: Vec<MaybeUninit<T>> =
+                (0..m * n).map(|_| MaybeUninit::uninit()).collect();
+            uninit.extend((0..2).map(|_| MaybeUninit::new(trailing)));
+            assert!(entry.execute_into_uninit(alpha, &a, &b, &mut uninit));
+            let mut prefilled: Vec<MaybeUninit<T>> =
+                (0..m * n).map(|_| MaybeUninit::new(sentinel)).collect();
+            prefilled.extend((0..2).map(|_| MaybeUninit::new(trailing)));
+            assert!(entry.execute_into_uninit(alpha, &a, &b, &mut prefilled));
+
+            let len = std::mem::size_of::<T>() * m * n;
+            // SAFETY: `execute_into` initialized `initialized[..m*n]`, and both
+            // `execute_into_uninit` calls returned true so the corresponding
+            // prefixes of `uninit` and `prefilled` are initialized; all slices
+            // are live for the comparison.
+            let (want, got, got2) = unsafe {
+                (
+                    std::slice::from_raw_parts(initialized.as_ptr().cast::<u8>(), len),
+                    std::slice::from_raw_parts(uninit.as_ptr().cast::<u8>(), len),
+                    std::slice::from_raw_parts(prefilled.as_ptr().cast::<u8>(), len),
+                )
+            };
+            assert_eq!(
+                got, got2,
+                "{label} {m}x{n}x{k} alpha: output depends on prior contents"
+            );
+            if check_bytes {
+                assert_eq!(got, want, "{label} {m}x{n}x{k} alpha: output bytes differ");
+            }
+            for x in uninit[m * n..].iter().chain(&prefilled[m * n..]) {
+                // SAFETY: these trailing elements were initialized above.
+                let v = unsafe { x.assume_init() };
+                assert_eq!(
+                    v.bits(),
+                    trailing.bits(),
+                    "{label} {m}x{n}x{k}: trailing element written"
+                );
+            }
+
+            for (la, lb, ld) in [
+                (m * k - 1, k * n, m * n),
+                (m * k, k * n - 1, m * n),
+                (m * k, k * n, m * n - 1),
+            ] {
+                let mut d0 = vec![sentinel; ld];
+                let mut d1: Vec<MaybeUninit<T>> =
+                    (0..ld).map(|_| MaybeUninit::new(sentinel)).collect();
+                let r0 = entry.execute_into(alpha, &a[..la], &b[..lb], &mut d0);
+                let r1 = entry.execute_into_uninit(alpha, &a[..la], &b[..lb], &mut d1);
+                assert_eq!(r0, r1, "{label} {m}x{n}x{k}: short-slice refusal differs");
+                assert!(!r0 && !r1, "{label} {m}x{n}x{k}: short slice was accepted");
+                assert!(d0.iter().all(|v| v.bits() == sentinel.bits()));
+                for x in &d1 {
+                    // SAFETY: `d1` was initialized with `sentinel` above.
+                    assert_eq!(unsafe { x.assume_init() }.bits(), sentinel.bits());
+                }
+            }
+        }
+    }
+
+    // Fixed-size small-GEMM shapes, plus general faer shapes above colmat's
+    // 16^3 nano-GEMM threshold (where the replace and uninit entries take the
+    // same kernel); `check_bytes` compares the output bit for bit.
+    for (m, n, k) in [(2usize, 2, 2), (3, 3, 3), (17, 17, 17), (20, 15, 15)] {
+        check::<f64>("f64", m, n, k, true);
+        check::<Complex64>("c64", m, n, k, true);
+    }
+    check::<f64>("f64", 5, 5, 5, true);
+    // General faer shapes below the threshold and extent-1 shapes still never
+    // read the prior output and refuse short slices like `execute_into`.
+    for (m, n, k) in [(6usize, 6, 6), (5, 5, 5), (6, 1, 8)] {
+        check::<f64>("f64", m, n, k, false);
+        check::<Complex64>("c64", m, n, k, false);
+    }
+}
