@@ -5,7 +5,7 @@
 
 use std::num::NonZeroUsize;
 
-use num_complex::Complex64;
+use num_complex::{Complex32, Complex64};
 use strided_view::{StridedView, StridedViewMut};
 use tcontract::api::{
     CSpec, DType, DotGeneral, Labels, LayoutSpec, Op, OperandSpec, Problem, Scalar,
@@ -47,6 +47,43 @@ impl Case for f64 {
     }
     fn dtype() -> DType {
         DType::F64
+    }
+}
+
+impl Case for f32 {
+    fn make(len: usize, seed: u64) -> Vec<Self> {
+        lcg(len, seed).into_iter().map(|x| x as f32).collect()
+    }
+    fn alphas() -> [Self; 3] {
+        [1.0, 0.75, -1.3]
+    }
+    fn bits(&self) -> (u64, u64) {
+        (self.to_bits() as u64, 0)
+    }
+    fn dtype() -> DType {
+        DType::F32
+    }
+}
+
+impl Case for Complex32 {
+    fn make(len: usize, seed: u64) -> Vec<Self> {
+        lcg(2 * len, seed)
+            .chunks_exact(2)
+            .map(|c| Complex32::new(c[0] as f32, c[1] as f32))
+            .collect()
+    }
+    fn alphas() -> [Self; 3] {
+        [
+            Complex32::new(1.0, 0.0),
+            Complex32::new(0.75, 0.0),
+            Complex32::new(-1.3, 0.4),
+        ]
+    }
+    fn bits(&self) -> (u64, u64) {
+        (self.re.to_bits() as u64, self.im.to_bits() as u64)
+    }
+    fn dtype() -> DType {
+        DType::C32
     }
 }
 
@@ -529,14 +566,18 @@ fn execute_into_uninit_matches_execute_into_bytes_and_refuses_short_slices() {
     // 16^3 nano-GEMM threshold (where the replace and uninit entries take the
     // same kernel); `check_bytes` compares the output bit for bit.
     for (m, n, k) in [(2usize, 2, 2), (3, 3, 3), (17, 17, 17), (20, 15, 15)] {
+        check::<f32>("f32", m, n, k, true);
         check::<f64>("f64", m, n, k, true);
+        check::<Complex32>("c32", m, n, k, true);
         check::<Complex64>("c64", m, n, k, true);
     }
     check::<f64>("f64", 5, 5, 5, true);
     // General faer shapes below the threshold and extent-1 shapes still never
     // read the prior output and refuse short slices like `execute_into`.
     for (m, n, k) in [(6usize, 6, 6), (5, 5, 5), (6, 1, 8)] {
+        check::<f32>("f32", m, n, k, false);
         check::<f64>("f64", m, n, k, false);
+        check::<Complex32>("c32", m, n, k, false);
         check::<Complex64>("c64", m, n, k, false);
     }
 }
