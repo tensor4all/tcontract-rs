@@ -10,7 +10,7 @@ use strided_view::{StridedView, StridedViewMut};
 use tcontract::api::{
     CSpec, DType, DotGeneral, Labels, LayoutSpec, Op, OperandSpec, Problem, Scalar,
 };
-use tcontract::{Algorithm, Plan, PlanConfig, SmallGemm};
+use tcontract::{Algorithm, Plan, PlanConfig, SliceAccumulationSource, SmallGemm};
 use tcontract_exec::{BatchPolicy, BatchStrategy, Exec, Pool};
 use tcontract_kernel::Element;
 
@@ -21,6 +21,8 @@ trait Case: Scalar + core::fmt::Debug {
     fn alphas() -> [Self; 3];
     fn bits(&self) -> (u64, u64);
     fn dtype() -> DType;
+    fn max_abs_diff(a: Self, b: Self) -> f64;
+    fn tolerance() -> f64;
 }
 
 fn lcg(n: usize, mut x: u64) -> Vec<f64> {
@@ -48,6 +50,12 @@ impl Case for f64 {
     fn dtype() -> DType {
         DType::F64
     }
+    fn max_abs_diff(a: Self, b: Self) -> f64 {
+        (a - b).abs()
+    }
+    fn tolerance() -> f64 {
+        1e-9
+    }
 }
 
 impl Case for f32 {
@@ -62,6 +70,12 @@ impl Case for f32 {
     }
     fn dtype() -> DType {
         DType::F32
+    }
+    fn max_abs_diff(a: Self, b: Self) -> f64 {
+        (a - b).abs() as f64
+    }
+    fn tolerance() -> f64 {
+        1e-3
     }
 }
 
@@ -85,6 +99,12 @@ impl Case for Complex32 {
     fn dtype() -> DType {
         DType::C32
     }
+    fn max_abs_diff(a: Self, b: Self) -> f64 {
+        (a.re - b.re).abs().max((a.im - b.im).abs()) as f64
+    }
+    fn tolerance() -> f64 {
+        1e-3
+    }
 }
 
 impl Case for Complex64 {
@@ -106,6 +126,12 @@ impl Case for Complex64 {
     }
     fn dtype() -> DType {
         DType::C64
+    }
+    fn max_abs_diff(a: Self, b: Self) -> f64 {
+        (a.re - b.re).abs().max((a.im - b.im).abs())
+    }
+    fn tolerance() -> f64 {
+        1e-9
     }
 }
 
@@ -487,14 +513,23 @@ fn short_slices_write_nothing_and_zero_alpha_scales_product() {
 fn execute_into_uninit_matches_execute_into_bytes_and_refuses_short_slices() {
     use std::mem::MaybeUninit;
 
-    fn check<T: Case>(label: &str, m: usize, n: usize, k: usize, check_bytes: bool) {
+    fn check<T: Case>(
+        label: &str,
+        m: usize,
+        n: usize,
+        k: usize,
+        ca: bool,
+        cb: bool,
+        check_bytes: bool,
+    ) {
         let plan = Plan::<T>::new(
-            &matmul_problem::<T>(m, n, k, true, false, false),
+            &matmul_problem::<T>(m, n, k, ca, cb, false),
             &PlanConfig::default(),
         )
         .unwrap();
+        let mut exec = Exec::serial();
         let entry = plan
-            .serial_one_item(&Exec::serial())
+            .serial_one_item(&exec)
             .unwrap_or_else(|| panic!("{label}: compact one-item plan must have an entry"));
         let trailing = T::make(1, 7)[0];
         let sentinel = T::make(1, 9)[0];
@@ -530,6 +565,36 @@ fn execute_into_uninit_matches_execute_into_bytes_and_refuses_short_slices() {
             );
             if check_bytes {
                 assert_eq!(got, want, "{label} {m}x{n}x{k} alpha: output bytes differ");
+            } else {
+                let mut fresh: Vec<MaybeUninit<T>> =
+                    (0..m * n).map(|_| MaybeUninit::uninit()).collect();
+                let fresh_out = plan
+                    .execute_uninit_slices(
+                        &mut exec,
+                        alpha,
+                        (&a, 0),
+                        (&b, 0),
+                        <T as Element>::zero(),
+                        SliceAccumulationSource::Absent,
+                        (&mut fresh, 0),
+                    )
+                    .unwrap();
+                assert_eq!(fresh_out.len(), m * n);
+                for i in 0..m * n {
+                    // SAFETY: `execute_into_uninit` returned true, so
+                    // `uninit[i]` is initialized; `fresh_out` is initialized.
+                    let got_v = unsafe { uninit[i].assume_init() };
+                    assert_eq!(
+                        got_v.bits(),
+                        fresh_out[i].bits(),
+                        "{label} {m}x{n}x{k} alpha: differs from execute_uninit_slices"
+                    );
+                    let diff = T::max_abs_diff(initialized[i], got_v);
+                    assert!(
+                        diff <= T::tolerance(),
+                        "{label} {m}x{n}x{k} alpha: differs from execute_into by {diff}"
+                    );
+                }
             }
             for x in uninit[m * n..].iter().chain(&prefilled[m * n..]) {
                 // SAFETY: these trailing elements were initialized above.
@@ -566,18 +631,26 @@ fn execute_into_uninit_matches_execute_into_bytes_and_refuses_short_slices() {
     // 16^3 nano-GEMM threshold (where the replace and uninit entries take the
     // same kernel); `check_bytes` compares the output bit for bit.
     for (m, n, k) in [(2usize, 2, 2), (3, 3, 3), (17, 17, 17), (20, 15, 15)] {
-        check::<f32>("f32", m, n, k, true);
-        check::<f64>("f64", m, n, k, true);
-        check::<Complex32>("c32", m, n, k, true);
-        check::<Complex64>("c64", m, n, k, true);
+        check::<f32>("f32", m, n, k, true, false, true);
+        check::<f64>("f64", m, n, k, true, false, true);
+        check::<Complex32>("c32", m, n, k, true, false, true);
+        check::<Complex64>("c64", m, n, k, true, false, true);
     }
-    check::<f64>("f64", 5, 5, 5, true);
     // General faer shapes below the threshold and extent-1 shapes still never
-    // read the prior output and refuse short slices like `execute_into`.
-    for (m, n, k) in [(6usize, 6, 6), (5, 5, 5), (6, 1, 8)] {
-        check::<f32>("f32", m, n, k, false);
-        check::<f64>("f64", m, n, k, false);
-        check::<Complex32>("c32", m, n, k, false);
-        check::<Complex64>("c64", m, n, k, false);
+    // read the prior output and refuse short slices like `execute_into`; they
+    // match `execute_uninit_slices` bitwise and `execute_into` numerically.
+    // `f64` 5x5x5 takes the fixed-size kernel and matches `execute_into` too.
+    for (m, n, k) in [(6usize, 6, 6), (5, 5, 5), (6, 1, 8), (1, 7, 5)] {
+        check::<f32>("f32", m, n, k, true, false, false);
+        check::<f64>("f64", m, n, k, true, false, (m, n, k) == (5, 5, 5));
+        check::<Complex32>("c32", m, n, k, true, false, false);
+        check::<Complex64>("c64", m, n, k, true, false, false);
+    }
+    // Conjugated B on general and extent-1 shapes.
+    for (m, n, k) in [(6usize, 6, 6), (5, 5, 5), (1, 7, 5)] {
+        check::<f32>("f32", m, n, k, true, true, false);
+        check::<f64>("f64", m, n, k, true, true, false);
+        check::<Complex32>("c32", m, n, k, true, true, false);
+        check::<Complex64>("c64", m, n, k, true, true, false);
     }
 }

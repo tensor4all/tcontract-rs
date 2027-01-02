@@ -95,10 +95,18 @@ fn small_kernel<T: Scalar, const N: usize, const CA: bool, const CB: bool>(
 /// Reinterpret an initialized mutable slice as `MaybeUninit` for a
 /// full-overwrite call: `MaybeUninit<T>` has `T`'s layout and the callee
 /// writes every element without reading the old value.
+///
+/// # Safety
+///
+/// The caller must ensure that every element of the returned slice is
+/// overwritten with an initialized `T` before the borrow ends (never left
+/// uninitialized), and that nothing reads the old contents as uninitialized.
+/// Otherwise the original slice would contain uninitialized bytes where `T`
+/// values are assumed.
 #[inline]
-fn as_uninit_mut<T>(d: &mut [T]) -> &mut [MaybeUninit<T>] {
+unsafe fn as_uninit_mut<T: Copy>(d: &mut [T]) -> &mut [MaybeUninit<T>] {
     // SAFETY: `MaybeUninit<T>` has the same size and alignment as `T`; the
-    // exclusive borrow keeps aliasing rules, and the callee only writes.
+    // exclusive borrow keeps aliasing rules, and the caller overwrites all.
     unsafe { core::slice::from_raw_parts_mut(d.as_mut_ptr().cast(), d.len()) }
 }
 
@@ -295,12 +303,11 @@ impl<T: Scalar> SerialOneItem<T> {
             return false;
         }
         if let Some(f) = self.small {
-            f(
-                &a[..self.na],
-                &b[..self.nb],
-                as_uninit_mut(&mut d[..self.nd]),
-                alpha,
-            );
+            // SAFETY: `self.small` only names a `small_kernel` that calls
+            // `matmul_compact(false, ...)`, which writes an initialized `T`
+            // into every element of the output and never reads the old value.
+            let out = unsafe { as_uninit_mut(&mut d[..self.nd]) };
+            f(&a[..self.na], &b[..self.nb], out, alpha);
             return true;
         }
         // SAFETY: slices above cover every element of the m*n, m*k and k*n
@@ -332,10 +339,14 @@ impl<T: Scalar> SerialOneItem<T> {
     ///
     /// The output's previous contents are never read: every element of
     /// `d[..m*n]` is initialized before this returns, and any trailing slice
-    /// elements are left alone. Otherwise this is
-    /// [`execute_into`](Self::execute_into) with the same length checks and
-    /// the same arithmetic: returns `false` without writing anything when a
-    /// slice is shorter than its operand.
+    /// elements are left alone. Length checks and short-slice refusal match
+    /// [`execute_into`](Self::execute_into): returns `false` without writing
+    /// anything when a slice is shorter than its operand. The result matches
+    /// [`Plan::execute_uninit_slices`] bitwise for the same plan and executor;
+    /// it can differ in the last bit from `execute_into`, because on x86_64
+    /// AVX2/AVX-512 the initialized path takes colmat's nano-GEMM/GEMM for
+    /// small sizes (below 16^3) and column-major `n == 1`, while this uninit
+    /// path skips those kernels.
     ///
     /// # Examples
     ///
