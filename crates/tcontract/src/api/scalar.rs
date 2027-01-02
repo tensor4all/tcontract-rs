@@ -171,7 +171,24 @@ pub(crate) mod sealed {
                     };
                     let conj = |c: bool| if c { Conj::Yes } else { Conj::No };
                     let accum = if accumulate { Accum::Add } else { Accum::Replace };
-                    matmul_with_conj(dm, accum, am, conj(conj_a), bm, conj(conj_b), alpha, par);
+                    // Keep the provider body out of the raw-view adapter so
+                    // thin LTO can inline the adapter independently (#317).
+                    #[inline(never)]
+                    #[allow(clippy::too_many_arguments)] // INVARIANT: the provider's GEMM argument set.
+                    fn matmul_kernel(
+                        dm: MatMut<'_, $t>,
+                        accum: Accum,
+                        am: MatRef<'_, $t>,
+                        conj_a: Conj,
+                        bm: MatRef<'_, $t>,
+                        conj_b: Conj,
+                        alpha: $t,
+                        par: faer::Par<'_>,
+                    ) {
+                        matmul_with_conj(dm, accum, am, conj_a, bm, conj_b, alpha, par);
+                    }
+
+                    matmul_kernel(dm, accum, am, conj(conj_a), bm, conj(conj_b), alpha, par);
                 }
 
                 unsafe fn matmul_uninit(
