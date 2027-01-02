@@ -33,6 +33,18 @@
 //!   entry rejects `beta ≠ 0` itself and asks
 //!   [`GemmBatch::check_fresh_cover`] for the layout half.
 //!
+//! # Strong-zero semantics
+//!
+//! `alpha` and `beta` follow reference BLAS's strong-zero rule, which every
+//! consumer must preserve:
+//!
+//! - `beta = 0` does not read `C`, so a NaN or Inf in `C` does not propagate;
+//! - `alpha = 0` gives `beta·C` without reading `A` or `B`, as in reference
+//!   BLAS.
+//!
+//! A backend that multiplies through instead of branching on zero produces
+//! `0·Inf = NaN` and violates this contract.
+//!
 //! # Mapping to cuBLAS and CUTLASS
 //!
 //! Checked against `cublas_api.h` of cuBLAS 13.1.1 and against
