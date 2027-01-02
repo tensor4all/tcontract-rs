@@ -17,7 +17,11 @@ without depending on each other (tensor4all/tcontract-rs#209).
 Offsets, not pointers, keep the CPU API safe: a GPU backend turns base +
 offset into its pointer arrays once at its own prepare time. `alpha` and
 `beta` are execute arguments of the consuming plan, not part of the
-descriptor. The field-by-field mapping to `cublasGemmGroupedBatchedEx` and to
-CUTLASS `GemmGrouped::Arguments` is in the rustdoc of the `gemm` module, and
+descriptor, and follow reference-BLAS strong-zero semantics: `beta = 0` does
+not read `C` (NaN or Inf in `C` does not propagate), and `alpha = 0` gives
+`beta·C` without reading `A` or `B`; a backend that multiplies through
+produces `0·Inf = NaN` and violates the contract. The field-by-field mapping
+to `cublasGemmGroupedBatchedEx` and to CUTLASS `GemmGrouped::Arguments` is in
+the rustdoc of the `gemm` module, and
 the mapping to cuTENSOR's block-sparse tensor descriptor is in the rustdoc of
 the `block_sparse` module.

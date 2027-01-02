@@ -54,7 +54,11 @@ pub struct GemmOps {
 ///
 /// `op(A)` is `m×k`, `op(B)` is `k×n` and `C` is `m×n`;
 /// `C ← alpha·op(A)·op(B) + beta·C` in place. Offsets are measured in
-/// elements from the start of one base buffer per operand.
+/// elements from the start of one base buffer per operand. `alpha` and `beta`
+/// have reference-BLAS strong-zero semantics: `beta = 0` reads no `C` (NaN or
+/// Inf in `C` does not propagate), and `alpha = 0` gives `beta·C` without
+/// reading `A` or `B` (see the
+/// [module documentation](super#strong-zero-semantics)).
 ///
 /// The stored matrices are `m×k` (`A`, op N) or `k×m` (`A`, op T/C), `k×n` or
 /// `n×k` for `B`, and `m×n` for `C`, each with its leading dimension as the
