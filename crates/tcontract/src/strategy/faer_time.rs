@@ -16,7 +16,7 @@
 //! at(1) = fixed_ns + work,  work = W / muladds_per_ns
 //! at(w) = fixed_ns + parallel_ns + work * min(1, r * L) + r * task_elem_ns * (rows_t + cols_t) * k
 //!         + per_width_ns * (w - 1)
-//!         + (slow * work + slow_per_width_ns * (w - 1)  if n > 3 * nr * w)
+//!         + (min(slow * work, slow_cap_ns) + slow_per_width_ns * (w - 1)  if n > 3 * nr * w)
 //! r     = ceil(P / w),  P = ceil(m / (2 mr)) * ceil(n / 32)
 //! L     = rows_t * cols_t / (m n),  rows_t = min(m, 2 mr),  cols_t = min(n, 32)
 //! ```
@@ -38,9 +38,12 @@
 //! of a row block waits on the participant packing it (`claim_pack`); measured,
 //! it costs about the same 2-5 us per participant whatever the work (f64
 //! `80 x 512 x 40`, 16 tasks: 0.82-0.90x width 1 at widths 5 to 11, 2.3x at 16,
-//! 0.44x at 43, out of the band). The band's work-proportional share `slow * work`
-//! is not capped: large products extrapolate it and can stay serial at narrow
-//! budgets (tensor4all/tcontract-rs#215, open until a clean reverse-order sweep).
+//! 0.44x at 43, out of the band). The band's share of the work, `slow * work`, was
+//! fitted on extents up to 512; `slow_cap_ns` bounds it, because on larger products
+//! it made the parallel times 1.7 to 3.9 times too long and kept a 2048^3 f64 product
+//! serial at budgets 2 to 4 (tensor4all/tcontract-rs#215). Only f64 has parallel rows
+//! above 512, so only f64 has a cap: products with `slow * work <= slow_cap_ns` and
+//! the other dtypes are priced as before.
 //! The memory-traffic floor (tensor4all/tcontract-rs#276) lives in the advisory
 //! estimate path (`Plan::estimate_with_traffic`, `tcontract_exec::host::bytes_per_ns`)
 //! and is intentionally not fed into `work` for width selection here: forced
@@ -70,13 +73,15 @@ use tcontract_exec::{BatchStrategy, Exec};
 use crate::api::DType;
 
 /// One fitted row (see the module documentation): the fit's parameters in an
-/// `ItemFit`, and faer's one fitted feature beside them, the cost per element of
-/// moving a task's operands. The task partition and the slow band are faer's own
-/// rule ([`item_time`]), not data.
+/// `ItemFit`, and faer's two beside them: the cost per element of moving a task's
+/// operands, and the upper bound in nanoseconds of the slow band's share of the work
+/// (infinite: not bounded). The task partition and the slow band's widths are faer's
+/// own rule ([`item_time`]), not data.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Row {
     fit: ItemFit,
     task_elem_ns: f64,
+    slow_cap_ns: f64,
 }
 
 /// `GenuineIntel` family 6 model 85 with 96 logical CPUs: 2 x Xeon Platinum 9242
@@ -85,6 +90,12 @@ pub(crate) struct Row {
 /// 96. Fitted by `experiments/faer-item-width/fit.py` on the 1331 shapes `m, n, k`
 /// in {16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512} at 13 widths, two rounds
 /// (`results/fit2-*`). `muladds_per_ns` counts four per complex multiply-add.
+///
+/// The f64 `slow_cap_ns` is fitted by `slow_cap.py` from the parallel times of
+/// `N^3` products up to 2048 on threadteam 0.7.4 and t4a-private-gemm-x86 0.1.34
+/// (`results/issue215-f64`): the smallest cap of a 25 us grid that puts no further
+/// product of the 2026-11 sweeps above 1.25x width 1. `gain_margin` stays the one
+/// derived without the cap (with it: 0.236), so smaller products decide as before.
 const XEON_9242_2S: [(DType, Row); 4] = [
     (
         DType::F32,
@@ -99,6 +110,7 @@ const XEON_9242_2S: [(DType, Row); 4] = [
                 gain_margin: 0.202,
             },
             task_elem_ns: 0.0,
+            slow_cap_ns: f64::INFINITY,
         },
     ),
     (
@@ -114,6 +126,7 @@ const XEON_9242_2S: [(DType, Row); 4] = [
                 gain_margin: 0.264,
             },
             task_elem_ns: 0.1,
+            slow_cap_ns: 100_000.0,
         },
     ),
     (
@@ -129,6 +142,7 @@ const XEON_9242_2S: [(DType, Row); 4] = [
                 gain_margin: 0.254,
             },
             task_elem_ns: 0.2,
+            slow_cap_ns: f64::INFINITY,
         },
     ),
     (
@@ -144,6 +158,7 @@ const XEON_9242_2S: [(DType, Row); 4] = [
                 gain_margin: 0.287,
             },
             task_elem_ns: 0.6,
+            slow_cap_ns: f64::INFINITY,
         },
     ),
 ];
@@ -238,8 +253,15 @@ pub(crate) fn item_time(
     // therefore stay at the previous width (1) until multi-width measurements
     // exist; the traffic floor remains active in the estimate path
     // (`Plan::estimate_with_traffic` and `tcontract_exec::host::bytes_per_ns`).
-    row.fit
-        .item_time(muladds, tasks, share, task_ns, n.div_ceil(3 * nr))
+    row.fit.item_time_with_bounds(
+        muladds,
+        0.0,
+        tasks,
+        share,
+        task_ns,
+        n.div_ceil(3 * nr),
+        row.slow_cap_ns,
+    )
 }
 
 #[cfg(test)]

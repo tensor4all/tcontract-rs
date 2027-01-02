@@ -173,15 +173,190 @@ fn decided_width(
         .width_within_row::<f64>(exec, budget, row)
 }
 
-/// The slow band's work term is `slow * work` at every size: no cap overrides
-/// the measured band on large products (tensor4all/tcontract-rs#215).
+/// The slow band's share of the work is bounded on f64, the one dtype with
+/// parallel rows above 512, and `slow * work` at every size on the others
+/// (tensor4all/tcontract-rs#215). Below the bound f64 is priced as before.
 #[test]
-fn slow_band_work_term_is_not_capped_issue_215() {
-    for dtype in [DType::F32, DType::F64, DType::C32, DType::C64] {
+fn slow_band_work_term_is_capped_on_f64_only_issue_215() {
+    let time = |dtype, n: usize| {
         let row = row_of(&xeon(96), dtype).expect("row");
-        let muladds = 2048.0_f64.powi(3);
-        let t = item_time(row, dtype, (2048, 2048, 2048), muladds);
+        (row, item_time(row, dtype, (n, n, n), (n as f64).powi(3)))
+    };
+    for dtype in [DType::F32, DType::C32, DType::C64] {
+        let (row, t) = time(dtype, 2048);
         assert_eq!(t.slow_ns, row.fit.slow * t.work_ns, "{dtype:?}");
+    }
+    let (row, large) = time(DType::F64, 2048);
+    assert_eq!(large.slow_ns, row.slow_cap_ns);
+    let (row, small) = time(DType::F64, 192);
+    assert_eq!(small.slow_ns, row.fit.slow * small.work_ns);
+}
+
+/// A team token of eight slots priced and rated as host class `class`, so a width
+/// does not depend on the machine that runs the test.
+fn with_class_exec<R>(
+    class: tcontract_exec::host::HostClass,
+    f: impl FnOnce(&tcontract_exec::Exec<'_>) -> R,
+) -> R {
+    use tcontract_exec::{BatchPolicy, WorkModel};
+
+    let pool = threadteam::Pool::builder()
+        .threads(8)
+        .dispatch_costs(threadteam::DispatchCosts::for_class(class))
+        .acquire_timeout(std::time::Duration::from_secs(10))
+        .build()
+        .expect("pool");
+    let team = pool.into_team(8).expect("team");
+    let model =
+        WorkModel::default().with_muladds_per_ns(tcontract_exec::host::muladds_per_ns_of(class));
+    let policy = BatchPolicy::default().with_model(model);
+    let exec = tcontract_exec::Exec::from_token(team.exec(8), None, policy);
+    f(&exec)
+}
+
+/// The item width and the predicted nanoseconds at widths one and `budget`
+/// (dispatch included) of an f64 `n^3` product on a host of class `key`.
+fn cube_prediction(
+    exec: &tcontract_exec::Exec<'_>,
+    key: &CpuClass,
+    n: usize,
+    budget: usize,
+) -> (usize, f64, f64) {
+    let row = row_of(key, DType::F64);
+    let width = crate::strategy::faer::plan(&f64_faer_problem(n, n, n))
+        .expect("faer plan")
+        .decision_with_row::<f64>(exec, budget, row)
+        .item_threads;
+    let muladds = (n as f64).powi(3);
+    let at = |w: usize| match row {
+        Some(row) => item_time(row, DType::F64, (n, n, n), muladds).at(w),
+        None => muladds / exec.batch_policy().model.muladds_per_ns / w as f64,
+    };
+    let dispatch = std::num::NonZeroUsize::new(budget)
+        .filter(|w| w.get() > 1)
+        .map_or(0.0, |w| {
+            exec.token_ref().dispatch_cost(w).as_secs_f64() * 1e9
+        });
+    (width, at(1), at(budget) + dispatch)
+}
+
+/// tensor4all/tcontract-rs#215: on the fitted Xeon class an f64 `N^3` product
+/// uses its whole budget wherever that was measured faster, and the predicted
+/// parallel time at `N >= 512` is within 1.25x of the measured one. The rows are
+/// those of `experiments/faer-item-width/results/issue215-f64/square.csv`.
+#[test]
+fn large_f64_products_use_narrow_budgets_on_the_fitted_class_issue_215() {
+    // (N, [(budget, measured ms at the full budget)])
+    const MEASURED: [(usize, [(usize, f64); 5]); 4] = [
+        (
+            256,
+            [(2, 0.213), (3, 0.159), (4, 0.115), (6, 0.0819), (8, 0.0658)],
+        ),
+        (
+            512,
+            [(2, 1.94), (3, 1.28), (4, 1.01), (6, 0.684), (8, 0.554)],
+        ),
+        (1024, [(2, 15.8), (3, 10.4), (4, 7.93), (6, 5.37), (8, 4.4)]),
+        (
+            2048,
+            [(2, 132.0), (3, 89.5), (4, 68.2), (6, 43.0), (8, 34.7)],
+        ),
+    ];
+    with_class_exec(tcontract_exec::host::HostClass::X86_64Avx512, |exec| {
+        for (n, rows) in MEASURED {
+            for (budget, measured_ms) in rows {
+                let (width, _, parallel) = cube_prediction(exec, &xeon(96), n, budget);
+                // 256^3 at two threads is the one row left serial: the band
+                // still prices products of this size from the 2026-11 sweeps.
+                let want = if (n, budget) == (256, 2) { 1 } else { budget };
+                assert_eq!(width, want, "{n}^3 at budget {budget}");
+                if n >= 512 {
+                    let ratio = parallel * 1e-6 / measured_ms;
+                    assert!(
+                        (0.8..=1.25).contains(&ratio),
+                        "{n}^3 at budget {budget}: predicted / measured {ratio}"
+                    );
+                }
+            }
+        }
+    });
+}
+
+/// The CPU and dispatch classes of two hosts without a fitted row: evo2 (Ryzen AI
+/// MAX+ 395) and keyaki (EPYC 7702P).
+fn unfitted_hosts() -> [(&'static str, CpuClass, tcontract_exec::host::HostClass); 2] {
+    use tcontract_exec::host::HostClass;
+
+    let amd = |family, model, cpus| CpuClass {
+        vendor: "AuthenticAMD".into(),
+        family,
+        model,
+        cpus,
+    };
+    [
+        ("evo2", amd(26, 112, 32), HostClass::X86_64Avx512),
+        ("keyaki", amd(23, 49, 64), HostClass::X86_64Avx2),
+    ]
+}
+
+/// A host without a row does not read the fitted terms at all: its width is the
+/// token's ideal-division rule, so no change of a row can move it
+/// (tensor4all/tcontract-rs#215).
+#[test]
+fn hosts_without_a_row_keep_ideal_division_issue_215() {
+    for (host, key, class) in unfitted_hosts() {
+        for dtype in [DType::F32, DType::F64, DType::C32, DType::C64] {
+            assert_eq!(row_of(&key, dtype), None, "{host} {dtype:?}");
+        }
+        with_class_exec(class, |exec| {
+            for n in [64_usize, 256, 512, 1024, 2048] {
+                for budget in 1..=8 {
+                    let (width, serial, _) = cube_prediction(exec, &key, n, budget);
+                    assert_eq!(
+                        width,
+                        exec.width_for_within(budget, serial, 1),
+                        "{host}: {n}^3 at budget {budget}"
+                    );
+                }
+            }
+        });
+    }
+}
+
+/// Prints the item width and the predicted times of f64 `N^3` products at budgets
+/// 1 to 8, for the fitted class, evo2 and keyaki (computed from their classes, on
+/// any machine) and for the host that runs it:
+/// `cargo test -p tcontract --lib print_item_width_tables -- --ignored --nocapture`.
+#[test]
+#[ignore = "prints tables for a report"]
+fn print_item_width_tables() {
+    use tcontract_exec::host::HostClass;
+
+    let mut hosts = vec![("Xeon 9242", xeon(96), HostClass::X86_64Avx512)];
+    hosts.extend(unfitted_hosts());
+    if let Some(key) = CpuClass::detect() {
+        hosts.push(("this host", key.clone(), HostClass::detect()));
+    }
+    for (host, key, class) in hosts {
+        let row = match row_of(&key, DType::F64) {
+            Some(_) => "fitted row",
+            None => "no row, ideal division",
+        };
+        println!("\n{host}: {key:?}, {}, {row}", class.name());
+        println!("| N | budget | execution_width | predicted w=1 / w=b (ms) |");
+        println!("| ---: | ---: | ---: | ---: |");
+        with_class_exec(class, |exec| {
+            for n in [256, 512, 1024, 2048] {
+                for budget in 1..=8 {
+                    let (width, serial, parallel) = cube_prediction(exec, &key, n, budget);
+                    println!(
+                        "| {n} | {budget} | {width} | {:.4} / {:.4} |",
+                        serial * 1e-6,
+                        parallel * 1e-6
+                    );
+                }
+            }
+        });
     }
 }
 
