@@ -499,7 +499,7 @@ impl FaerPlan {
                 // internally and multiplies as `Replace` would.
                 FaerWrite::Fresh => <T as Sealed>::matmul_uninit(
                     (m, n, k),
-                    d,
+                    d.cast(),
                     d_strides,
                     a,
                     a_strides,

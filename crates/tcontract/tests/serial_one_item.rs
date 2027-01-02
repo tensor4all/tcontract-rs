@@ -5,12 +5,12 @@
 
 use std::num::NonZeroUsize;
 
-use num_complex::Complex64;
+use num_complex::{Complex32, Complex64};
 use strided_view::{StridedView, StridedViewMut};
 use tcontract::api::{
     CSpec, DType, DotGeneral, Labels, LayoutSpec, Op, OperandSpec, Problem, Scalar,
 };
-use tcontract::{Algorithm, Plan, PlanConfig, SmallGemm};
+use tcontract::{Algorithm, Plan, PlanConfig, SliceAccumulationSource, SmallGemm};
 use tcontract_exec::{BatchPolicy, BatchStrategy, Exec, Pool};
 use tcontract_kernel::Element;
 
@@ -21,6 +21,8 @@ trait Case: Scalar + core::fmt::Debug {
     fn alphas() -> [Self; 3];
     fn bits(&self) -> (u64, u64);
     fn dtype() -> DType;
+    fn max_abs_diff(a: Self, b: Self) -> f64;
+    fn tolerance() -> f64;
 }
 
 fn lcg(n: usize, mut x: u64) -> Vec<f64> {
@@ -48,6 +50,61 @@ impl Case for f64 {
     fn dtype() -> DType {
         DType::F64
     }
+    fn max_abs_diff(a: Self, b: Self) -> f64 {
+        (a - b).abs()
+    }
+    fn tolerance() -> f64 {
+        1e-9
+    }
+}
+
+impl Case for f32 {
+    fn make(len: usize, seed: u64) -> Vec<Self> {
+        lcg(len, seed).into_iter().map(|x| x as f32).collect()
+    }
+    fn alphas() -> [Self; 3] {
+        [1.0, 0.75, -1.3]
+    }
+    fn bits(&self) -> (u64, u64) {
+        (self.to_bits() as u64, 0)
+    }
+    fn dtype() -> DType {
+        DType::F32
+    }
+    fn max_abs_diff(a: Self, b: Self) -> f64 {
+        (a - b).abs() as f64
+    }
+    fn tolerance() -> f64 {
+        1e-3
+    }
+}
+
+impl Case for Complex32 {
+    fn make(len: usize, seed: u64) -> Vec<Self> {
+        lcg(2 * len, seed)
+            .chunks_exact(2)
+            .map(|c| Complex32::new(c[0] as f32, c[1] as f32))
+            .collect()
+    }
+    fn alphas() -> [Self; 3] {
+        [
+            Complex32::new(1.0, 0.0),
+            Complex32::new(0.75, 0.0),
+            Complex32::new(-1.3, 0.4),
+        ]
+    }
+    fn bits(&self) -> (u64, u64) {
+        (self.re.to_bits() as u64, self.im.to_bits() as u64)
+    }
+    fn dtype() -> DType {
+        DType::C32
+    }
+    fn max_abs_diff(a: Self, b: Self) -> f64 {
+        (a.re - b.re).abs().max((a.im - b.im).abs()) as f64
+    }
+    fn tolerance() -> f64 {
+        1e-3
+    }
 }
 
 impl Case for Complex64 {
@@ -69,6 +126,12 @@ impl Case for Complex64 {
     }
     fn dtype() -> DType {
         DType::C64
+    }
+    fn max_abs_diff(a: Self, b: Self) -> f64 {
+        (a.re - b.re).abs().max((a.im - b.im).abs())
+    }
+    fn tolerance() -> f64 {
+        1e-9
     }
 }
 
@@ -443,5 +506,151 @@ fn short_slices_write_nothing_and_zero_alpha_scales_product() {
         let mut d = vec![sentinel; ld];
         assert!(!thin.execute_into(Complex64::new(1.0, 0.0), &a[..la], &b[..lb], &mut d));
         assert_eq!(d, vec![sentinel; ld]);
+    }
+}
+
+#[test]
+fn execute_into_uninit_matches_execute_into_bytes_and_refuses_short_slices() {
+    use std::mem::MaybeUninit;
+
+    fn check<T: Case>(
+        label: &str,
+        m: usize,
+        n: usize,
+        k: usize,
+        ca: bool,
+        cb: bool,
+        check_bytes: bool,
+    ) {
+        let plan = Plan::<T>::new(
+            &matmul_problem::<T>(m, n, k, ca, cb, false),
+            &PlanConfig::default(),
+        )
+        .unwrap();
+        let mut exec = Exec::serial();
+        let entry = plan
+            .serial_one_item(&exec)
+            .unwrap_or_else(|| panic!("{label}: compact one-item plan must have an entry"));
+        let trailing = T::make(1, 7)[0];
+        let sentinel = T::make(1, 9)[0];
+        for &alpha in T::alphas().iter() {
+            let a = T::make(m * k, 31);
+            let b = T::make(k * n, 47);
+            let mut initialized = vec![trailing; m * n + 2];
+            assert!(entry.execute_into(alpha, &a, &b, &mut initialized));
+            let mut uninit: Vec<MaybeUninit<T>> =
+                (0..m * n).map(|_| MaybeUninit::uninit()).collect();
+            uninit.extend((0..2).map(|_| MaybeUninit::new(trailing)));
+            assert!(entry.execute_into_uninit(alpha, &a, &b, &mut uninit));
+            let mut prefilled: Vec<MaybeUninit<T>> =
+                (0..m * n).map(|_| MaybeUninit::new(sentinel)).collect();
+            prefilled.extend((0..2).map(|_| MaybeUninit::new(trailing)));
+            assert!(entry.execute_into_uninit(alpha, &a, &b, &mut prefilled));
+
+            let len = std::mem::size_of::<T>() * m * n;
+            // SAFETY: `execute_into` initialized `initialized[..m*n]`, and both
+            // `execute_into_uninit` calls returned true so the corresponding
+            // prefixes of `uninit` and `prefilled` are initialized; all slices
+            // are live for the comparison.
+            let (want, got, got2) = unsafe {
+                (
+                    std::slice::from_raw_parts(initialized.as_ptr().cast::<u8>(), len),
+                    std::slice::from_raw_parts(uninit.as_ptr().cast::<u8>(), len),
+                    std::slice::from_raw_parts(prefilled.as_ptr().cast::<u8>(), len),
+                )
+            };
+            assert_eq!(
+                got, got2,
+                "{label} {m}x{n}x{k} alpha: output depends on prior contents"
+            );
+            if check_bytes {
+                assert_eq!(got, want, "{label} {m}x{n}x{k} alpha: output bytes differ");
+            } else {
+                let mut fresh: Vec<MaybeUninit<T>> =
+                    (0..m * n).map(|_| MaybeUninit::uninit()).collect();
+                let fresh_out = plan
+                    .execute_uninit_slices(
+                        &mut exec,
+                        alpha,
+                        (&a, 0),
+                        (&b, 0),
+                        <T as Element>::zero(),
+                        SliceAccumulationSource::Absent,
+                        (&mut fresh, 0),
+                    )
+                    .unwrap();
+                assert_eq!(fresh_out.len(), m * n);
+                for i in 0..m * n {
+                    // SAFETY: `execute_into_uninit` returned true, so
+                    // `uninit[i]` is initialized; `fresh_out` is initialized.
+                    let got_v = unsafe { uninit[i].assume_init() };
+                    assert_eq!(
+                        got_v.bits(),
+                        fresh_out[i].bits(),
+                        "{label} {m}x{n}x{k} alpha: differs from execute_uninit_slices"
+                    );
+                    let diff = T::max_abs_diff(initialized[i], got_v);
+                    assert!(
+                        diff <= T::tolerance(),
+                        "{label} {m}x{n}x{k} alpha: differs from execute_into by {diff}"
+                    );
+                }
+            }
+            for x in uninit[m * n..].iter().chain(&prefilled[m * n..]) {
+                // SAFETY: these trailing elements were initialized above.
+                let v = unsafe { x.assume_init() };
+                assert_eq!(
+                    v.bits(),
+                    trailing.bits(),
+                    "{label} {m}x{n}x{k}: trailing element written"
+                );
+            }
+
+            for (la, lb, ld) in [
+                (m * k - 1, k * n, m * n),
+                (m * k, k * n - 1, m * n),
+                (m * k, k * n, m * n - 1),
+            ] {
+                let mut d0 = vec![sentinel; ld];
+                let mut d1: Vec<MaybeUninit<T>> =
+                    (0..ld).map(|_| MaybeUninit::new(sentinel)).collect();
+                let r0 = entry.execute_into(alpha, &a[..la], &b[..lb], &mut d0);
+                let r1 = entry.execute_into_uninit(alpha, &a[..la], &b[..lb], &mut d1);
+                assert_eq!(r0, r1, "{label} {m}x{n}x{k}: short-slice refusal differs");
+                assert!(!r0 && !r1, "{label} {m}x{n}x{k}: short slice was accepted");
+                assert!(d0.iter().all(|v| v.bits() == sentinel.bits()));
+                for x in &d1 {
+                    // SAFETY: `d1` was initialized with `sentinel` above.
+                    assert_eq!(unsafe { x.assume_init() }.bits(), sentinel.bits());
+                }
+            }
+        }
+    }
+
+    // Fixed-size small-GEMM shapes, plus general faer shapes above colmat's
+    // 16^3 nano-GEMM threshold (where the replace and uninit entries take the
+    // same kernel); `check_bytes` compares the output bit for bit.
+    for (m, n, k) in [(2usize, 2, 2), (3, 3, 3), (17, 17, 17), (20, 15, 15)] {
+        check::<f32>("f32", m, n, k, true, false, true);
+        check::<f64>("f64", m, n, k, true, false, true);
+        check::<Complex32>("c32", m, n, k, true, false, true);
+        check::<Complex64>("c64", m, n, k, true, false, true);
+    }
+    // General faer shapes below the threshold and extent-1 shapes still never
+    // read the prior output and refuse short slices like `execute_into`; they
+    // match `execute_uninit_slices` bitwise and `execute_into` numerically.
+    // `f64` 5x5x5 takes the fixed-size kernel and matches `execute_into` too.
+    for (m, n, k) in [(6usize, 6, 6), (5, 5, 5), (6, 1, 8), (1, 7, 5)] {
+        check::<f32>("f32", m, n, k, true, false, false);
+        check::<f64>("f64", m, n, k, true, false, (m, n, k) == (5, 5, 5));
+        check::<Complex32>("c32", m, n, k, true, false, false);
+        check::<Complex64>("c64", m, n, k, true, false, false);
+    }
+    // Conjugated B on general and extent-1 shapes.
+    for (m, n, k) in [(6usize, 6, 6), (5, 5, 5), (1, 7, 5)] {
+        check::<f32>("f32", m, n, k, true, true, false);
+        check::<f64>("f64", m, n, k, true, true, false);
+        check::<Complex32>("c32", m, n, k, true, true, false);
+        check::<Complex64>("c64", m, n, k, true, true, false);
     }
 }
