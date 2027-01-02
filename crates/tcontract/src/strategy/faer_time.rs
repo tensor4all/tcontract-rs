@@ -93,8 +93,9 @@ pub(crate) struct Row {
 ///
 /// The f64 `slow_cap_ns` is fitted by `slow_cap.py` from the parallel times of
 /// `N^3` products up to 2048 on threadteam 0.7.4 and t4a-private-gemm-x86 0.1.34
-/// (`results/issue215-f64`): the smallest cap with which no product of the sweeps
-/// above goes over 1.25x width 1.
+/// (`results/issue215-f64`): the smallest cap of a 25 us grid that puts no further
+/// product of the 2026-11 sweeps above 1.25x width 1. `gain_margin` stays the one
+/// derived without the cap (with it: 0.236), so smaller products decide as before.
 const XEON_9242_2S: [(DType, Row); 4] = [
     (
         DType::F32,

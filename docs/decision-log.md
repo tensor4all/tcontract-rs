@@ -2,6 +2,15 @@
 
 Dated 2026-09-29, extended through 2026-10-11. Sections below the source-integration entries are history: where a row names `tprims-blas`, `tprims-linalg`, `tprims-core`, `tprims-bundle`, engines, `private-gemm-x86`, the `tensorprimitives/` tree or an environment variable, read the source-integration section above for the current rule. The 2026-10-11 section supersedes the older crate, library, header, C-symbol and env-knob names: the current names are `tcontract`, `tcontract-{exec,kernel,capi,testkit}`, `tcontract-bench`, `libtcontract_capi` and `TCONTRACT_*` (see the [rename section](#2026-10-11-rename-to-tcontract-issue-105) and the [migration guide](migration-tprims-to-tcontract.md)).
 
+## 2027-01-02 the slow band of faer's f64 item time is capped ([#215](https://github.com/tensor4all/tcontract-rs/issues/215)), implemented
+
+| Question | Ruling | Evidence or next check |
+| --- | --- | --- |
+| How does the packing band scale above the fit grid? | **Bounded for f64:** `min(0.5 * work, 100 us)` instead of `0.5 * work`. The share was fitted on extents up to 512; above it the predicted parallel times were 1.7 to 3.9 times the measured ones and `2048^3` stayed serial at budgets 2 to 4. With the cap they are 0.90 to 1.24 times the measured ones at `N >= 512`. No other parameter of the row changes, so a product with `0.5 * work <= 100 us` keeps its decision. | `experiments/faer-item-width/slow_cap.py`, `results/issue215-f64`; `strategy/faer_time.rs`; worklog `docs/worklogs/2027-01-02-faer-slow-band-cap.md` |
+| Why not remove the band? | **The older rectangular sweeps speak against it:** without it up to 103 products of 1331 go above 1.25x width 1 (max 4.34x). They were measured on an older kernel, and are the only f64 rows with rectangles and widths above 2. `256^3` at budget 2 therefore stays serial although width 2 was measured 1.8x faster. | Next check: the raw rows of the 2026-12-28 sweeps, or a new `fit2` sweep on the current stack |
+| The other dtypes? | **Unchanged:** there is no parallel row above 512 for f32, c32 and c64. | the same |
+| Hosts without a row? | **Unaffected:** they never read a fitted term (#194). | `hosts_without_a_row_keep_ideal_division_issue_215` |
+
 ## 2027-01-01 faer batch schedule chooses lanes or team by predicted time ([#308](https://github.com/tensor4all/tcontract-rs/issues/308)), implemented
 
 | Question | Ruling | Evidence or next check |

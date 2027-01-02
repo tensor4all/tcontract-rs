@@ -110,6 +110,20 @@ python3 compare.py results/accept3-base-f64 results/accept3m-f64
 against round 2, same node): the median `|t1/t2 - 1|` over all points is 0.029
 to 0.040 per dtype on stack 1 and 0.040 to 0.063 on stack 2 (`fit2-`).
 
+### The cap of the f64 slow band (#215)
+
+`slow_cap.py` adds one parameter to the f64 row, an upper bound on the packing
+band's share of the work, and changes no other. `results/issue215-f64` holds the
+published rows it is fitted to (`N^3` up to 2048 at budgets 2 to 8, on
+threadteam 0.7.4 and t4a-private-gemm-x86 0.1.34) and its output,
+`slow_cap.txt`: the cap is 100 us, the smallest that keeps the gate below on the
+stack-2 sweeps. Those sweeps are of an older kernel, so a sweep on the current
+stack may allow a smaller one.
+
+```bash
+python3 slow_cap.py
+```
+
 ## Acceptance (stack 2, #203)
 
 Gate (maintainer, #203): relative to main, measured in the same run on the same
